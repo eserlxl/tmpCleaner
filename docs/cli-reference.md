@@ -23,8 +23,8 @@ prints one reason line to stderr (`tmpcleaner: in use by a running process: PID 
 `tmpcleaner: inside an in-use directory: ...; used by PID ... (...)`,
 `tmpcleaner: kept by a .tmpcleaner-keep marker in ...`,
 `tmpcleaner: kept by an explicit --exclude-prefix`,
-`tmpcleaner: kept by configuration rule: x ...` (the configured or package
-`x`/`X` rule without which the path would be removed),
+`tmpcleaner: kept by configuration rule: x ...` (the first configured or package
+`x`/`X` rule that keeps an otherwise-removable path),
 `tmpcleaner: kept because it still holds an entry that stays: ...` (an old
 directory the preview announces but that a younger entry keeps; the first such
 entry in sorted order), or

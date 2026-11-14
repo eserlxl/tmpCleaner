@@ -4045,6 +4045,49 @@ if [ "$status" -gt 1 ] || grep -q 'kept by configuration rule' "$cfg/check.err";
 	echo 'FAIL: --check must not name a boot-only x! rule'
 	fail=1
 fi
+# Overlapping drop-in or duplicate package x/X rules must still name the first
+# rule that actually keeps an otherwise-removable path, and skip an earlier x
+# rule that a deeper cleanup root overrides.
+mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub"
+printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+for name in keep/f job-1/f new keep/new mixed; do
+	case "$name" in
+		keep/f) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/keep" ;;
+		job-1/f) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-*" ;;
+		*) expected_err='tmpcleaner: not old enough, or kept by a configuration rule' ;;
+	esac
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/$name" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/$name" ] ||
+		[ "$(cat "$cfg/check.err")" != "$expected_err" ]; then
+		echo "FAIL: --check must handle overlapping x rules for rulekeep/$name"
+		fail=1
+	fi
+done
+rm -rf "$cfg/rulekeep.conf.d"
+printf 'kept\n' > "$dir/rulekeep/xonly"
+printf 'kept\n' > "$dir/rulekeep/overridden/sub/f"
+old "$dir/rulekeep/xonly" "$dir/rulekeep/overridden/sub/f" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/overridden"
+printf 'd %s/rulekeep - - - amM:12h\n' "$dir" > "$cfg/rulekeep-xonly.conf"
+printf 'X %s/rulekeep/xonly\nX %s/rulekeep/xonly\n' "$dir" "$dir" > "$cfg/rulekeep.cat"
+status=0
+check_out=$(CAT_SHIM_OUT=$cfg/rulekeep.cat TMPCLEANER_CONF=$cfg/rulekeep-xonly.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/xonly" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/xonly" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: X $dir/rulekeep/xonly" ]; then
+	echo 'FAIL: --check must name a duplicate package X rule'
+	fail=1
+fi
+printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/overridden\nd %s/rulekeep/overridden - - - amM:12h\nx %s/rulekeep/overridden/sub\n' \
+	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep-override.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-override.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/overridden/sub/f" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub/f" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/overridden/sub" ]; then
+	echo 'FAIL: --check must skip an overridden outer x rule and name the deeper keeping x rule'
+	fail=1
+fi
 # Unsupported bracket sets must not abort the reason matcher for a path kept by age.
 printf 'd %s/rulekeep - - - amM:24h\nx %s/rulekeep/[z-a]*\nx %s/rulekeep/[!]-A]\nx %s/rulekeep/[]a]\n' \
 	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"

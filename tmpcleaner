@@ -1267,6 +1267,20 @@ judge_check() {
 		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || verdict=$?
 }
 
+judge_without() {
+	without_status=0
+	without=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
+		systemd-tmpfiles --clean --dry-run - < "$scratch/rules-without" 2>&1) ||
+		without_status=$?
+	if [ "$without_status" -ne 0 ] && [ "$without_status" -ne 73 ]; then
+		verdict=2
+		return
+	fi
+	printf '%s\n' "$without" > "$scratch/preview" || exit 2
+	judge_check
+}
+
 if [ -n "$check$check0" ]; then
 	generate_rules
 	# 73: an unprivileged check cannot open root-only directories; the rest is valid.
@@ -1351,7 +1365,7 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
-			reason=$(CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk '
+			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk '
 				function holders(target, holders_file, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
 					while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
@@ -1405,15 +1419,16 @@ if [ -n "$check$check0" ]; then
 				# The configured x/X rules open keep-rules; the generated ones, one per
 				# in-use, marker or --exclude-prefix path, close it and are reported above.
 				# x also keeps everything under a matched directory, X only the path.
-				# Returns the candidate line number in keep-rules and its text; the caller
-				# names it only if the preview without that line removes the path.
-				function keep_rule(target, line, lines, total, generated, i, f, type, rule, p, s) {
+				# Writes every matched configured candidate to CANDIDATES and returns the
+				# first candidate, configured count, and text for the caller to verify.
+				function keep_rule(target, line, lines, total, generated, configured, i, f, type, rule, p, s, first) {
 					while ((getline line < ENVIRON["SORTED"]) > 0) generated++
 					close(ENVIRON["SORTED"])
 					RS = "\n"
 					while ((getline line < ENVIRON["KEEP_RULES"]) > 0) lines[++total] = line
 					close(ENVIRON["KEEP_RULES"]); RS = "\0"
-					for (i = 1; i <= total - generated; i++) {
+					configured = total - generated
+					for (i = 1; i <= configured; i++) {
 						split(lines[i], f)
 						type = f[1]
 						# x! applies only at boot; escapes, specifiers, ranges and [:class:]
@@ -1433,10 +1448,16 @@ if [ -n "$check$check0" ]; then
 							if (glob_matches(rule, p)) {
 								rule = type " " rule
 								gsub(/[\001-\037\177]/, "?", rule)
-								return i " " rule
+								print i " " rule > ENVIRON["CANDIDATES"]
+								if (first == "") first = i " " configured " " rule
+								break
 							}
 							if (type !~ /^x/) break
 						}
+					}
+					if (first != "") {
+						close(ENVIRON["CANDIDATES"])
+						return first
 					}
 				}
 				BEGIN {
@@ -1479,17 +1500,36 @@ if [ -n "$check$check0" ]; then
 			case "$reason" in
 				[0-9]*)
 					# A matched rule keeps nothing if age alone keeps the path or tmpfiles
-					# ignores the rule: name it only if the preview removes the path without it.
-					LC_ALL=C awk -v n="${reason%% *}" '$1 ~ /^[xX]/ && ++i == n { next } 1' \
+					# ignores the rule: name the first configured rule that keeps an
+					# otherwise-removable path even when another x/X rule also covers it.
+					rule_n=${reason%% *}
+					rest=${reason#* }
+					configured=${rest%% *}
+					rule_text=${rest#* }
+					LC_ALL=C awk -v n="$rule_n" '$1 ~ /^[xX]/ && ++i == n { next } 1' \
 						"$scratch/rules" > "$scratch/rules-without" || exit 2
-					without=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-						SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-						systemd-tmpfiles --clean --dry-run - < "$scratch/rules-without" 2>&1) ||
-						[ "$?" -eq 73 ] || without=
-					printf '%s\n' "$without" > "$scratch/preview" || exit 2
-					judge_check
+					judge_without
 					if [ "$verdict" -eq 0 ]; then
-						reason="tmpcleaner: kept by configuration rule: ${reason#* }"
+						reason="tmpcleaner: kept by configuration rule: $rule_text"
+					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
+						reason='tmpcleaner: not old enough, or kept by a configuration rule'
+						LC_ALL=C awk -v c="$configured" '$1 ~ /^[xX]/ && ++i <= c { next } 1' \
+							"$scratch/rules" > "$scratch/rules-without" || exit 2
+						judge_without
+						if [ "$verdict" -eq 0 ]; then
+							while IFS= read -r cand; do
+								cand_n=${cand%% *}
+								cand_rule=${cand#* }
+								LC_ALL=C awk -v c="$configured" -v n="$cand_n" \
+									'$1 ~ /^[xX]/ && ++i <= c && i != n { next } 1' \
+									"$scratch/rules" > "$scratch/rules-without" || exit 2
+								judge_without
+								if [ "$verdict" -eq 1 ]; then
+									reason="tmpcleaner: kept by configuration rule: $cand_rule"
+									break
+								fi
+							done < "$scratch/keep-candidates"
+						fi
 					else
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
 					fi
