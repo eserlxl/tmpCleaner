@@ -491,6 +491,7 @@ fi
 
 tmp_age_rule() {
 	LC_ALL=C awk '
+		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
 		$1 ~ /^[dDeqQv][-!=~^+$?]*$/ && $1 !~ /!/ {
@@ -945,6 +946,10 @@ rules() {
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
 	systemd-tmpfiles --cat-config > "$scratch/cat" || return 1
 	WITH_SOURCES=$with_sources LC_ALL=C awk '
+		{
+			raw = $0
+			sub(/\015$/, "")
+		}
 		/^# \/[^ ]*\.conf$/ {
 			source = substr($0, 3)
 			gsub(/[[:cntrl:]]/, "?", source)
@@ -955,11 +960,12 @@ rules() {
 			if ($2 ~ /^"/ && match($0, /"[^"]*"/)) path = substr($0, RSTART + 1, RLENGTH - 2)
 			else if ($2 ~ /^\047/ && match($0, /\047[^\047]*\047/)) path = substr($0, RSTART + 1, RLENGTH - 2)
 			else path = $2
+			gsub(/\015+$/, "", path)
 			gsub(/\/+/, "/", path)
 			sub(/\/$/, "", path)
 			if (index(path, "/tmp/") == 1 && length(path) > 5) {
 				if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
-				print
+				print raw
 			}
 		}
 	' "$scratch/cat" || return 1

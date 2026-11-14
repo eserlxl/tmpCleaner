@@ -1516,6 +1516,23 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unaged_e_out" | grep -Fq 'syst
 	echo "FAIL: --suggest-exclusions should not warn when an unaged e line precedes an aged e line"
 	fail=1
 fi
+printf 'q "/tmp" 1777 root root -\r\n' > "$cfg/suggest.cat"
+status=0
+suggest_crlf_unaged=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_unaged" | grep -Fq 'systemd-tmpfiles-clean' || [ -s "$cfg/suggest.err" ]; then
+	echo "FAIL: --suggest-exclusions should not warn when a CRLF /tmp rule in --cat-config has age -"
+	fail=1
+fi
+printf 'q "/tmp" 1777 root root 10d\r\n' > "$cfg/suggest.cat"
+status=0
+suggest_crlf_aged=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+suggest_crlf_expected=$(printf '%s\n%s' \
+	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: q "/tmp" 1777 root root 10d' \
+	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_aged" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(cat "$cfg/suggest.err")" != "$suggest_crlf_expected" ]; then
+	echo "FAIL: --suggest-exclusions should strip CRLF when warning on a quoted /tmp age rule"
+	fail=1
+fi
 rm -rf "$suggest_plain" "$suggest_awkward" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
 suggest_plain=
 suggest_awkward=
@@ -1527,7 +1544,7 @@ sources_dropin=$(printf '50-keep\r.conf')
 mkdir "$sources_conf.d"
 printf 'd %s - - - amM:12h' "$dir" > "$sources_conf"
 printf 'x %s/source-dropin' "$dir" > "$sources_conf.d/$sources_dropin"
-printf '# /usr/lib/tmpfiles.d/ignored.conf\nx /tmp\nx /var/tmp/other\n# /usr/lib/tmpfiles.d/package\t.conf\n# /tmp/.X11-unix is shared\nx %s/source-package\nX %s/source-second\n' \
+printf '# /usr/lib/tmpfiles.d/ignored.conf\r\nx /tmp\r\nx /tmp/\r\nx "/tmp/"\r\nx /tmp/\r\r\nx /var/tmp/other\r\n# /usr/lib/tmpfiles.d/package\t.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-package\r\nX %s/source-second\n' \
 	"$dir" "$dir" > "$cfg/sources.cat"
 sources_expected=$(printf '%s\n' \
 	"# source: $cfg/sources???.conf" "d $dir - - - amM:12h" \
@@ -1553,7 +1570,15 @@ if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_plain" | sed -n '1,4p')" 
 	echo 'FAIL: plain --print-rules should preserve configured and package rule bytes without source comments'
 	fail=1
 fi
-rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat"
+printf 'x %s/bad\r\r\n' "$dir" > "$cfg/sources.cat"
+status=0
+CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
+	--print-rules > "$cfg/sources.out" 2> "$cfg/sources.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] || ! grep -Fq 'raw CR, FF or VT in rule' "$cfg/sources.err"; then
+	echo 'FAIL: --cat-config import must not double-strip an embedded CR before CRLF'
+	fail=1
+fi
+rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
 for sources_mode in clean --dry-run --prefix=/tmp --check --check0 --print-in-use0 --print-holders0 --suggest-exclusions -h --help; do
 	case "$sources_mode" in
 		clean) set -- ;;
