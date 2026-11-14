@@ -282,10 +282,6 @@ elif [ "${1:-}" = --check0 ]; then
 	done
 fi
 
-case "${TMPCLEANER_SUMMARY:-}" in
-	''|json) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_SUMMARY (expected json or empty)" >&2; exit "$errstatus" ;;
-esac
 case "${TMPCLEANER_METRICS:-}" in
 	'') ;;
 	/?*.prom)
@@ -376,6 +372,10 @@ metric_started=
 if [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
 	read -r metric_started _ 2>/dev/null < /proc/uptime || metric_started=
 fi
+case "${TMPCLEANER_SUMMARY:-}" in
+	''|json) ;;
+	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_SUMMARY (expected json or empty)" >&2; exit "$errstatus" ;;
+esac
 case "${TMPCLEANER_PROTECT_TMPDIR:-}" in
 	''|1) ;;
 	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_PROTECT_TMPDIR (expected 1 or empty)" >&2; exit "$errstatus" ;;

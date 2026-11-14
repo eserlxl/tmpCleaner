@@ -3401,10 +3401,11 @@ for earlyfail in "TMPCLEANER_CONF=$cfg/missing.conf" TMPCLEANER_AGE=bogus TMPCLE
 		fail=1
 	fi
 done
-for invalid_setting in TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_MAX_SCAN_AGE; do
+for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_MAX_SCAN_AGE; do
 	expected_error="tmpcleaner: invalid $invalid_setting"
 	case "$invalid_setting" in
 		TMPCLEANER_MAX_SCAN_AGE) ;;
+		TMPCLEANER_SUMMARY) expected_error="$expected_error (expected json or empty)" ;;
 		*) expected_error="$expected_error (expected 1 or empty)" ;;
 	esac
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
@@ -3419,16 +3420,18 @@ for invalid_setting in TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCA
 	fi
 done
 printf 'existing metrics bytes\n' > "$cfg/metrics.expected"
-for mode in --print-rules --print-in-use0 --dry-run --check; do
+for mode in --print-rules --print-in-use0 --dry-run --check preview; do
 	set -- "$mode"
+	preview_env=
 	[ "$mode" != --check ] || set -- --check "$dir/old.txt"
-	for previewfail in '' CAT_SHIM_FAIL=1 TMPCLEANER_PROTECT_TMPDIR=bogus \
+	[ "$mode" != preview ] || { set --; preview_env=1; }
+	for previewfail in '' CAT_SHIM_FAIL=1 TMPCLEANER_SUMMARY=bogus TMPCLEANER_PROTECT_TMPDIR=bogus \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=bogus TMPCLEANER_MAX_SCAN_AGE=bogus; do
 		cp "$cfg/metrics.expected" "$cfg/metrics.prom"
 		rm -f "$cfg/duration.called"
 		status=0
 		# An empty value is accepted as an unset shim failure flag.
-		shim env "${previewfail:-CAT_SHIM_FAIL=}" TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m \
+		shim env "${previewfail:-CAT_SHIM_FAIL=}" TMPCLEANER_PREVIEW=$preview_env TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m \
 			DURATION_SHIM_MARKER=$cfg/duration.called TMPCLEANER_METRICS=$cfg/metrics.prom TMPCLEANER_CONF="$conf" \
 			sh "$here/tmpcleaner" "$@" >/dev/null 2>&1 || status=$?
 		if ! cmp -s "$cfg/metrics.expected" "$cfg/metrics.prom" || [ -e "$cfg/duration.called" ]; then
