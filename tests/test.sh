@@ -4085,12 +4085,21 @@ count_files=8 count_dirs=0
 backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
-	mkdir "$count_root/R"
-	touch "$count_root/R/old"
-	old "$count_root/r" "$count_root/R/old" "$count_root/R"
-	printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\n' "$count_root" "$count_root" >> "$cfg/count.conf"
-	printf 'tmpcleaner: removed: %s/r\ntmpcleaner: removed: %s/R/old\ntmpcleaner: removed directory: %s/R\n' "$count_root" "$count_root" "$count_root" >> "$cfg/count.expected"
-	count_files=10 count_dirs=1
+	r_probe_status=0
+	printf 'r %s/r - - - amM:12h\n' "$count_root" |
+		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/r-probe.err" || r_probe_status=$?
+	if [ "$r_probe_status" -eq 73 ] && grep -Fq 'unsafe path transition' "$cfg/r-probe.err"; then
+		rm -f "$count_root/r" "$cfg/r-probe.err"
+		echo 'SKIP: r/R age-cleanup count check (unsafe / -> /tmp transition in user namespace)'
+	else
+		rm -f "$cfg/r-probe.err"
+		mkdir "$count_root/R"
+		touch "$count_root/R/old"
+		old "$count_root/r" "$count_root/R/old" "$count_root/R"
+		printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\n' "$count_root" "$count_root" >> "$cfg/count.conf"
+		printf 'tmpcleaner: removed: %s/r\ntmpcleaner: removed: %s/R/old\ntmpcleaner: removed directory: %s/R\n' "$count_root" "$count_root" "$count_root" >> "$cfg/count.expected"
+		count_files=10 count_dirs=1
+	fi
 fi
 printf 'tmpcleaner: %s files and %s directories disappeared during the run\n' "$count_files" "$count_dirs" >> "$cfg/count.expected"
 status=0
