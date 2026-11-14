@@ -1740,10 +1740,15 @@ touch "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root
 old "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old"
 # The literal 1s rule also considers ctime and birth time, which cannot be backdated.
 sleep 2
-# An e root at the excluded path honours the x rule, so only d and D override it.
-for cleanup_type in d D; do
-	printf 'x %s/keep\n%s %s/keep - - - 1s\n%s %s/keep-sibling - - - 1s\n' \
-		"$override_root" "$cleanup_type" "$override_root" "$cleanup_type" "$override_root" > "$cfg/check-override.conf"
+# An e root at the excluded path honours the x rule, so d, D, v, q, Q and C
+# override it there while e overrides an ancestor x rule at a nested path.
+mkdir "$cfg/override-source"
+for cleanup_type in d D v q Q C; do
+	cleanup_arg=
+	[ "$cleanup_type" != C ] || cleanup_arg=" $cfg/override-source"
+	printf 'x %s/keep\n%s %s/keep - - - 1s%s\n%s %s/keep-sibling - - - 1s%s\n' \
+		"$override_root" "$cleanup_type" "$override_root" "$cleanup_arg" \
+		"$cleanup_type" "$override_root" "$cleanup_arg" > "$cfg/check-override.conf"
 	for override_path in keep/old keep/nested/old keep-sibling/old; do
 		status=0
 		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/$override_path" \
@@ -1759,6 +1764,15 @@ for cleanup_type in d D; do
 		fi
 	done
 done
+printf 'x %s/keep\ne %s/keep/nested - - - 1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+	2> "$cfg/check-override.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+	[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+	echo 'FAIL: --check should name a nested e cleanup root below a literal x exclusion'
+	fail=1
+fi
 # Name the nested root even when an age-less or older-age outer rule comes first.
 for outer_age in - 30d; do
 	printf 'x %s/keep\nd %s/keep - - - %s\nd %s/keep/nested - - - 1s\n' "$override_root" "$override_root" "$outer_age" "$override_root" > "$cfg/check-override.conf"

@@ -1340,10 +1340,10 @@ if [ -n "$check$check0" ]; then
 					if ($1 ~ /^x[-=~^+$]*$/) keeps[total] = literal_path($0)
 					next
 				}
-				$1 ~ /^[dDe][-=~^+$]*$/ {
+				$1 ~ /^[dDevqQCrR][-=~^+$]*$/ {
 					# A rule without an age cleans nothing; a quoted path counts as one field.
 					fields = $0
-					sub(/"[^"]*"|\047[^\047]*\047/, "p", fields)
+					gsub(/"[^"]*"|\047[^\047]*\047/, "p", fields)
 					if (split(fields, f) < 6 || f[6] == "-") next
 					root = literal_path($0)
 					if (root == "" || !under(ENVIRON["CHECK"], root) || length(root) <= length(best_root)) next
