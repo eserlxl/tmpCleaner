@@ -1980,23 +1980,32 @@ for exclusion_case in exact ancestor descendant multiple symlink dotdot unrelate
 done
 desc_cause=$(mktemp -d "$dir/desc-cause.XXXXXX")
 mkdir "$desc_cause/has-young" "$desc_cause/kept" "$desc_cause/young"
-touch "$desc_cause/has-young/old" "$desc_cause/has-young/fresh" "$desc_cause/kept/old"
-old "$desc_cause/has-young/old" "$desc_cause/has-young" "$desc_cause/kept/old" "$desc_cause/kept"
+touch "$desc_cause/has-young/aaa_old" "$desc_cause/has-young/zzz_fresh" "$desc_cause/kept/old"
+old "$desc_cause/has-young/aaa_old" "$desc_cause/has-young" "$desc_cause/kept/old" "$desc_cause/kept"
 status=0
 check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
-	"--exclude-prefix=$desc_cause/has-young/nonexistent" 2>"$cfg/check.err") || status=$?
+	"--exclude-prefix=$desc_cause/has-young/aaa_old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
-	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/fresh" ]; then
-	echo "FAIL: --check must not blame a non-causal descendant --exclude-prefix when a young entry keeps the directory"
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
+	echo "FAIL: --check must not blame an earlier-sorted existing descendant --exclude-prefix when a young entry keeps the directory"
 	fail=1
 fi
 printf 'd %s - - - amM:12h\nx %s/kept\n' "$dir" "$desc_cause" > "$cfg/desc-cause.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/desc-cause.conf sh "$here/tmpcleaner" --check "$desc_cause/kept" \
-	"--exclude-prefix=$desc_cause/kept/nonexistent" 2>"$cfg/check.err") || status=$?
+	"--exclude-prefix=$desc_cause/kept/old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/kept" ] ||
 	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $desc_cause/kept" ]; then
-	echo "FAIL: --check must fall through to keeping configuration rule when a descendant --exclude-prefix is non-causal"
+	echo "FAIL: --check must fall through to keeping configuration rule when an existing descendant --exclude-prefix is non-causal"
+	fail=1
+fi
+printf 'x %s/kept/old\nx %s/kept/*\n' "$desc_cause" "$desc_cause" >> "$cfg/desc-cause.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/desc-cause.conf sh "$here/tmpcleaner" --check "$desc_cause/kept" \
+	"--exclude-prefix=$desc_cause/kept/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/kept" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $desc_cause/kept" ]; then
+	echo "FAIL: --check must identify the sole keeping rule among overlapping x rules after filtering non-causal descendant --exclude-prefix"
 	fail=1
 fi
 status=0
