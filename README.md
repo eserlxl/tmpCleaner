@@ -41,20 +41,23 @@ timer is **not** enabled automatically: preview with `sudo tmpcleaner --dry-run`
 keep what you need with `--suggest-exclusions`, then enable it as in the quick
 start.
 
-From a checkout, save a preview to `preview.txt`, install, preview the installed
-configuration, and enable the timer when ready (`make install` reloads systemd
-without enabling the timer):
+From a checkout, keep the shipped `tmpcleaner.conf` unedited, install (`make install`
+reloads systemd without enabling the timer), keep any needed paths under
+`/etc/tmpcleaner/tmpcleaner.conf.d/`, preview the installed configuration, and
+enable the timer when ready (or run `sudo make preview` beforehand to save a
+preview to `preview.txt`):
 
 ```sh
-sudo make preview
 sudo make install
+sudo /usr/local/bin/tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
 sudo /usr/local/bin/tmpcleaner --dry-run
 sudo systemctl enable --now tmpcleaner.timer
 ```
 
 To enable the timer during installation (the previous default), run
-`sudo make install ENABLE_TIMER=1`. Value `0` (default `0`) does not stop an
-already running timer.
+`sudo make install-conf` and add any exclusions under `/etc/tmpcleaner/` first,
+then run `sudo make install ENABLE_TIMER=1`. Value `0` (default `0`) does not stop
+an already running timer.
 
 Linux with systemd >= 249 (>= 256 for the previews: `--dry-run`, `--check`,
 `--check0` and `--suggest-exclusions`) and GNU

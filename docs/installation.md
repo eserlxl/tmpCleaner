@@ -44,19 +44,22 @@ preview of what would go to `preview.txt`, without deleting:
 sudo make preview
 ```
 
-Add any needed exclusions to `tmpcleaner.conf` (see [Configuration](configuration.md)), then install, preview the installed configuration, and enable the timer when ready (`make install` copies the config to `/etc/tmpcleaner/tmpcleaner.conf`, creates the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`, copies the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, and reloads systemd without enabling the timer):
+Add any needed exclusions under `/etc/tmpcleaner/tmpcleaner.conf.d/` or in `/etc/tmpcleaner/tmpcleaner.conf` *after* installing rather than editing `tmpcleaner.conf` in the source checkout (`make install` copies `tmpcleaner.conf` to both `/etc/tmpcleaner/tmpcleaner.conf` and `/etc/tmpcleaner/tmpcleaner.conf.default`, creates `/etc/tmpcleaner/tmpcleaner.conf.d`, installs the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, and reloads systemd without enabling the timer; keeping checkout `tmpcleaner.conf` unedited lets future upgrades detect local changes against `.default`; see [Configuration](configuration.md)), preview the installed configuration, and enable the timer when ready:
 
 ```sh
 sudo make install
+sudo /usr/local/bin/tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
 sudo /usr/local/bin/tmpcleaner --dry-run
 sudo systemctl enable --now tmpcleaner.timer
 ```
 
-As with the package, the first cleanup starts as soon as the timer is enabled on a running system.
+As with the package, the first cleanup starts as soon as the timer is enabled on a running system. Edit `50-keep.conf` to remove any entries you do not want kept permanently before enabling the timer.
 
-To enable and start the timer during installation, pass `ENABLE_TIMER=1`:
+To enable and start the timer during installation, install the default config first with `sudo make install-conf`, add any needed `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins (or edit `/etc/tmpcleaner/tmpcleaner.conf`), and then pass `ENABLE_TIMER=1`:
 
 ```sh
+sudo make install-conf
+# add any exclusions under /etc/tmpcleaner/tmpcleaner.conf.d/ or in /etc/tmpcleaner/tmpcleaner.conf
 sudo make install ENABLE_TIMER=1
 ```
 
