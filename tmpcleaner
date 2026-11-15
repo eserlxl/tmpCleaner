@@ -507,7 +507,7 @@ tmp_age_rule() {
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
-		$1 ~ /^[dDeQqv][-!=~^+$?]*$/ && $1 !~ /!/ {
+		$1 ~ /^[dDeQqDv][-!=~^+$?]*$/ && $1 !~ /!/ {
 			if ($2 ~ /^"[^"]*"$/ || $2 ~ /^\047[^\047]*\047$/) path = substr($2, 2, length($2) - 2)
 			else if ($2 !~ /["\047]/) path = $2
 			else next
@@ -1617,7 +1617,7 @@ if [ -n "$check$check0" ]; then
 					elif [ "$verdict" -eq 1 ]; then
 						cp "$scratch/rules-without" "$scratch/rules-base" || exit 2
 						check_rules=$scratch/rules-base
-						descendant_reason=$(cat "$scratch/verdicts") || exit 2
+						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 						reason=${reason#desc-excluded}
 						reason=${reason# }
 						[ -n "$reason" ] || reason='tmpcleaner: not old enough, or kept by a configuration rule'
@@ -1642,7 +1642,7 @@ if [ -n "$check$check0" ]; then
 						reason="tmpcleaner: kept by configuration rule: $rule_text"
 					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						descendant_reason=$(cat "$scratch/verdicts") || exit 2
+						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 						LC_ALL=C awk -v c="$configured" '$1 ~ /^[xX]/ && ++i <= c { next } 1' \
 							"$check_rules" > "$scratch/rules-without" || exit 2
 						judge_without
@@ -1661,13 +1661,13 @@ if [ -n "$check$check0" ]; then
 								[ "$verdict" -eq 0 ] || exit 2
 							done < "$scratch/keep-candidates"
 						elif [ "$verdict" -eq 1 ]; then
-							descendant_reason=$(cat "$scratch/verdicts") || exit 2
+							[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 						else
 							exit 2
 						fi
 					elif [ "$verdict" -eq 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						descendant_reason=$(cat "$scratch/verdicts") || exit 2
+						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 					else
 						exit 2
 					fi

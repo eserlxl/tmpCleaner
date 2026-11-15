@@ -1520,6 +1520,23 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigq_shadowed" | grep -Fq 'sys
 	echo "FAIL: --suggest-exclusions should not warn when an unaged Q /tmp line precedes an aged one"
 	fail=1
 fi
+printf 'D /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
+status=0
+suggest_bigd_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+suggest_bigd_expected=$(printf '%s\n%s' \
+	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: D /tmp 1777 root root 10d' \
+	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigd_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(cat "$cfg/suggest.err")" != "$suggest_bigd_expected" ]; then
+	echo "FAIL: --suggest-exclusions should warn on stderr when --cat-config uses aged D for /tmp"
+	fail=1
+fi
+printf 'D /tmp 1777 root root -\nq /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
+status=0
+suggest_bigd_shadowed=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigd_shadowed" | grep -Fq 'systemd-tmpfiles-clean' || [ -s "$cfg/suggest.err" ]; then
+	echo "FAIL: --suggest-exclusions should not warn when an unaged D /tmp line precedes an aged rule"
+	fail=1
+fi
 printf 'q /tmp 1777 root root -\n' > "$cfg/suggest.cat"
 status=0
 suggest_unaged_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
@@ -2019,27 +2036,22 @@ fi
 printf 'd %s - - - amM:12h\nx %s/has-young\n' "$dir" "$desc_cause" > "$cfg/desc-x-young.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
-	2>"$cfg/check.err") || status=$?
-if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
-	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
-	echo "FAIL: --check must name staying child behind a single non-causal x rule"
-	fail=1
-fi
-printf 'x %s/has-young/*\n' "$desc_cause" >> "$cfg/desc-x-young.conf"
-status=0
-check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
-	2>"$cfg/check.err") || status=$?
-if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
-	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
-	echo "FAIL: --check must name staying child behind multiple non-causal x rules"
-	fail=1
-fi
-status=0
-check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
 	"--exclude-prefix=$desc_cause/has-young/aaa_old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
-	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
-	echo "FAIL: --check must name staying child behind combined non-causal descendant --exclude-prefix and x rules"
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
+	echo "FAIL: --check must keep generic fallback when an active x rule also covers a directory holding a young child"
+	fail=1
+fi
+mkdir -p "$desc_cause/overridden/has-young"
+touch "$desc_cause/overridden/has-young/aaa_old" "$desc_cause/overridden/has-young/zzz_fresh"
+old "$desc_cause/overridden/has-young/aaa_old" "$desc_cause/overridden/has-young" "$desc_cause/overridden"
+printf 'd %s - - - amM:12h\nx %s/overridden\nd %s/overridden - - - amM:12h\n' "$dir" "$desc_cause" "$desc_cause" > "$cfg/desc-x-young.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/overridden/has-young" \
+	"--exclude-prefix=$desc_cause/overridden/has-young/aaa_old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/overridden/has-young" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/overridden/has-young/zzz_fresh" ]; then
+	echo "FAIL: --check must still name staying child when an x rule is overridden by a deeper cleanup root"
 	fail=1
 fi
 rm -rf "$desc_cause" "$cfg/desc-cause.conf" "$cfg/desc-x-young.conf"
