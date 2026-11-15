@@ -2844,8 +2844,37 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [
 	echo "FAIL: --check0 must keep paths on a nested /tmp mount without descending into foreign entries"
 	fail=1
 fi
+status=0
+printf '%s\0' "$nested_sim/submount/priv/child" |
+	AWK_SHIM_MARKER=$cfg/nested-small.awk MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check0 > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/nested.err" ] || [ ! -s "$cfg/nested-small.awk" ]; then
+	echo "FAIL: --check0 must record awk invocations for a single path under a nested /tmp mount"
+	fail=1
+fi
+: > "$cfg/nested.paths"
+: > "$cfg/nested.expected"
+i=0
+while [ "$i" -lt 50 ]; do
+	case "$((i % 3))" in
+		0) target=$nested_sim/plain; verdict=removed ;;
+		1) target=$nested_sim/submount; verdict=kept ;;
+		*) target=$nested_sim/submount/priv/child; verdict=kept ;;
+	esac
+	printf '%s\0' "$target" >> "$cfg/nested.paths"
+	printf '%s\0%s\0' "$verdict" "$target" >> "$cfg/nested.expected"
+	i=$((i + 1))
+done
+status=0
+AWK_SHIM_MARKER=$cfg/nested-many.awk MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check0 < "$cfg/nested.paths" > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ] ||
+	[ "$(wc -l < "$cfg/nested-small.awk")" -ne "$(wc -l < "$cfg/nested-many.awk")" ]; then
+	echo "FAIL: --check0 must keep constant awk invocations when nested /tmp mounts exist"
+	fail=1
+fi
 chmod 700 "$nested_sim/submount/priv" "$nested_sim/submount/locked"
-rm -rf "$nested_sim" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected"
+rm -rf "$nested_sim" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - 12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"

@@ -1224,13 +1224,21 @@ if [ "${1:-}" = --print-rules ]; then
 	exit 0
 fi
 
-under_nested_mount() {
-	[ -s "$scratch/nested-mounts" ] &&
-		CHECK_PATH=$1 LC_ALL=C awk '
-			BEGIN { RS = "\0"; p = ENVIRON["CHECK_PATH"] }
-			p == $0 || index(p, $0 "/") == 1 { found = 1; exit }
-			END { exit !found }
-		' "$scratch/nested-mounts"
+nested_mount_root() {
+	[ -s "$scratch/nested-mounts" ] || return 0
+	CHECK_PATH=$1 LC_ALL=C awk '
+		BEGIN { RS = "\0"; p = ENVIRON["CHECK_PATH"] }
+		$0 != "" { is_mount[$0] = 1 }
+		END {
+			best = ""
+			cur = p
+			while (cur != "" && cur != "/tmp") {
+				if (cur in is_mount) best = cur
+				sub(/\/[^/]*$/, "", cur)
+			}
+			if (best != "") print best
+		}
+	' "$scratch/nested-mounts"
 }
 
 check_entries() {
@@ -1240,16 +1248,17 @@ check_entries() {
 	# towards "would be removed" (a false alarm), never towards a false "kept":
 	# a directory counts as removable once its lines cover all its entries, and
 	# entries with newlines or carriage returns (their lines cannot be read) stop the check.
-	dir=${check%/*}
+	# Directories at or below nested_root belong to a foreign mount: skip
+	# ancestor readability checks there and do not walk their entries.
+	start_dir=${nested_root:-$check}
+	dir=${start_dir%/*}
 	while [ -n "$dir" ]; do
-		if ! under_nested_mount "$dir"; then
-			[ -r "$dir" ] || { echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2; exit 2; }
-		fi
+		[ -r "$dir" ] || { echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2; exit 2; }
 		[ "$dir" = /tmp ] && break
 		dir=${dir%/*}
 	done
 	entries=0
-	if under_nested_mount "$check"; then
+	if [ -n "$nested_root" ]; then
 		entries=nested
 	elif [ -d "$check" ] && [ ! -L "$check" ]; then
 		descendants=$scratch/check-descendants
@@ -1351,15 +1360,48 @@ if [ -n "$check$check0" ]; then
 		exit "$errstatus"
 	}
 	if [ -n "$check0" ]; then
-		while IFS= read -r check && IFS= read -r requested && IFS= read -r shown; do
-			check_entries
-			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
-		done < "$scratch/check0-resolved" > "$scratch/check-entries" || exit 2
+		nested_root=
+		if [ -s "$scratch/nested-mounts" ]; then
+			# Match every target in one awk pass so large --check0 batches avoid O(N * depth) forks.
+			MOUNTS=$scratch/nested-mounts LC_ALL=C awk '
+				BEGIN {
+					RS = "\0"
+					mounts_file = ENVIRON["MOUNTS"]
+					while ((getline m < mounts_file) > 0) {
+						if (m != "") is_mount[m] = 1
+					}
+					if (close(mounts_file) != 0) { failed = 1; exit 2 }
+					RS = "\n"
+				}
+				{
+					target = $0
+					if ((getline req) != 1 || (getline disp) != 1) { failed = 1; exit 2 }
+					best = ""
+					cur = target
+					while (cur != "" && cur != "/tmp") {
+						if (cur in is_mount) best = cur
+						sub(/\/[^/]*$/, "", cur)
+					}
+					printf "%s\n%s\n%s\n%s\n", target, req, disp, best
+				}
+				END { if (failed) exit 2 }
+			' "$scratch/check0-resolved" > "$scratch/check0-nested" || exit 2
+			while IFS= read -r check && IFS= read -r requested && IFS= read -r shown && IFS= read -r nested_root; do
+				check_entries
+				printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
+			done < "$scratch/check0-nested" > "$scratch/check-entries" || exit 2
+		else
+			while IFS= read -r check && IFS= read -r requested && IFS= read -r shown; do
+				check_entries
+				printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
+			done < "$scratch/check0-resolved" > "$scratch/check-entries" || exit 2
+		fi
 		judge_check
 		case "$verdict" in 0|1) ;; *) exit 2 ;; esac
 		cat "$scratch/verdicts"
 		exit "$verdict"
 	fi
+	nested_root=$(nested_mount_root "$check") || exit 2
 	judge_check
 	case "$verdict" in
 		0)
@@ -1549,7 +1591,7 @@ if [ -n "$check$check0" ]; then
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
 				}
 				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers")
-			if under_nested_mount "$check"; then
+			if [ -n "$nested_root" ]; then
 				case "$reason" in
 					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix') ;;
 					*) reason='tmpcleaner: kept because it is on a nested /tmp mount' ;;
