@@ -1322,25 +1322,28 @@ for fail_preview_mode in dry preview; do
 	status=0
 	case "$fail_preview_mode" in
 		dry)
-			CLEAN_SHIM_STATUS=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
+			CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --dry-run >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 		preview)
-			CLEAN_SHIM_STATUS=1 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
+			CLEAN_SHIM_STATUS=65 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 	esac
-	if [ "$status" -ne 1 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
+	if [ "$status" -ne 65 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
 		grep -Fq 'would remove' "$cfg/preview.err" || grep -q '^[{]' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
-		echo "FAIL: non-73 backend failure in $fail_preview_mode must exit 1 without a zero-removal summary, JSON, or metrics"
+		echo "FAIL: non-73 backend failure in $fail_preview_mode must propagate status without a zero-removal summary, JSON, or metrics"
 		fail=1
 	fi
 done
 status=0
-CLEAN_SHIM_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run \
-	>"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
-if [ "$status" -ne 73 ] || ! grep -q '^tmpcleaner: would remove 0 files and 0 directories' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
-	echo 'FAIL: backend status 73 in --dry-run must preserve partial removal summary and exit 73'
+CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
+if [ "$status" -ne 73 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
+	! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err" ||
+	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories' "$cfg/preview.err" ||
+	grep -q '^[{]' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
+	echo 'FAIL: backend status 73 in TMPCLEANER_PREVIEW=1 must preserve partial removal summary, exit 73, and suppress JSON and metrics'
 	fail=1
 fi
 for preview_path in "$dir/old.txt" "$dir/new.txt"; do
