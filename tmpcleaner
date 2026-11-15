@@ -481,9 +481,16 @@ if [ "$#" -gt 0 ]; then
 fi
 if [ -n "$check0" ]; then
 	cat > "$scratch/check0-in" || exit 2
+	if [ -s "$scratch/check0-in" ]; then
+		last_hex=$(tail -c 1 "$scratch/check0-in" | LC_ALL=C od -An -tx1 | tr -d ' \n') || exit 2
+		if [ "$last_hex" != 00 ]; then
+			echo "${err_tag}tmpcleaner: --check0 stdin ends with an unterminated record" >&2
+			exit 2
+		fi
+	fi
 	ERR_TAG=$err_tag LC_ALL=C awk '
 		BEGIN { RS = "\0" }
-		/\n/ {
+		/[\n\r]/ {
 			shown = $0
 			gsub(/[\001-\037\177]/, "?", shown)
 			print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"

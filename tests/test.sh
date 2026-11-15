@@ -2410,6 +2410,22 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
 	echo "FAIL: --check0 should exit 2 with empty stdout on empty stdin"
 	fail=1
 fi
+status=0
+printf '%s/unterminated' "$dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+	[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 stdin ends with an unterminated record' ]; then
+	echo "FAIL: --check0 should exit 2 with empty stdout on unterminated non-empty stdin"
+	fail=1
+fi
+status=0
+printf '%s/missing-\rpath\0' "$dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+	[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check cannot match a path that contains a newline or carriage return: $dir/missing-?path" ]; then
+	echo "FAIL: --check0 should reject nonexistent paths containing carriage return with CR diagnostic"
+	fail=1
+fi
 ctrl_missing=$(printf '%s/missing-\033]0;pwned\007\177x' "$dir")
 ctrl_missing_expected="tmpcleaner: --check path does not exist: $dir/missing-?]0;pwned??x"
 for ctrl_mode in check0 check; do
