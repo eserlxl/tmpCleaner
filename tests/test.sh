@@ -72,6 +72,28 @@ esac
 case "\$*" in
 	*"%n %F"*) [ -z "\${STAT_SHIM_INUSE_DELAY:-}" ] || sleep "\$STAT_SHIM_INUSE_DELAY" ;;
 esac
+if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
+	case "\$*" in
+		*"%d %i %F %u %n"*)
+			"$(command -v stat)" "\$@" | LC_ALL=C awk '
+				BEGIN {
+					RS = "\0"
+					ORS = "\0"
+					target = ENVIRON["STAT_SHIM_FOREIGN_DIR"]
+					uid = ENVIRON["STAT_SHIM_FOREIGN_UID"]
+				}
+				{
+					path = \$0
+					sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", path)
+					if (split(\$0, f, " ") >= 5 && f[3] == "directory" && (path == target || (index(path, "/proc/") == 1 && length(path) > length(target) && substr(path, length(path) - length(target) + 1) == target && substr(path, 1, length(path) - length(target)) ~ "^/proc/[0-9]+/root$"))) {
+						\$0 = f[1] " " f[2] " " f[3] " " uid " " path
+					}
+					print
+				}
+			'
+			exit \$? ;;
+	esac
+fi
 exec "$(command -v stat)" "\$@"
 SHIM
 cat > "$shimdir/find" <<SHIM
@@ -796,9 +818,41 @@ if [ -n "$tmpdir_foreign" ]; then
 	kill "$tmpdir_pid"
 	wait "$tmpdir_pid" 2>/dev/null || :
 	pids=${pids%" $tmpdir_pid"}
-else
-	echo 'SKIP: foreign TMPDIR ownership test (no standard /tmp socket directory owned by another UID)'
 fi
+(cd / && TMPDIR=$tmpdir_root/job exec sleep infinity) </dev/null >/dev/null 2>&1 &
+tmpdir_pid=$!
+pids="$pids $tmpdir_pid"
+waited=0
+until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C awk '
+	BEGIN { RS = "\0" }
+	$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
+	END { exit !found }
+' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
+	if [ "$waited" -ge 100 ]; then
+		echo 'FAIL: timed out waiting for shimmed foreign TMPDIR holder'
+		exit 1
+	fi
+	waited=$((waited + 1))
+	sleep 0.01
+done
+if ! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid + 1)) \
+	TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-default" ||
+	! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid + 1)) \
+		TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
+	! TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C awk '
+		BEGIN { RS = "\0" }
+		$0 == ENVIRON["TMPDIR_TEST_VALUE"] {
+			if (FILENAME == ARGV[1]) baseline = 1
+			else protected = 1
+		}
+		END { exit protected && !baseline }
+	' "$cfg/tmpdir.inuse-default" "$cfg/tmpdir.inuse-protected"; then
+	echo 'FAIL: TMPDIR must not add protection for a directory owned by another UID'
+	fail=1
+fi
+kill "$tmpdir_pid"
+wait "$tmpdir_pid" 2>/dev/null || :
+pids=${pids%" $tmpdir_pid"}
 for tmpdir_option in 0 2 yes 01; do
 	for tmpdir_mode in clean check; do
 		set --
