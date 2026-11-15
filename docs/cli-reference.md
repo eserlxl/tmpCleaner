@@ -53,11 +53,13 @@ path's reason). It requires at least one path on standard input; an empty list
 exits 2 before configuration is read. It exits 0 when every path would be removed,
 1 when at least one is kept, and 2 on any error.
 
-Checks also exit 2 when any retained cleanup root uses a noncanonical spelling:
-`.` or `..` components, duplicate or trailing slashes, or a symlink alias.
-Use canonical configured roots for reliable preview matching. Roots removed by
-in-use protection or `--exclude-prefix` filtering do not block a check. Other
-modes continue to accept these spellings under the usual safety rules.
+Retained cleanup roots with `.` or `..` components stop every mode before cleanup
+(exit 1, or 2 with `--check`/`--check0`). Checks also exit 2 when any retained
+cleanup root uses duplicate or trailing slashes or a symlink alias. Use canonical
+configured roots for reliable preview matching. Roots removed by in-use
+protection, `--exclude-prefix`/`--exclude-from0`, or `.tmpcleaner-keep` markers
+do not block checks; other modes continue to accept duplicate/trailing slashes
+and symlink aliases under the usual safety rules.
 
 Append repeated `--exclude-prefix=PATH` or `--exclude-from0=FILE` options to `--check`, `--check0`, `--print-rules` or `--suggest-exclusions` to check or print with the same
 temporary exclusions as a real run, for example
