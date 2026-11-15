@@ -1820,6 +1820,9 @@ for arg do
 			SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 			systemd-tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 		cat "$scratch/stderr" >&2
+		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+			exit "$status"
+		fi
 		# Preview lines are text a crafted name could inflate, so the count is an
 		# estimate, like the --check preview parser.
 		SIZES=$scratch/sizes LC_ALL=C awk "$breakdown_awk"'
