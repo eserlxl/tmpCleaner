@@ -5378,6 +5378,10 @@ if [ "$install_status" -ne 0 ] || [ "$install_out" != "$install_expected" ]; the
 	echo "FAIL: post_install must name $timer_unit and print preview, keep-paths, and enable lines in order"
 	fail=1
 fi
+grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
+	echo "FAIL: aur/aurgen.install.yaml must pin systemd>=256 in depends"
+	fail=1
+}
 
 # All internal markdown links and heading anchors in README.md and docs/*.md
 # resolve relative to the containing file's directory, and no doc carries a

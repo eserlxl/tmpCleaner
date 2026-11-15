@@ -121,7 +121,7 @@ package:
     - 'GPL-3.0-or-later'
   source: 'archive'
   depends:
-    - 'systemd>=249'
+    - 'systemd>=256'
   conflicts:
     - 'tmpcleaner'
   backup:
