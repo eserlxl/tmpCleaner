@@ -253,7 +253,7 @@ With `TMPCLEANER_METRICS` enabled, `tmpcleaner_pressure_mode_active` records thi
 decision: `1` if the pressure age override was selected, even if a later step
 failed; `0` if no override was selected before exit. See [run metrics](status-and-logs.md).
 
-If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check`) in every
+If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
 mode, and nothing is removed.
 
 **The shorter age applies to every unprotected file**, so recent temporary
