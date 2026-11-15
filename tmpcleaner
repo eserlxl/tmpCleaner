@@ -1206,13 +1206,13 @@ check_entries() {
 	done
 	entries=0
 	if [ -d "$check" ] && [ ! -L "$check" ]; then
-		if [ -n "$(find "$check" -mindepth 1 \( -name "*$nl*" -o -name "*$cr*" \) -print -quit 2>/dev/null)" ]; then
+		if [ -n "$(find "$check" -xdev -mindepth 1 \( -name "*$nl*" -o -name "*$cr*" \) -print -quit 2>/dev/null)" ]; then
 			echo "${err_tag}tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}" >&2
 			exit 2
 		fi
 		descendants=$scratch/check-descendants
 		[ -z "$check0" ] || descendants=/dev/null
-		entries=$(find "$check" -ignore_readdir_race -mindepth 1 -fprint0 "$descendants" -printf . 2>/dev/null) || {
+		entries=$(find "$check" -xdev -ignore_readdir_race -mindepth 1 -fprint0 "$descendants" -printf . 2>/dev/null) || {
 			echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2
 			exit 2
 		}

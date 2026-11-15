@@ -127,6 +127,15 @@ if [ -n "\${FIND_SHIM_RACE:-}" ]; then
 	echo "find: '\$1/vanished': No such file or directory" >&2
 	exit 1
 fi
+if [ -n "\${FIND_SHIM_XDEV_CHECK:-}" ] && [ "\$1" = "\$FIND_SHIM_XDEV_CHECK" ]; then
+	for arg do
+		if [ "\$arg" = -xdev ]; then
+			exec "$(command -v find)" "\$@"
+		fi
+	done
+	echo "find: missing -xdev for \$1" >&2
+	exit 2
+fi
 exec "$(command -v find)" "\$@"
 SHIM
 cat > "$shimdir/mktemp" <<SHIM
@@ -2614,12 +2623,51 @@ printf 'd /tmp - - - 12h\nx %s/tmpfs\n' "$root" > "$cfg/mount.conf"
 TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out"
 grep -Fxq "x $root/tmpfs" "$cfg/mount.out"
 [ "$(cat "$root/tmpfs/held")" = held ]
+mkdir -p "$root/parent/submount"
+mount -t tmpfs tmpfs "$root/parent/submount"
+bad_nested="$root/parent/submount/$(printf 'bad\nname')"
+touch -d '13 hours ago' "$bad_nested" "$root/parent/submount" "$root/parent"
+printf 'd %s - - - amM:12h\n' "$root/parent" > "$cfg/mount.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check "$root/parent" 2> "$cfg/mount.err") || status=$?
+[ "$status" -eq 1 ] && [ "$check_out" = "kept: $root/parent" ] || {
+	cat "$cfg/mount.err"; echo "FAIL: --check must stay on /tmp mount instead of descending into nested mountpoint"; exit 1
+}
+status=0
+printf '%s\0' "$root/parent" | TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+printf 'kept\0%s\0' "$root/parent" > "$cfg/mount.expected"
+[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
+	cat "$cfg/mount.err"; echo "FAIL: --check0 must stay on /tmp mount instead of descending into nested mountpoint"; exit 1
+}
 MOUNT_TEST
 if unshare -rm true 2>/dev/null; then
 	if ! unshare -rm sh "$cfg/mount-roots.sh" "$here" "$dir" "$cfg"; then fail=1; fi
 else
 	echo 'SKIP: nested mount roots (unshare -rm is not permitted or unavailable)'
 fi
+# Every check_entries() find walk passes -xdev on checked directories.
+xdev_root=$(mktemp -d "$dir/check-xdev.XXXXXX")
+xdev_dir=$xdev_root/target
+mkdir -p "$xdev_dir/sub"
+touch "$xdev_dir/sub/old"
+old "$xdev_dir/sub/old" "$xdev_dir/sub" "$xdev_dir"
+printf 'd %s - - - amM:12h\n' "$xdev_root" > "$cfg/xdev.conf"
+status=0
+xdev_out=$(shim env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
+	sh "$here/tmpcleaner" --check "$xdev_dir" 2>"$cfg/xdev.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$xdev_out" != "would be removed: $xdev_dir" ] || [ -s "$cfg/xdev.err" ]; then
+	echo "FAIL: --check directory walks must pass -xdev to find"
+	fail=1
+fi
+status=0
+xdev0_out=$(printf '%s\0' "$xdev_dir" | shim env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
+	sh "$here/tmpcleaner" --check0 2>"$cfg/xdev.err" | tr '\0' ' ') || status=$?
+if [ "$status" -ne 0 ] || [ "$xdev0_out" != "removed $xdev_dir " ] || [ -s "$cfg/xdev.err" ]; then
+	echo "FAIL: --check0 directory walks must pass -xdev to find"
+	fail=1
+fi
+rm -rf "$xdev_root" "$cfg/xdev.conf" "$cfg/xdev.err"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - 12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
