@@ -972,7 +972,7 @@ rules() {
 			raw = $0
 			sub(/\015$/, "")
 		}
-		/^# \/[^ ]*\.conf$/ {
+		/^# \/.*\.conf$/ {
 			source = substr($0, 3)
 			gsub(/[[:cntrl:]]/, "?", source)
 			source_printed = 0

@@ -1612,6 +1612,21 @@ if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_plain" | sed -n '1,4p')" 
 	echo 'FAIL: plain --print-rules should preserve configured and package rule bytes without source comments'
 	fail=1
 fi
+printf '# /usr/lib/tmpfiles.d/local keeps.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-space\n' "$dir" > "$cfg/sources.cat"
+status=0
+sources_space_out=$(CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" --print-rules --with-sources) || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$sources_space_out" | grep -Fxq '# source: /usr/lib/tmpfiles.d/local keeps.conf' ||
+	! printf '%s\n' "$sources_space_out" | grep -Fxq "x $dir/source-space"; then
+	echo 'FAIL: --print-rules --with-sources should attribute cat-config headers containing spaces'
+	fail=1
+fi
+status=0
+sources_space_plain=$(CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" --print-rules) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$sources_space_plain" | grep -q '^# source: ' ||
+	! printf '%s\n' "$sources_space_plain" | grep -Fxq "x $dir/source-space"; then
+	echo 'FAIL: plain --print-rules should keep rules from space-named cat-config headers without source comments'
+	fail=1
+fi
 printf 'x %s/bad\r\r\n' "$dir" > "$cfg/sources.cat"
 status=0
 CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
