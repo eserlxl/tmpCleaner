@@ -5318,6 +5318,46 @@ grep -Fxq 'ExecStart=/usr/local/bin/tmpcleaner' "$here/tmpcleaner.service" || {
 }
 rm -rf "$staged"
 
+setdf ' 50%     -'
+preview_root=$(mktemp -d /tmp/tmpcleaner-preview.XXXXXX)
+preview_work=$preview_root/work
+preview_target=$preview_root/target
+mkdir -p "$preview_work" "$preview_target"
+cp "$here/Makefile" "$here/tmpcleaner" "$preview_work/"
+printf 'd %s - - - amM:12h\n' "$preview_target" > "$preview_work/tmpcleaner.conf"
+printf 'stale\n' > "$preview_target/old.txt"
+old "$preview_target/old.txt"
+status=0
+CAT_SHIM_OUT=/dev/null make -s -C "$preview_work" preview \
+	> "$preview_root/out.0" 2> "$preview_root/err.0" || status=$?
+if [ "$status" -ne 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/err.0" ] ||
+	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out.0" ||
+	[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
+	echo "FAIL: make preview (rc=0) must write preview.txt in workdir and print summary line"
+	fail=1
+fi
+rm -f "$preview_work/preview.txt"
+status=0
+CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=73 make -s -C "$preview_work" preview \
+	> "$preview_root/out.73" 2> "$preview_root/err.73" || status=$?
+if [ "$status" -ne 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/err.73" ] ||
+	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out.73" ||
+	[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
+	echo "FAIL: make preview (rc=73) must succeed, write preview.txt, and print summary line"
+	fail=1
+fi
+rm -f "$preview_work/preview.txt"
+status=0
+CAT_SHIM_OUT=/dev/null CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
+	make -s -C "$preview_work" preview > "$preview_root/out.fail" 2> "$preview_root/err.fail" || status=$?
+if [ "$status" -eq 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/out.fail" ] ||
+	! grep -Fq 'fatal preview backend error' "$preview_root/err.fail" ||
+	grep -Fq '; see preview.txt' "$preview_root/err.fail" || [ -e "$here/preview.txt" ]; then
+	echo "FAIL: make preview must fail and dump preview.txt to stderr on non-73 backend error"
+	fail=1
+fi
+rm -rf "$preview_root"
+
 # post_install text lives in aur/linux-tmpcleaner.install and is printed verbatim.
 # It must name this tree's timer unit and still tell new users to preview, keep paths, then enable.
 timer_unit=$(basename "$here/tmpcleaner.timer")
