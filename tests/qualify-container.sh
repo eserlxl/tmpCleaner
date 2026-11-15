@@ -180,10 +180,12 @@ if ! out=$(systemctl enable --now tmpcleaner.timer 2>&1); then
 	fail_check "tmpcleaner.timer" "$out"
 else
 	enabled=$(systemctl is-enabled tmpcleaner.timer 2>/dev/null || :)
-	timers=$(systemctl list-timers --all --no-pager tmpcleaner.timer 2>&1 || :)
-	if [ "$enabled" != enabled ]; then
-		fail_check "tmpcleaner.timer" "is-enabled reported '$enabled'"
-	elif ! printf '%s\n' "$timers" | grep -q 'tmpcleaner\.timer' || printf '%s\n' "$timers" | grep 'tmpcleaner\.timer' | grep -q '^n/a '; then
+	active=$(systemctl is-active tmpcleaner.timer 2>/dev/null || :)
+	timers=$(systemctl list-timers --no-pager tmpcleaner.timer 2>&1 || :)
+	timer_row=$(printf '%s\n' "$timers" | grep 'tmpcleaner\.timer' || :)
+	if [ "$enabled" != enabled ] || [ "$active" != active ]; then
+		fail_check "tmpcleaner.timer" "state is enabled=$enabled active=$active"
+	elif [ -z "$timer_row" ] || printf '%s\n' "$timer_row" | grep -Eq '^[[:space:]]*(-|n/a)([[:space:]]|$)'; then
 		fail_check "tmpcleaner.timer" "not listed with a next elapse: $timers"
 	else
 		pass "tmpcleaner.timer"
