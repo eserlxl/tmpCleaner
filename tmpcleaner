@@ -1617,7 +1617,7 @@ if [ -n "$check$check0" ]; then
 					elif [ "$verdict" -eq 1 ]; then
 						cp "$scratch/rules-without" "$scratch/rules-base" || exit 2
 						check_rules=$scratch/rules-base
-						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						descendant_reason=$(cat "$scratch/verdicts") || exit 2
 						reason=${reason#desc-excluded}
 						reason=${reason# }
 						[ -n "$reason" ] || reason='tmpcleaner: not old enough, or kept by a configuration rule'
@@ -1642,6 +1642,7 @@ if [ -n "$check$check0" ]; then
 						reason="tmpcleaner: kept by configuration rule: $rule_text"
 					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
+						descendant_reason=$(cat "$scratch/verdicts") || exit 2
 						LC_ALL=C awk -v c="$configured" '$1 ~ /^[xX]/ && ++i <= c { next } 1' \
 							"$check_rules" > "$scratch/rules-without" || exit 2
 						judge_without
@@ -1657,10 +1658,18 @@ if [ -n "$check$check0" ]; then
 									reason="tmpcleaner: kept by configuration rule: $cand_rule"
 									break
 								fi
+								[ "$verdict" -eq 0 ] || exit 2
 							done < "$scratch/keep-candidates"
+						elif [ "$verdict" -eq 1 ]; then
+							descendant_reason=$(cat "$scratch/verdicts") || exit 2
+						else
+							exit 2
 						fi
-					else
+					elif [ "$verdict" -eq 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
+						descendant_reason=$(cat "$scratch/verdicts") || exit 2
+					else
+						exit 2
 					fi
 					;;
 			esac

@@ -2016,7 +2016,33 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/young" ] ||
 	echo "FAIL: --check must report age/rule fallback when a descendant --exclude-prefix covers a young directory"
 	fail=1
 fi
-rm -rf "$desc_cause" "$cfg/desc-cause.conf"
+printf 'd %s - - - amM:12h\nx %s/has-young\n' "$dir" "$desc_cause" > "$cfg/desc-x-young.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
+	2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
+	echo "FAIL: --check must name staying child behind a single non-causal x rule"
+	fail=1
+fi
+printf 'x %s/has-young/*\n' "$desc_cause" >> "$cfg/desc-x-young.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
+	2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
+	echo "FAIL: --check must name staying child behind multiple non-causal x rules"
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/desc-x-young.conf sh "$here/tmpcleaner" --check "$desc_cause/has-young" \
+	"--exclude-prefix=$desc_cause/has-young/aaa_old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/has-young" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $desc_cause/has-young/zzz_fresh" ]; then
+	echo "FAIL: --check must name staying child behind combined non-causal descendant --exclude-prefix and x rules"
+	fail=1
+fi
+rm -rf "$desc_cause" "$cfg/desc-cause.conf" "$cfg/desc-x-young.conf"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" \
