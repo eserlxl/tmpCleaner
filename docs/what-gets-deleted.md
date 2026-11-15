@@ -180,8 +180,10 @@ tmpcleaner:   1 under /tmp/old-build.log
 ```
 
 Run it as root: without root, directories that only root can open are not
-listed. From a source checkout, `sudo make preview` saves the same preview to
-`preview.txt`.
+listed (and `--dry-run` exits `73`), and files or directories held by other
+users' processes in `/proc` cannot be inspected so unprivileged previews or
+`--check` cannot see them as in use. From a source checkout, `sudo make preview`
+saves the same preview to `preview.txt`.
 
 Previews print directories as `Would remove directory`; a preview cannot know
 that a directory will still hold a kept file, so a real run may remove fewer.

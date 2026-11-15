@@ -107,7 +107,7 @@ Options:
                    Exit 0 if removed, 1 if kept (only), 2 for an error (invalid
                    path or usage, unreadable config, invalid TMPCLEANER_* value,
                    missing /proc, a failed in-use scan, or a systemd-tmpfiles
-                   failure other than 73)
+                   failure other than 73 (permission denied on root-only dirs))
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and
                    print removed\0PATH\0 or kept\0PATH\0 records
                    Accepts trailing --exclude-prefix=PATH and
