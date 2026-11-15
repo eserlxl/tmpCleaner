@@ -24,7 +24,8 @@ suggest_plain=
 suggest_awkward=
 lowscratch=
 failscratch=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$lowscratch" "$failscratch"' EXIT
+preview_root=
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$lowscratch" "$failscratch" "$preview_root"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -2157,6 +2158,54 @@ if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	echo "FAIL: --check0 should exit 0 when all paths would be removed"
 	fail=1
 fi
+# Broken and live leaf symlinks are judged by their own timestamps without disturbing atime.
+ln -s "$dir/missing-target" "$dir/broken-old.lnk"
+ln -s "$dir/old.txt" "$dir/live-old.lnk"
+ln -s "$dir/missing-target" "$dir/broken-new.lnk"
+touch -h -d '13 hours ago' "$dir/broken-old.lnk" "$dir/live-old.lnk"
+lnk_atime_before=$(stat -c '%n:%X' "$dir/broken-old.lnk" "$dir/live-old.lnk")
+for sym_case in broken-old.lnk live-old.lnk broken-new.lnk; do
+	status=0
+	sym_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/$sym_case" 2>"$cfg/check.err") || status=$?
+	sym_err=$(cat "$cfg/check.err")
+	if [ "$sym_case" != broken-new.lnk ]; then
+		expected="would be removed: $dir/$sym_case"
+		expected_err=
+		expected_status=0
+	else
+		expected="kept: $dir/$sym_case"
+		expected_err='tmpcleaner: not old enough, or kept by a configuration rule'
+		expected_status=1
+	fi
+	if [ "$status" -ne "$expected_status" ] || [ "$sym_out" != "$expected" ] || [ "$sym_err" != "$expected_err" ] || [ ! -L "$dir/$sym_case" ]; then
+		echo "FAIL: --check should handle leaf symlink $sym_case"
+		fail=1
+	fi
+done
+status=0
+printf '%s\0' "$dir/broken-old.lnk" "$dir/live-old.lnk" "$dir/broken-new.lnk" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0removed\0%s\0kept\0%s\0' "$dir/broken-old.lnk" "$dir/live-old.lnk" "$dir/broken-new.lnk" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ] ||
+	[ ! -L "$dir/broken-old.lnk" ] || [ ! -L "$dir/live-old.lnk" ] || [ ! -L "$dir/broken-new.lnk" ]; then
+	echo "FAIL: --check0 should judge mixed leaf symlinks accurately"
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/broken-old.lnk" "$dir/live-old.lnk" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0removed\0%s\0' "$dir/broken-old.lnk" "$dir/live-old.lnk" > "$cfg/check0.expected"
+if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo "FAIL: --check0 should exit 0 when aged leaf symlinks would be removed"
+	fail=1
+fi
+if [ "$(stat -c '%n:%X' "$dir/broken-old.lnk" "$dir/live-old.lnk")" != "$lnk_atime_before" ]; then
+	echo "FAIL: --check and --check0 must not modify symlink atime"
+	fail=1
+fi
+rm -f "$dir/broken-old.lnk" "$dir/live-old.lnk" "$dir/broken-new.lnk"
 # --exclude-from0 keeps every NUL-terminated path in its file like --exclude-prefix.
 from0=$(mktemp -d "$dir/from0.XXXXXX")
 touch "$from0/a b" "$from0/p%q" "$from0/plain" "$from0/gone" "$from0/keep"
@@ -4812,6 +4861,20 @@ for metric_target in "$metric_dest/directory.prom" "$metric_dest/symlink.prom"; 
 		fi
 	done
 done
+# A symlink pointing to an existing regular .prom file must not share its prior success timestamp or overwrite its target.
+printf 'tmpcleaner_last_success_timestamp_seconds 12345\n' > "$metric_dest/regular.prom"
+ln -s regular.prom "$metric_dest/reglink.prom"
+status=0
+mreg_log=$(CLEAN_SHIM_STATUS=42 TMPCLEANER_METRICS=$metric_dest/reglink.prom TMPCLEANER_CONF=$conf2 \
+	sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 42 ] ||
+	printf '%s\n' "$mreg_log" | grep -Fq 'cannot write metrics' ||
+	[ -L "$metric_dest/reglink.prom" ] || [ ! -f "$metric_dest/reglink.prom" ] ||
+	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$metric_dest/reglink.prom" ||
+	[ "$(cat "$metric_dest/regular.prom")" != 'tmpcleaner_last_success_timestamp_seconds 12345' ]; then
+	echo 'FAIL: metrics symlink to regular file must be replaced atomically without inheriting last_success or altering target'
+	fail=1
+fi
 
 [ -e "$dir2/extracted.txt" ] || { echo "FAIL: extracted.txt should be kept"; fail=1; }
 
@@ -5357,6 +5420,7 @@ if [ "$status" -eq 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview
 	fail=1
 fi
 rm -rf "$preview_root"
+preview_root=
 
 # post_install text lives in aur/linux-tmpcleaner.install and is printed verbatim.
 # It must name this tree's timer unit and still tell new users to preview, keep paths, then enable.

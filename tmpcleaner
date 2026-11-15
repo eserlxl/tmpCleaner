@@ -250,7 +250,7 @@ canonicalize_check() {
 		fi
 	fi
 	[ -z "$base" ] || check=${check%/}/$base
-	[ -e "$check" ] || [ -L "$check" ] || {
+	[ -L "$check" ] || [ -e "$check" ] || {
 		if [ -d "${check%/*}" ] && [ ! -x "${check%/*}" ]; then
 			echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2
 			exit 2
@@ -1267,7 +1267,7 @@ check_entries() {
 	entries=0
 	if [ -n "$nested_root" ]; then
 		entries=nested
-	elif [ -d "$check" ] && [ ! -L "$check" ]; then
+	elif [ ! -L "$check" ] && [ -d "$check" ]; then
 		descendants=$scratch/check-descendants
 		[ -z "$check0" ] || descendants=/dev/null
 		entries=$(LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 \
