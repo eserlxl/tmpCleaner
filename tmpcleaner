@@ -114,12 +114,14 @@ Options:
                    --exclude-from0=FILE filters
                    Exit 0 if all removed, 1 if any kept, 2 for an error
 
-Passed through to systemd-tmpfiles (any other argument is rejected with exit 2):
-  --dry-run                Preview what would be removed without deleting
-  --prefix=PATH            Only apply rules with the prefix PATH
+Cleanup filters (also accepted after --print-rules, --suggest-exclusions, --check, --check0):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
   --exclude-from0=FILE     Keep every NUL-terminated path in the absolute FILE as
                            --exclude-prefix=PATH does
+
+Passed through to systemd-tmpfiles (any other argument is rejected with exit 2):
+  --dry-run                Preview what would be removed without deleting
+  --prefix=PATH            Only apply rules with the prefix PATH
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory.
 When the in-use scan fails, nothing is removed and every mode exits non-zero.
@@ -145,7 +147,7 @@ Environment variables:
   TMPCLEANER_FULL_PERCENT   Threshold percentage of /tmp usage (1-100); the
                             larger of block and inode usage counts ('-' = 0).
                             If df fails or prints unexpected output, the run
-                            aborts (exit 1, or 2 with --check)
+                            aborts (exit 1, or 2 with --check/--check0)
   TMPCLEANER_FULL_AGE       Age duration to use when /tmp usage meets or
                             exceeds TMPCLEANER_FULL_PERCENT
   TMPCLEANER_LIST           Set to 1 to list removed paths with control bytes

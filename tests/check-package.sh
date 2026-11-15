@@ -28,6 +28,13 @@ expect() {
 
 sh -n "$here/tmpcleaner" || { echo "FAIL: tmpcleaner does not parse" >&2; fail=1; }
 expect 0 'Usage: tmpcleaner' --help
+expect 0 'Cleanup filters' --help
+expect 0 'Passed through to systemd-tmpfiles' --help
+expect 0 '(exit 1, or 2 with --check/--check0)' --help
+if awk '/^Passed through to systemd-tmpfiles/,/^$/ { if (/--exclude-/) found = 1 } END { exit !found }' "$home/out"; then
+	echo "FAIL: tmpcleaner --help misclassified --exclude-* under systemd-tmpfiles pass-through options" >&2
+	fail=1
+fi
 expect 2 'unsupported argument: --bogus' --bogus
 expect 1 "cannot read $home/missing.conf" --print-rules TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_AGE: 6 hours' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'
