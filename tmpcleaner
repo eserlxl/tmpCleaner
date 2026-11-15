@@ -225,20 +225,28 @@ canonicalize_check() {
 	# realpath reports the same failure for a missing path and for an ancestor
 	# the caller cannot search. Walk up to the deepest existing directory
 	# (never above /tmp) and call an unsearchable one unreadable.
-	check=$(realpath -e -- "${parent:-/}" 2>/dev/null && printf x) || {
-		dir=${parent:-/}
-		while [ ! -e "$dir" ] && [ "$dir" != /tmp ]; do
-			dir=${dir%/*}
-		done
-		if [ -d "$dir" ] && [ ! -x "$dir" ]; then
-			echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2
+	if [ -n "$check0" ] && [ "${parent:-/}" = "${cached_parent:-}" ] && [ -n "${cached_real_parent:-}" ]; then
+		check=$cached_real_parent
+	else
+		check=$(realpath -e -- "${parent:-/}" 2>/dev/null && printf x) || {
+			dir=${parent:-/}
+			while [ ! -e "$dir" ] && [ "$dir" != /tmp ]; do
+				dir=${dir%/*}
+			done
+			if [ -d "$dir" ] && [ ! -x "$dir" ]; then
+				echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2
+				exit 2
+			fi
+			echo "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
 			exit 2
+		}
+		check=${check%x}
+		check=${check%"$nl"}
+		if [ -n "$check0" ]; then
+			cached_parent=${parent:-/}
+			cached_real_parent=$check
 		fi
-		echo "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
-		exit 2
-	}
-	check=${check%x}
-	check=${check%"$nl"}
+	fi
 	[ -z "$base" ] || check=${check%/}/$base
 	[ -e "$check" ] || [ -L "$check" ] || {
 		if [ -d "${check%/*}" ] && [ ! -x "${check%/*}" ]; then
@@ -482,10 +490,13 @@ if [ -n "$check0" ]; then
 	' "$scratch/check0-in" || exit 2
 	tr '\0' '\n' < "$scratch/check0-in" > "$scratch/check0-paths" || exit 2
 	check0_read=0
+	cached_parent=''
+	cached_real_parent=''
 	while IFS= read -r requested || [ -n "$requested" ]; do
 		canonicalize_check
+		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" || exit 2
 		check0_read=1
-	done < "$scratch/check0-paths"
+	done < "$scratch/check0-paths" > "$scratch/check0-resolved" || exit 2
 	[ "$check0_read" = 1 ] || { echo "${err_tag}tmpcleaner: --check0 requires at least one path on stdin" >&2; exit 2; }
 fi
 
@@ -1220,16 +1231,19 @@ check_entries() {
 	done
 	entries=0
 	if [ -d "$check" ] && [ ! -L "$check" ]; then
-		if [ -n "$(find "$check" -xdev -mindepth 1 \( -name "*$nl*" -o -name "*$cr*" \) -print -quit 2>/dev/null)" ]; then
-			echo "${err_tag}tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}" >&2
-			exit 2
-		fi
 		descendants=$scratch/check-descendants
 		[ -z "$check0" ] || descendants=/dev/null
-		entries=$(find "$check" -xdev -ignore_readdir_race -mindepth 1 -fprint0 "$descendants" -printf . 2>/dev/null) || {
+		entries=$(LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 \
+			\( \( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit -o -fprint0 "$descendants" -printf . \) 2>/dev/null) || {
 			echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2
 			exit 2
 		}
+		case "$entries" in
+			*!*)
+				echo "${err_tag}tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}" >&2
+				exit 2
+				;;
+		esac
 		entries=${#entries}
 	fi
 }
@@ -1314,12 +1328,10 @@ if [ -n "$check$check0" ]; then
 		exit "$errstatus"
 	}
 	if [ -n "$check0" ]; then
-		: > "$scratch/check-entries" || exit 2
-		while IFS= read -r requested || [ -n "$requested" ]; do
-			canonicalize_check
+		while IFS= read -r check && IFS= read -r requested && IFS= read -r shown; do
 			check_entries
-			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" >> "$scratch/check-entries" || exit 2
-		done < "$scratch/check0-paths"
+			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
+		done < "$scratch/check0-resolved" > "$scratch/check-entries" || exit 2
 		judge_check
 		case "$verdict" in 0|1) ;; *) exit 2 ;; esac
 		cat "$scratch/verdicts"

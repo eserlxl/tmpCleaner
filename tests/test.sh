@@ -119,6 +119,9 @@ esac
 case "\$*" in
 	*"-samefile"*) [ -z "\${FIND_SHIM_SNAPSHOT_DELAY:-}" ] || sleep "\$FIND_SHIM_SNAPSHOT_DELAY" ;;
 esac
+if [ -n "\${FIND_SHIM_CHECK_LOG:-}" ] && [ "\$1" != /tmp ] && [ "\$1" != /proc/self/ns/mnt ]; then
+	printf '%s\n' "\$1" >> "\$FIND_SHIM_CHECK_LOG"
+fi
 if [ -n "\${FIND_SHIM_RACE:-}" ]; then
 	"$(command -v find)" "\$@" || exit \$?
 	for arg do
@@ -178,6 +181,12 @@ if [ -n "\${CLEAN_SHIM_POST_STATUS:-}" ]; then
 	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
 	exit "\$CLEAN_SHIM_POST_STATUS"
 fi
+if [ -n "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
+	shim_rc=0
+	"$(command -v systemd-tmpfiles)" "\$@" || shim_rc=\$?
+	rm -f -- "\$CLEAN_SHIM_POST_UNLINK"
+	exit "\$shim_rc"
+fi
 exec "$(command -v systemd-tmpfiles)" "\$@"
 SHIM
 cat > "$shimdir/date" <<SHIM
@@ -206,7 +215,14 @@ case "\$*" in
 esac
 exec "$(command -v awk)" "\$@"
 SHIM
-chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk"
+cat > "$shimdir/realpath" <<SHIM
+#!/bin/sh
+if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
+	printf '%s\n' "\$*" >> "\$REALPATH_SHIM_LOG"
+fi
+exec "$(command -v realpath)" "\$@"
+SHIM
+chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath"
 dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
@@ -2132,6 +2148,53 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 fi
 rm -rf "$batch"
 rm -f "$cfg/check0.paths" "$cfg/check0-small.awk" "$cfg/check0-large.awk"
+check0_perf=$(mktemp -d "$dir/check0-perf.XXXXXX")
+mkdir -p "$check0_perf/d1" "$check0_perf/d2" "$check0_perf/nldir" "$check0_perf/crdir"
+touch "$check0_perf/d1/f1" "$check0_perf/d1/f2" "$check0_perf/d1/f3" "$check0_perf/d2/f1"
+old "$check0_perf/d1/f1" "$check0_perf/d1/f2" "$check0_perf/d1/f3" "$check0_perf/d1" \
+	"$check0_perf/d2/f1" "$check0_perf/d2"
+touch "$check0_perf/nldir/$(printf 'bad\nname')" "$check0_perf/crdir/$(printf 'bad\rname')"
+status=0
+printf '%s\0' "$check0_perf/d1" "$check0_perf/d1/f1" "$check0_perf/d1/f2" "$check0_perf/d1/f3" \
+	"$check0_perf/d2" "$check0_perf/d2/f1" |
+	shim env FIND_SHIM_CHECK_LOG="$cfg/find.log" REALPATH_SHIM_LOG="$cfg/rp.log" \
+		CLEAN_SHIM_POST_UNLINK="$check0_perf/d2/f1" TMPCLEANER_CONF=$conf \
+		sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0' \
+	"$check0_perf/d1" "$check0_perf/d1/f1" "$check0_perf/d1/f2" "$check0_perf/d1/f3" \
+	"$check0_perf/d2" "$check0_perf/d2/f1" > "$cfg/check0.expected"
+if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ] ||
+	[ "$(wc -l < "$cfg/find.log")" -ne 2 ] || [ "$(wc -l < "$cfg/rp.log")" -ne 4 ]; then
+	echo "FAIL: --check0 must resolve paths once, walk each directory once, and tolerate post-preview unlinks"
+	fail=1
+fi
+status=0
+check_out=$(shim env FIND_SHIM_CHECK_LOG="$cfg/find1.log" TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --check "$check0_perf/d1" 2> "$cfg/check0.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check0_perf/d1" ] ||
+	[ -s "$cfg/check0.err" ] || [ "$(wc -l < "$cfg/find1.log")" -ne 1 ]; then
+	echo "FAIL: --check must judge a directory with one find walk"
+	fail=1
+fi
+for bad_entry_dir in "$check0_perf/nldir" "$check0_perf/crdir"; do
+	status=0
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$bad_entry_dir" \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		! grep -Fq 'cannot judge a directory holding names with newlines or carriage returns' "$cfg/check0.err"; then
+		echo "FAIL: --check must reject directories holding control newline/CR filenames ($bad_entry_dir)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$bad_entry_dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		! grep -Fq 'cannot judge a directory holding names with newlines or carriage returns' "$cfg/check0.err"; then
+		echo "FAIL: --check0 must reject directories holding control newline/CR filenames ($bad_entry_dir)"
+		fail=1
+	fi
+done
+rm -rf "$check0_perf" "$cfg/find.log" "$cfg/find1.log" "$cfg/rp.log"
 for bad_check0 in "$dir/missing" relative "$newline"; do
 	status=0
 	printf '%s\0' "$dir/old.txt" "$bad_check0" |
