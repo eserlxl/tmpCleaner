@@ -505,7 +505,7 @@ tmp_age_rule() {
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
-		$1 ~ /^[dDeqQv][-!=~^+$?]*$/ && $1 !~ /!/ {
+		$1 ~ /^[dDeQqv][-!=~^+$?]*$/ && $1 !~ /!/ {
 			if ($2 ~ /^"[^"]*"$/ || $2 ~ /^\047[^\047]*\047$/) path = substr($2, 2, length($2) - 2)
 			else if ($2 !~ /["\047]/) path = $2
 			else next
