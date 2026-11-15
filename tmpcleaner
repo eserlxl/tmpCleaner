@@ -1024,7 +1024,7 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 PROTECTED=$1 ERR_TAG=$err_tag LC_ALL=C awk '
+	CHECKING=$check$check0 PROTECTED=$1 MOUNTS=${3:-} ERR_TAG=$err_tag LC_ALL=C awk '
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1068,6 +1068,12 @@ filter_rules() {
 				records++
 			}
 			if (got < 0 || !records || close("/proc/self/mountinfo") != 0) refuse("cannot read mountinfo")
+			mounts_file = ENVIRON["MOUNTS"]
+			if (mounts_file != "") {
+				printf "" > mounts_file
+				for (i = 1; i <= mount_count; i++) printf "%s%c", mounts[i], 0 > mounts_file
+				if (close(mounts_file) != 0) refuse("cannot write nested mounts")
+			}
 		}
 		{
 			sub(/\015$/, "")
@@ -1122,7 +1128,7 @@ generate_rules() {
 			exit "$errstatus"
 		}
 	fi
-	filter_rules "$scratch/sorted" "$scratch/rules" || {
+	filter_rules "$scratch/sorted" "$scratch/rules" "$scratch/nested-mounts" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
@@ -1216,6 +1222,15 @@ if [ "${1:-}" = --print-rules ]; then
 	exit 0
 fi
 
+under_nested_mount() {
+	[ -s "$scratch/nested-mounts" ] &&
+		CHECK_PATH=$1 LC_ALL=C awk '
+			BEGIN { RS = "\0"; p = ENVIRON["CHECK_PATH"] }
+			p == $0 || index(p, $0 "/") == 1 { found = 1; exit }
+			END { exit !found }
+		' "$scratch/nested-mounts"
+}
+
 check_entries() {
 	# A directory goes only if everything beneath it goes too: the preview
 	# announces old directories even when a kept entry will block the rmdir.
@@ -1225,12 +1240,16 @@ check_entries() {
 	# entries with newlines or carriage returns (their lines cannot be read) stop the check.
 	dir=${check%/*}
 	while [ -n "$dir" ]; do
-		[ -r "$dir" ] || { echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2; exit 2; }
+		if ! under_nested_mount "$dir"; then
+			[ -r "$dir" ] || { echo "${err_tag}tmpcleaner: --check cannot read $shown" >&2; exit 2; }
+		fi
 		[ "$dir" = /tmp ] && break
 		dir=${dir%/*}
 	done
 	entries=0
-	if [ -d "$check" ] && [ ! -L "$check" ]; then
+	if under_nested_mount "$check"; then
+		entries=nested
+	elif [ -d "$check" ] && [ ! -L "$check" ]; then
 		descendants=$scratch/check-descendants
 		[ -z "$check0" ] || descendants=/dev/null
 		entries=$(LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 \
@@ -1275,12 +1294,14 @@ judge_check() {
 			path = $0
 			checked_path = path
 			if ((getline requested) != 1 || (getline entries) != 1) { failed = 1; exit 2 }
-			removed = (path in files) || ((path in directories) && inside[path] >= entries + 0)
+			nested = (entries == "nested")
+			if (nested) checked_nested = 1
+			removed = !nested && ((path in files) || ((path in directories) && inside[path] >= entries + 0))
 			if (ENVIRON["CHECK0"] != "") printf "%s%c%s%c", removed ? "removed" : "kept", 0, requested, 0
 			if (!removed) any_kept = 1
 		}
 		END {
-			if (!failed && any_kept && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
+			if (!failed && any_kept && !checked_nested && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
 				# An announced directory stays only for an entry below it, which
 				# sorts after it, so the first unannounced entry is the cause.
 				while ((getline path < ENVIRON["DESCENDANTS"]) > 0) {
@@ -1526,6 +1547,12 @@ if [ -n "$check$check0" ]; then
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
 				}
 				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers")
+			if under_nested_mount "$check"; then
+				case "$reason" in
+					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix') ;;
+					*) reason='tmpcleaner: kept because it is on a nested /tmp mount' ;;
+				esac
+			fi
 			check_rules=$scratch/rules
 			case "$reason" in
 				desc-excluded*)

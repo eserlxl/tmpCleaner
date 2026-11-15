@@ -2774,6 +2774,19 @@ printf 'kept\0%s\0' "$root/parent" > "$cfg/mount.expected"
 [ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
 	cat "$cfg/mount.err"; echo "FAIL: --check0 must stay on /tmp mount instead of descending into nested mountpoint"; exit 1
 }
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check "$root/parent/submount" 2> "$cfg/mount.err") || status=$?
+[ "$status" -eq 1 ] && [ "$check_out" = "kept: $root/parent/submount" ] &&
+	[ "$(cat "$cfg/mount.err")" = 'tmpcleaner: kept because it is on a nested /tmp mount' ] || {
+	cat "$cfg/mount.err"; echo "FAIL: --check must treat nested mountpoint itself as kept without walking it"; exit 1
+}
+status=0
+printf '%s\0%s\0' "$root/parent" "$root/parent/submount" | TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+printf 'kept\0%s\0kept\0%s\0' "$root/parent" "$root/parent/submount" > "$cfg/mount.expected"
+[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
+	cat "$cfg/mount.err"; echo "FAIL: --check0 must keep nested mountpoints without walking their foreign entries"; exit 1
+}
 MOUNT_TEST
 if unshare -rm true 2>/dev/null; then
 	if ! unshare -rm sh "$cfg/mount-roots.sh" "$here" "$dir" "$cfg"; then fail=1; fi
@@ -2802,6 +2815,37 @@ if [ "$status" -ne 0 ] || [ "$xdev0_out" != "removed $xdev_dir " ] || [ -s "$cfg
 	fail=1
 fi
 rm -rf "$xdev_root" "$cfg/xdev.conf" "$cfg/xdev.err"
+# Checking a path at or below a nested /tmp mountpoint must skip foreign find walks and answer kept.
+nested_sim=$(mktemp -d "$dir/nested-check.XXXXXX")
+mkdir -p "$nested_sim/submount/priv" "$nested_sim/submount/dir" "$nested_sim/submount/locked"
+touch "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/priv/child"
+old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/dir" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv" "$nested_sim/submount/locked" "$nested_sim/submount" "$nested_sim"
+chmod 111 "$nested_sim/submount/priv"
+chmod 000 "$nested_sim/submount/locked"
+printf 'd %s - - - amM:12h\n' "$nested_sim" > "$cfg/nested-check.conf"
+awk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; next } { print }' \
+	/proc/self/mountinfo > "$cfg/mount.nested"
+for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child"; do
+	status=0
+	check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+		sh "$here/tmpcleaner" --check "$check_target" 2> "$cfg/nested.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_target" ] ||
+		[ "$(cat "$cfg/nested.err")" != 'tmpcleaner: kept because it is on a nested /tmp mount' ]; then
+		echo "FAIL: --check must treat nested mount target as kept without foreign walk ($check_target)"
+		fail=1
+	fi
+done
+status=0
+printf '%s\0%s\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" |
+	MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check0 > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
+printf 'removed\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" > "$cfg/nested.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
+	echo "FAIL: --check0 must keep paths on a nested /tmp mount without descending into foreign entries"
+	fail=1
+fi
+chmod 700 "$nested_sim/submount/priv" "$nested_sim/submount/locked"
+rm -rf "$nested_sim" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - 12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"

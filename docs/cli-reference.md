@@ -27,7 +27,8 @@ prints one reason line to stderr (`tmpcleaner: in use by a running process: PID 
 `x`/`X` rule that keeps an otherwise-removable path),
 `tmpcleaner: kept because it still holds an entry that stays: ...` (an old
 directory the preview announces but that a younger entry keeps; the first such
-entry in sorted order), or
+entry in sorted order),
+`tmpcleaner: kept because it is on a nested /tmp mount`, or
 `tmpcleaner: not old enough, or kept by a configuration rule`). When a path
 would be removed only because a literal cleanup root at or below a literal `x`
 exclusion overrides it, `--check` also prints
