@@ -55,11 +55,11 @@ sudo systemctl enable --now tmpcleaner.timer
 
 As with the package, the first cleanup starts as soon as the timer is enabled on a running system. Edit `50-keep.conf` to remove any entries you do not want kept permanently before enabling the timer.
 
-To enable and start the timer during installation, install the default config first with `sudo make install-conf`, add any needed `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins (or edit `/etc/tmpcleaner/tmpcleaner.conf`), and then pass `ENABLE_TIMER=1`:
+To enable and start the timer during installation, install the default config first with `sudo make install-conf`, add any needed exclusions as drop-ins under `/etc/tmpcleaner/tmpcleaner.conf.d/`, and then pass `ENABLE_TIMER=1` (editing `/etc/tmpcleaner/tmpcleaner.conf` directly between those commands still preserves changes, but triggers a `.new` notice on `install`):
 
 ```sh
 sudo make install-conf
-# add any exclusions under /etc/tmpcleaner/tmpcleaner.conf.d/ or in /etc/tmpcleaner/tmpcleaner.conf
+# add any exclusions under /etc/tmpcleaner/tmpcleaner.conf.d/
 sudo make install ENABLE_TIMER=1
 ```
 
