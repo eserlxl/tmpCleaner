@@ -1112,13 +1112,20 @@ done
 kill "$raw_pid"; wait "$raw_pid" 2>/dev/null || :
 forget_pid "$raw_pid"
 rm -rf "$raw_root" "$cfg/raw-tmp"
-for opt in --print-in-use0 --print-holders0 --suggest-exclusions; do
-	for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-rules --print-in-use0 --print-holders0 --suggest-exclusions --help '' positional; do
-		# --suggest-exclusions takes trailing exclusion filters; they are tested with its output below.
-		[ "$opt$extra" = --suggest-exclusions--exclude-prefix=/tmp ] && continue
+for opt in --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
+	for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --help '' positional; do
+		expected_status=2
+		expected_err='accepts no other arguments|unsupported argument'
+		# --print-removable0 and --suggest-exclusions take trailing filters; they are tested with their output below.
+		case "$opt$extra" in
+			--print-removable0--prefix=/tmp|--print-removable0--exclude-prefix=/tmp|--suggest-exclusions--exclude-prefix=/tmp)
+				expected_status=1
+				expected_err="cannot read $cfg/missing.conf"
+				;;
+		esac
 		status=0
 		TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" "$opt" "$extra" > "$cfg/raw.out" 2> "$cfg/raw.err" || status=$?
-		if [ "$status" -ne 2 ] || [ -s "$cfg/raw.out" ] || ! grep -Eq 'accepts no other arguments|unsupported argument' "$cfg/raw.err"; then
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/raw.out" ] || ! grep -Eq "$expected_err" "$cfg/raw.err"; then
 			echo "FAIL: $opt must reject extra arguments before reading configuration"
 			fail=1
 		fi
@@ -1490,6 +1497,37 @@ if [ "$status" -ne 0 ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
 	echo 'FAIL: --print-removable0 --exclude-prefix must drop the excluded subtree without removing files'
 	fail=1
 fi
+printf 'd %s - - - amM:12h\nd %s/olddir - - - amM:12h\n' "$dir" "$dir" > "$cfg/removable-prefix.conf"
+status=0
+TMPCLEANER_CONF=$cfg/removable-prefix.conf sh "$here/tmpcleaner" --print-removable0 "--prefix=$dir/olddir" \
+	> "$cfg/removable-prefix.out" 2> "$cfg/removable-prefix.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -e "$dir/olddir/f" ] ||
+	! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/olddir/f" { old_dir_file++ }
+		$0 != d "/olddir" && index($0, d "/olddir/") != 1 { outside++ }
+		END { exit !(old_dir_file == 1 && !outside) }
+	' "$cfg/removable-prefix.out"; then
+	echo 'FAIL: --print-removable0 --prefix must list only the matching subtree without removing files'
+	fail=1
+fi
+printf '%s\0' "$dir/old.txt" > "$cfg/removable.from0"
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 "--exclude-from0=$cfg/removable.from0" \
+	> "$cfg/removable-from0.out" 2> "$cfg/removable-from0.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
+	! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/old.txt" { excluded++ }
+		$0 == d "/olddir" { old_dir++ }
+		$0 == d "/olddir/f" { old_dir_file++ }
+		END { exit !(old_dir == 1 && old_dir_file == 1 && !excluded) }
+	' "$cfg/removable-from0.out"; then
+	echo 'FAIL: --print-removable0 --exclude-from0 must drop listed paths without removing files'
+	fail=1
+fi
+rm -f "$cfg/removable-prefix.conf" "$cfg/removable-prefix.out" "$cfg/removable-prefix.err" \
+	"$cfg/removable.from0" "$cfg/removable-from0.out" "$cfg/removable-from0.err"
 status=0
 CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-fail.out" 2> "$cfg/removable-fail.err" || status=$?
@@ -1822,7 +1860,7 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] || ! grep -Fq 'raw CR, FF or
 	fail=1
 fi
 rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
-for sources_mode in clean --dry-run --prefix=/tmp --check --check0 --print-in-use0 --print-holders0 --suggest-exclusions -h --help; do
+for sources_mode in clean --dry-run --prefix=/tmp --check --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
 	case "$sources_mode" in
 		clean) set -- ;;
 		--check) set -- --check "$dir/old.txt" ;;
@@ -2079,7 +2117,7 @@ for alias_root in "$check_root/keep/." "$check_root/fake/../keep" "$check_root//
 		fail=1
 	fi
 	if [ "$alias_error" = 'cleanup root has a . or .. component' ]; then
-		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --suggest-exclusions --check0 preview; do
+		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check0 preview; do
 			expected_status=1
 			alias_preview=
 			case "$alias_mode" in
@@ -3709,7 +3747,7 @@ for scan_limit in 0 000000 -1 +1 1.5 1s 1000000 ' 1' "1${nl}" bogus; do
 		fi
 	done
 done
-for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders0 --suggest-exclusions --check --check0; do
+for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check --check0; do
 	set -- "$scan_mode"
 	scan_preview=''
 	[ "$scan_mode" != preview ] || { set --; scan_preview=1; }
@@ -3889,7 +3927,7 @@ for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER
 done
 touch "$summary_root/old"
 old "$summary_root/old"
-for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-holders0 --suggest-exclusions; do
+for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
 	set -- "$mode"
 	[ "$mode" != --check ] || set -- "$mode" "$summary_root/old"
 	expected_status=0
