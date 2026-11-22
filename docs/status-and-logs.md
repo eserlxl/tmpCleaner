@@ -91,7 +91,8 @@ can select the JSON record by its `tmpcleaner` field. `SIGHUP`, `SIGINT` and
 `SIGTERM` produce exit statuses `129`, `130` and `143`; once the exit handler has
 started, further signals are ignored so the record's status stands. `SIGKILL`
 cannot emit a completion record. Preview modes (`--dry-run`, `--check`, `--check0`,
-`--print-rules`, `--print-in-use0`, `--print-holders0`, `--suggest-exclusions`)
+`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`,
+`--print-removable0`, `--suggest-exclusions`)
 emit no JSON completion record, including when they fail.
 
 Unset or empty preserves the default prose output. Any value other than
@@ -105,7 +106,8 @@ Environment=TMPCLEANER_SUMMARY=json
 
 This requires no collector directory or additional `ReadWritePaths` access.
 It can be combined with removal listings and Prometheus metrics.
-Real runs collect sizes only when JSON summaries or Prometheus metrics are enabled.
+Real runs collect sizes only when JSON summaries or Prometheus metrics are enabled,
+or with `TMPCLEANER_LIST=top` and `TMPCLEANER_TOP=bytes`.
 
 `TMPCLEANER_LIST=1` adds escaped path records on stderr. `TMPCLEANER_LIST=nul`
 instead exports each path observed to disappear once as raw bytes plus NUL on
@@ -125,7 +127,8 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
 `tmpcleaner_pressure_mode_active`, and `tmpcleaner_last_run_duration_seconds`
 gauges for the Prometheus `node_exporter` textfile collector. Preview modes
-(`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--check`,
+(`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
+`--print-markers0`, `--print-removable0`, `--check`,
 `--check0`, `--suggest-exclusions`) never touch the file, and a write failure
 logs one line to stderr without changing the run's exit status.
 

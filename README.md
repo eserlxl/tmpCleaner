@@ -60,7 +60,7 @@ then run `sudo make install ENABLE_TIMER=1`. Value `0` (default `0`) does not st
 an already running timer.
 
 Linux with systemd >= 249 (>= 256 for the previews: `--dry-run`, `--check`,
-`--check0` and `--suggest-exclusions`) and GNU
+`--check0`, `--print-removable0` and `--suggest-exclusions`) and GNU
 coreutils >= 8.32 are required. Requirements, Makefile variables, migrating
 from a source install to the package, and uninstalling are in
 [docs/installation.md](docs/installation.md).
