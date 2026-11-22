@@ -1866,11 +1866,13 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
 		}
 	' || :
+	snapshot_roots
 	sizes_file=''
 	if [ "${TMPCLEANER_TOP:-}" = bytes ]; then
-		snapshot_roots
 		sizes_file=$scratch/sizes
 		snapshot "$scratch/before" "$sizes_file"
+	else
+		snapshot "$scratch/before"
 	fi
 	status=0
 	preview=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
@@ -1884,9 +1886,14 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
 		exit "$errstatus"
 	}
-	COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk "$breakdown_awk"'
+	BEFORE=$scratch/before COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk "$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
+		before_file = ENVIRON["BEFORE"]
+		while ((getline record < before_file) > 0) {
+			if (length(record) > 2) before[substr(record, 3)] = 1
+		}
+		close(before_file)
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") {
 			while ((getline record < sizes_file) > 0) {
@@ -1900,15 +1907,22 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	}
 	/^Would remove directory "/ && /"$/ {
 		path = substr($0, 25, length($0) - 25)
-		if (!seen[path]++) track(path, 0)
+		dirs[path] = 1
 		next
 	}
 	/^Would remove "/ && /"$/ {
 		path = substr($0, 15, length($0) - 15)
-		if (!seen[path]++) track(path, sizes[path])
+		files[path] = 1
 		next
 	}
 	END {
+		for (path in before) {
+			if ((path in files) || (path in dirs)) continue
+			p = path
+			while (sub(/\/[^/]*$/, "", p) && p != "") blocked[p] = 1
+		}
+		for (path in files) track(path, sizes[path])
+		for (path in dirs) if (!(path in blocked)) track(path, 0)
 		by_bytes = (ENVIRON["TOP"] == "bytes")
 		comments = ENVIRON["COMMENTS"]
 		paths = ENVIRON["PATHS"]

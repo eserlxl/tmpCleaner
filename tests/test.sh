@@ -22,10 +22,11 @@ ctrl_top=
 marker_top=
 suggest_plain=
 suggest_awkward=
+suggest_kept=
 lowscratch=
 failscratch=
 preview_root=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$lowscratch" "$failscratch" "$preview_root"' EXIT
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -1656,22 +1657,24 @@ if [ "$(printf '%s\n' "$breakdown_out" | grep -c '^tmpcleaner: would remove')" -
 fi
 suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
-touch "$suggest_plain/a" "$suggest_plain/b" "$suggest_awkward/c"
-old "$suggest_plain/a" "$suggest_plain/b" "$suggest_plain" "$suggest_awkward/c" "$suggest_awkward"
+suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
+touch "$suggest_plain/a" "$suggest_plain/b" "$suggest_awkward/c" "$suggest_kept/fresh"
+old "$suggest_plain/a" "$suggest_plain/b" "$suggest_plain" "$suggest_awkward/c" "$suggest_awkward" "$suggest_kept"
 printf 'd /tmp - - - amM:12h\n' > "$cfg/suggest.conf"
 status=0
 suggest_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_awkward_escaped=$(printf '%s' "$suggest_awkward" | sed -e 's/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
 # ENVIRON, not -v: -v would decode the backslashes the escaped rule must keep.
-suggest_filtered=$(printf '%s\n' "$suggest_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped awk '
-	BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"] }
+suggest_filtered=$(printf '%s\n' "$suggest_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped K=$suggest_kept awk '
+	BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"]; k = ENVIRON["K"] }
+	index($0, k) ||
 	$0 == "# 3 entries would be removed under " p || $0 == "x \"" p "\"" ||
 	$0 == "# 2 entries would be removed under " a || $0 == "x \"" ae "\"" { print }')
 suggest_expected=$(printf '# 3 entries would be removed under %s\nx "%s"\n# 2 entries would be removed under %s\nx "%s"' \
 	"$suggest_plain" "$suggest_plain" "$suggest_awkward" "$suggest_awkward_escaped")
 if [ "$status" -ne 0 ] || [ -s "$cfg/suggest.err" ] || [ -e "$cfg/suggest.prom" ] ||
 	[ "$suggest_filtered" != "$suggest_expected" ] ||
-	[ ! -e "$suggest_plain/a" ] || [ ! -e "$suggest_plain/b" ] || [ ! -e "$suggest_awkward/c" ]; then
+	[ ! -e "$suggest_plain/a" ] || [ ! -e "$suggest_plain/b" ] || [ ! -e "$suggest_awkward/c" ] || [ ! -e "$suggest_kept/fresh" ]; then
 	echo "FAIL: --suggest-exclusions should print candidate x rules in count order without deleting or writing metrics"
 	fail=1
 fi
@@ -1807,9 +1810,10 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_aged" | grep -Fq 'systemd
 	echo "FAIL: --suggest-exclusions should strip CRLF when warning on a quoted /tmp age rule"
 	fail=1
 fi
-rm -rf "$suggest_plain" "$suggest_awkward" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
+rm -rf "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
 suggest_plain=
 suggest_awkward=
+suggest_kept=
 [ "$fail" = 0 ] || exit 1
 
 # Source comments label each contributing file and the generated exclusions.
