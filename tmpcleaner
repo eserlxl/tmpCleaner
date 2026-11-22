@@ -28,7 +28,7 @@ fi
 
 previewing=0
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--suggest-exclusions|--check|--check0) previewing=1 ;;
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-removable0|--suggest-exclusions|--check|--check0) previewing=1 ;;
 	*)
 		for arg do
 			[ "$arg" != --dry-run ] || previewing=1
@@ -93,6 +93,7 @@ Options:
                    (--print-rules only)
   --print-in-use0  Print unique in-use paths as NUL-separated records and exit
                    Standalone option; accepts no other arguments
+  --print-removable0  Print unique paths cleanup would remove as NUL-separated records and exit
   --print-holders0 Print in-use paths and holder PIDs as NUL-separated pairs
                    (PATH\0PIDS\0) and exit
                    Standalone option; accepts no other arguments
@@ -181,6 +182,15 @@ if [ "${1:-}" = --print-rules ]; then
 		esac
 	done
 	set -- --print-rules "$@"
+elif [ "${1:-}" = --print-removable0 ]; then
+	shift
+	for arg do
+		case "$arg" in
+			--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*) ;;
+			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
+		esac
+	done
+	set -- --print-removable0 "$@"
 elif [ "${1:-}" = --suggest-exclusions ]; then
 	shift
 	for arg do
@@ -1854,10 +1864,16 @@ snapshot() {
 	done < "$scratch/roots" | LC_ALL=C sort -zu > "$1"
 }
 for arg do
-	if [ "$arg" = --dry-run ]; then
+	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
 		generate_rules
 		snapshot_roots
-		snapshot "$scratch/before" "$scratch/sizes"
+		if [ "$arg" = --print-removable0 ]; then
+			snapshot "$scratch/before"
+			shift
+			set -- --dry-run "$@"
+		else
+			snapshot "$scratch/before" "$scratch/sizes"
+		fi
 		status=0
 		# The summary reads info-level lines verbatim, as the --check preview does.
 		SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
@@ -1865,6 +1881,37 @@ for arg do
 			systemd-tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 		cat "$scratch/stderr" >&2
 		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+			exit "$status"
+		fi
+		if [ "$arg" = --print-removable0 ]; then
+			BEFORE=$scratch/before LC_ALL=C awk '
+			BEGIN {
+				RS = "\0"
+				before_file = ENVIRON["BEFORE"]
+				while ((getline record < before_file) > 0) {
+					if (length(record) > 2) before[substr(record, 3)] = 1
+				}
+				close(before_file)
+				RS = "\n"
+			}
+			/^Would remove directory "/ && /"$/ {
+				path = substr($0, 25, length($0) - 25)
+				if ((path in before) && !(path in seen)) {
+					seen[path] = 1
+					printf "%s%c", path, 0
+				}
+				next
+			}
+			/^Would remove "/ && /"$/ {
+				path = substr($0, 15, length($0) - 15)
+				if ((path in before) && !(path in seen)) {
+					seen[path] = 1
+					printf "%s%c", path, 0
+				}
+				next
+			}
+			' "$scratch/stderr" > "$scratch/removable" || exit 2
+			LC_ALL=C sort -zu "$scratch/removable" || exit 2
 			exit "$status"
 		fi
 		# Preview lines are text a crafted name could inflate, so the count is an

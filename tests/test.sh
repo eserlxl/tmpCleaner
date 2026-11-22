@@ -1459,6 +1459,43 @@ echo "$preview" | grep -q 'Would remove.*old\.txt' || {
 	echo "FAIL: old.txt should still exist"
 	fail=1
 }
+status=0
+TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 \
+	> "$cfg/removable.out" 2> "$cfg/removable.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$cfg/removable.prom" ] ||
+	[ ! -e "$dir/old.txt" ] || [ ! -d "$dir/olddir" ] ||
+	! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/old.txt" { old_file++ }
+		$0 == d "/olddir" { old_dir++ }
+		$0 == d "/open a%b.txt" || $0 == d "/new.txt" || $0 == d "/ghost" { bad++ }
+		END { exit !(old_file == 1 && old_dir == 1 && !bad) }
+	' "$cfg/removable.out" || ! LC_ALL=C sort -zcu "$cfg/removable.out" ||
+	[ "$(tail -c 1 "$cfg/removable.out" | od -An -tu1 | tr -d ' ')" != 0 ]; then
+	echo 'FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics'
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 "--exclude-prefix=$dir/olddir" \
+	> "$cfg/removable-excl.out" 2> "$cfg/removable-excl.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
+	! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/old.txt" { old_file++ }
+		$0 == d "/olddir" || index($0, d "/olddir/") == 1 { excluded++ }
+		END { exit !(old_file == 1 && !excluded) }
+	' "$cfg/removable-excl.out"; then
+	echo 'FAIL: --print-removable0 --exclude-prefix must drop the excluded subtree without removing files'
+	fail=1
+fi
+status=0
+CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-fail.out" 2> "$cfg/removable-fail.err" || status=$?
+if [ "$status" -ne 65 ] || [ -s "$cfg/removable-fail.out" ] || [ -e "$cfg/removable.prom" ] || [ ! -e "$dir/old.txt" ]; then
+	echo 'FAIL: --print-removable0 must propagate failing systemd-tmpfiles status without output, removals, or metrics'
+	fail=1
+fi
+rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
 size_root=$(mktemp -d "$dir/dry-sizes.XXXXXX")
 mkdir "$size_root/olddir"
