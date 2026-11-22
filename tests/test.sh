@@ -1317,6 +1317,13 @@ for badstate in ' 50%     -|1' ' x%  y%|0'; do
 		echo "FAIL: df error should abort the real run and keep old files ($badstate)"
 		fail=1
 	}
+	# An unclassified failure after validation reports the documented "error" class.
+	status=0; summary_err=$(shim env TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
+	[ "$status" = 1 ] && printf '%s\n' "$summary_err" | grep -Fq '{"tmpcleaner":"run","exit_status":1,"failure":"error",' &&
+		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false}' || {
+		echo "FAIL: df error should report failure \"error\" in the JSON summary ($badstate)"
+		fail=1
+	}
 	status=0; shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" --check "$failscratch/old.txt" >/dev/null 2>&1 || status=$?
 	[ "$status" = 2 ] || {
 		echo "FAIL: df error should make --check exit 2 ($badstate), got $status"
