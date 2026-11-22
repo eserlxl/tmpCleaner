@@ -265,6 +265,8 @@ failure_metrics_ok() {
 	grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/failure.prom" &&
+	[ "$(grep -Ec '^tmpcleaner_last_failure\{category="(config|protection|stale-snapshot|backend|signal|error)"\} 1$' "$cfg/failure.prom")" = 1 ] &&
+	[ "$(grep -Ec '^tmpcleaner_last_failure\{category="(config|protection|stale-snapshot|backend|signal|error)"\} 0$' "$cfg/failure.prom")" = 5 ] &&
 	grep -Fxq "tmpcleaner_pressure_mode_active ${1:-0}" "$cfg/failure.prom" &&
 	grep -Eq '^tmpcleaner_last_run_duration_seconds (NaN|[0-9]+[.][0-9][0-9])$' "$cfg/failure.prom" &&
 	grep -Eq '^tmpcleaner_last_run_timestamp_seconds [1-9][0-9]*$' "$cfg/failure.prom"
@@ -1320,7 +1322,13 @@ for badstate in ' 50%     -|1' ' x%  y%|0'; do
 	setdf "${badstate%|*}" "${badstate#*|}"
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
 	status=0; shim env TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
-	[ "$status" = 1 ] && [ -e "$failscratch/old.txt" ] && failure_metrics_ok || {
+	[ "$status" = 1 ] && [ -e "$failscratch/old.txt" ] && failure_metrics_ok &&
+		grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/failure.prom" &&
+		grep -Fxq 'tmpcleaner_last_failure{category="protection"} 0' "$cfg/failure.prom" &&
+		grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 0' "$cfg/failure.prom" &&
+		grep -Fxq 'tmpcleaner_last_failure{category="backend"} 0' "$cfg/failure.prom" &&
+		grep -Fxq 'tmpcleaner_last_failure{category="signal"} 0' "$cfg/failure.prom" &&
+		grep -Fxq 'tmpcleaner_last_failure{category="error"} 1' "$cfg/failure.prom" || {
 		echo "FAIL: df error should abort the real run and keep old files ($badstate)"
 		fail=1
 	}
@@ -3620,6 +3628,7 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 	walk_metric='^tmpcleaner_partial_protection_walk NaN$'
 	[ "$scanfail" != FIND_SHIM_FAIL=markers ] || walk_metric='^tmpcleaner_partial_protection_walk (NaN|1)$'
 	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ -e "$cfg/failed-clean" ] || ! failure_metrics_ok "$scan_pressure" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/failure.prom" ||
 		! grep -Eq "$walk_metric" "$cfg/failure.prom"; then
 		echo "FAIL: real run should exit 1 and keep old files when the scan fails ($scanfail)"
 		fail=1
@@ -3748,6 +3757,7 @@ for scan_list in '' nul; do
 		sh "$here/tmpcleaner" > "$cfg/scan-age.out" 2> "$cfg/scan-age.err" || status=$?
 	if [ "$status" -ne 1 ] || [ ! -e "$scan_root/old" ] || [ -e "$cfg/scan-age.called" ] ||
 		[ -s "$cfg/scan-age.out" ] ||
+		{ [ -n "$scan_metrics" ] && ! grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 1' "$scan_metrics"; } ||
 		! grep -Eq '^tmpcleaner: in-use snapshot is [0-9]+[.][0-9][0-9]s old \(limit 1s\); nothing was removed$' "$cfg/scan-age.err"; then
 		echo 'FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend'
 		fail=1
@@ -4060,6 +4070,7 @@ for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_R
 	shim env "$invalid_setting=bogus" TMPCLEANER_CONF="$conf" TMPCLEANER_METRICS=$cfg/failure.prom \
 		CLEAN_SHIM_MARKER=$cfg/failed-clean sh "$here/tmpcleaner" >/dev/null 2> "$cfg/invalid-setting.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -e "$cfg/failed-clean" ] || ! failure_metrics_ok ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/failure.prom" ||
 		[ "$(cat "$cfg/invalid-setting.err")" != "$expected_error" ]; then
 		echo "FAIL: invalid $invalid_setting must refresh metrics with the usual status and message"
 		fail=1
@@ -4116,7 +4127,15 @@ shim env CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METR
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 42 ] ||
 	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/duration.prom" ||
-	! grep -Fxq 'tmpcleaner_last_exit_status 42' "$cfg/duration.prom"; then
+	! grep -Fxq 'tmpcleaner_last_exit_status 42' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_last_failure Failure category of the last run (1 for the active category, 0 otherwise).' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_last_failure gauge' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="signal"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="error"} 0' "$cfg/duration.prom"; then
 	echo 'FAIL: a first-ever failing run must write 0 for tmpcleaner_last_success_timestamp_seconds'
 	fail=1
 fi
@@ -4180,6 +4199,7 @@ wait "$term_pid" || status=$?
 forget_pid "$term_pid"
 if [ "$status" -ne 143 ] ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 143' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="signal"} 1' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/duration.prom" ||
 	[ -n "$(find "$term_tmp" -mindepth 1 -print -quit)" ]; then
 	echo 'FAIL: a TERM-killed run must exit 143, publish status 143 with success timestamp 0, and remove its scratch directory'
@@ -4281,6 +4301,14 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_last_exit_status Exit status of the last run.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_last_exit_status gauge' "$cfg/metrics.prom" &&
 	grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_last_failure Failure category of the last run (1 for the active category, 0 otherwise).' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_last_failure gauge' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="protection"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="backend"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="signal"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="error"} 0' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_pressure_mode_active Whether the pressure age override was selected in the last run.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_pressure_mode_active gauge' "$cfg/metrics.prom" &&
 	grep -Fxq 'tmpcleaner_pressure_mode_active 0' "$cfg/metrics.prom" &&

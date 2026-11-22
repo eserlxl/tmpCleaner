@@ -36,6 +36,13 @@ case "${1:-}" in
 		;;
 esac
 scratch='' metrics_ready='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
+failure_category() {
+	case "$exit_status:$failure" in
+		0:*) failure_class='' ;;
+		*:config|*:protection|*:stale-snapshot|*:backend|*:signal) failure_class=$failure ;;
+		*) failure_class=error ;;
+	esac
+}
 finish() {
 	exit_status=$?
 	trap - EXIT
@@ -44,15 +51,12 @@ finish() {
 		if [ "$exit_status" -ne 0 ]; then
 			summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 		fi
-		case "$exit_status:$failure" in
-			0:*) failure_json=null ;;
-			*:config) failure_json='"config"' ;;
-			*:protection) failure_json='"protection"' ;;
-			*:stale-snapshot) failure_json='"stale-snapshot"' ;;
-			*:backend) failure_json='"backend"' ;;
-			*:signal) failure_json='"signal"' ;;
-			*) failure_json='"error"' ;;
-		esac
+		failure_category
+		if [ -n "$failure_class" ]; then
+			failure_json=\"$failure_class\"
+		else
+			failure_json=null
+		fi
 		printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}\n' \
 			"$exit_status" "$failure_json" "$summary_files" "$summary_directories" "$summary_bytes" "$counts_available" >&2 || :
 	fi
@@ -360,6 +364,16 @@ write_metrics() {
 				*) last_success=$prev_success ;;
 			esac
 		fi
+		failure_category
+		fail_config=0 fail_protection=0 fail_stale_snapshot=0 fail_backend=0 fail_signal=0 fail_error=0
+		case "$failure_class" in
+			config) fail_config=1 ;;
+			protection) fail_protection=1 ;;
+			stale-snapshot) fail_stale_snapshot=1 ;;
+			backend) fail_backend=1 ;;
+			signal) fail_signal=1 ;;
+			error) fail_error=1 ;;
+		esac
 		cat > "$mtmp" <<EOF && chmod a+r "$mtmp" && mv -fT -- "$mtmp" "$TMPCLEANER_METRICS"
 # HELP tmpcleaner_removed_files Number of files removed in the last run.
 # TYPE tmpcleaner_removed_files gauge
@@ -388,6 +402,14 @@ tmpcleaner_last_success_timestamp_seconds $last_success
 # HELP tmpcleaner_last_exit_status Exit status of the last run.
 # TYPE tmpcleaner_last_exit_status gauge
 tmpcleaner_last_exit_status $exit_status
+# HELP tmpcleaner_last_failure Failure category of the last run (1 for the active category, 0 otherwise).
+# TYPE tmpcleaner_last_failure gauge
+tmpcleaner_last_failure{category="config"} $fail_config
+tmpcleaner_last_failure{category="protection"} $fail_protection
+tmpcleaner_last_failure{category="stale-snapshot"} $fail_stale_snapshot
+tmpcleaner_last_failure{category="backend"} $fail_backend
+tmpcleaner_last_failure{category="signal"} $fail_signal
+tmpcleaner_last_failure{category="error"} $fail_error
 # HELP tmpcleaner_pressure_mode_active Whether the pressure age override was selected in the last run.
 # TYPE tmpcleaner_pressure_mode_active gauge
 tmpcleaner_pressure_mode_active $metric_pressure_active

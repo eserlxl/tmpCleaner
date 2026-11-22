@@ -125,7 +125,8 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_partial_protection_walk`,
 `tmpcleaner_last_run_timestamp_seconds`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
-`tmpcleaner_pressure_mode_active`, and `tmpcleaner_last_run_duration_seconds`
+`tmpcleaner_last_failure`, `tmpcleaner_pressure_mode_active`, and
+`tmpcleaner_last_run_duration_seconds`
 gauges for the Prometheus `node_exporter` textfile collector. Preview modes
 (`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-removable0`, `--check`,
@@ -185,6 +186,13 @@ The 3600 threshold allows four cycles of the 15-minute timer interval before
 alerting, while a value of `0` means the cleaner has never succeeded since
 metrics were enabled (`tmpcleaner_last_success_timestamp_seconds == 0 and
 tmpcleaner_last_exit_status != 0`).
+
+`tmpcleaner_last_failure{category="..."}` publishes one series for each
+failure category in the JSON summary's fixed set (`config`, `protection`,
+`stale-snapshot`, `backend`, `signal`, and `error`), using the same
+exit-status and failure classification. A failed run sets its category to `1`
+and the remaining categories to `0`; a successful run sets all six series to
+`0`.
 
 `tmpcleaner_pressure_mode_active` is `1` when the run selected the pressure age
 override, including when a later step failed. It is `0` when no override was
