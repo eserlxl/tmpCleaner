@@ -1543,7 +1543,8 @@ if [ -n "$check$check0" ]; then
 						;;
 				esac
 				for mdir in ${d3:+"$d3"} "$d2"; do
-					[ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
+					# The marker scan follows no symlink, so neither may this check.
+					[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
 					if ! MDIR=$mdir LC_ALL=C awk '
 						BEGIN { RS = "\0"; target = ENVIRON["MDIR"] }
 						$0 == target { found = 1; exit }
@@ -1830,6 +1831,8 @@ if [ -n "$check$check0" ]; then
 						close(ENVIRON["KEEP_RULES"])
 						if (rule == "") exit
 					}
+					# filter_rules drops a trailing CR before keep-rules is written.
+					{ sub(/\015$/, "") }
 					/^# source: / {
 						source = substr($0, 11)
 						gsub(/[\001-\037\177]/, "?", source)

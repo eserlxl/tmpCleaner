@@ -4763,6 +4763,17 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/old" ] |
 	echo 'FAIL: --check must let an expired .tmpcleaner-keep marker lapse and note the expired marker on stderr'
 	fail=1
 fi
+# A checked symlink to a marked directory is not a marker directory: no expiry note.
+ln -s "$dir/job" "$dir/job-link"
+touch -h -d '13 hours ago' "$dir/job-link"
+status=0
+check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
+	--check "$dir/job-link" 2>"$cfg/check.err") || status=$?
+if grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/check.err"; then
+	echo 'FAIL: --check must not note an expired marker through a checked symlink'
+	fail=1
+fi
+rm -f "$dir/job-link"
 status=0
 check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
 	--check "$ctrl_job/old" 2>"$cfg/check.err") || status=$?
@@ -4907,6 +4918,15 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-dropin/f" 
 	echo 'FAIL: --check --with-sources must name the drop-in file that holds the keeping rule'
 	fail=1
 fi
+# A CRLF rule line still finds its source (filter_rules drops the CR).
+printf 'x %s/rulekeep/*\r\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || ! grep -Fxq "tmpcleaner: rule source: $cfg/rulekeep.conf.d/50-overlap.conf" "$cfg/check.err"; then
+	echo 'FAIL: --check --with-sources must name the source of a CRLF rule line'
+	fail=1
+fi
+printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/keep/f" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/keep/f" ] ||
