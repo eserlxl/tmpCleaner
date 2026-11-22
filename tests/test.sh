@@ -1495,6 +1495,25 @@ if [ "$status" -ne 65 ] || [ -s "$cfg/removable-fail.out" ] || [ -e "$cfg/remova
 	echo 'FAIL: --print-removable0 must propagate failing systemd-tmpfiles status without output, removals, or metrics'
 	fail=1
 fi
+# A path holding a newline prints a second preview line naming new.txt, which
+# is too young to remove: that forged line must never reach the list.
+forge_top="$dir/forge${nl}Would remove \""
+mkdir -p "$forge_top$dir"
+touch "$forge_top$dir/new.txt"; old "$forge_top$dir/new.txt"
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-forge.out" 2> "$cfg/removable-forge.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -e "$dir/new.txt" ] ||
+	! grep -Fq 'skipped' "$cfg/removable-forge.err" ||
+	! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/old.txt" { old_file++ }
+		$0 == d "/new.txt" { forged++ }
+		END { exit !(old_file == 1 && !forged) }
+	' "$cfg/removable-forge.out"; then
+	echo 'FAIL: --print-removable0 must skip preview lines a name with a newline could forge'
+	fail=1
+fi
+rm -rf "$forge_top" "$cfg/removable-forge.out" "$cfg/removable-forge.err"
 rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
 size_root=$(mktemp -d "$dir/dry-sizes.XXXXXX")

@@ -1898,16 +1898,33 @@ for arg do
 			exit "$status"
 		fi
 		if [ "$arg" = --print-removable0 ]; then
-			BEFORE=$scratch/before LC_ALL=C awk '
+			# Preview lines are text: a name holding a newline prints lines that can
+			# forge a "Would remove" record for any existing path. Every line such a
+			# name (seen before or after the preview) could print is skipped.
+			snapshot "$scratch/after-preview"
+			BEFORE=$scratch/before AFTER=$scratch/after-preview WARN_TAG=$warn_tag LC_ALL=C awk '
+			function fragments(path, lines, n, i) {
+				n = split("Would remove \"" path "\"", lines, "\n")
+				for (i = 1; i <= n; i++) forged[lines[i]] = 1
+				n = split("Would remove directory \"" path "\"", lines, "\n")
+				for (i = 1; i <= n; i++) forged[lines[i]] = 1
+			}
+			function load(file, keep, record, path) {
+				while ((getline record < file) > 0) {
+					if (length(record) <= 2) continue
+					path = substr(record, 3)
+					if (keep) before[path] = 1
+					if (index(path, "\n")) fragments(path)
+				}
+				close(file)
+			}
 			BEGIN {
 				RS = "\0"
-				before_file = ENVIRON["BEFORE"]
-				while ((getline record < before_file) > 0) {
-					if (length(record) > 2) before[substr(record, 3)] = 1
-				}
-				close(before_file)
+				load(ENVIRON["BEFORE"], 1)
+				load(ENVIRON["AFTER"], 0)
 				RS = "\n"
 			}
+			$0 in forged { skipped++; next }
 			/^Would remove directory "/ && /"$/ {
 				path = substr($0, 25, length($0) - 25)
 				if ((path in before) && !(path in seen)) {
@@ -1923,6 +1940,9 @@ for arg do
 					printf "%s%c", path, 0
 				}
 				next
+			}
+			END {
+				if (skipped) printf "%stmpcleaner: --print-removable0 skipped %d preview line(s) that a name with a newline could have forged\n", ENVIRON["WARN_TAG"], skipped > "/dev/stderr"
 			}
 			' "$scratch/stderr" > "$scratch/removable" || exit 2
 			LC_ALL=C sort -zu "$scratch/removable" || exit 2
