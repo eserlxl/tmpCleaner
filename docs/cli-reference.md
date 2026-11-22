@@ -63,7 +63,7 @@ protection, `--exclude-prefix`/`--exclude-from0`, or `.tmpcleaner-keep` markers
 do not block checks; other modes continue to accept duplicate/trailing slashes
 and symlink aliases under the usual safety rules.
 
-Append repeated `--exclude-prefix=PATH` or `--exclude-from0=FILE` options to `--check`, `--check0`, `--print-rules` or `--suggest-exclusions` to check or print with the same
+Append repeated `--exclude-prefix=PATH` or `--exclude-from0=FILE` options to `--check`, `--check0`, `--print-rules`, `--print-removable0` (which also takes `--prefix=PATH`, as `--dry-run` does) or `--suggest-exclusions` to check or print with the same
 temporary exclusions as a real run, for example
 `sudo tmpcleaner --check /tmp/my-job/file --exclude-prefix=/tmp/my-job`.
 Exclusions use the same canonicalized, literal paths as other modes. Actual
@@ -100,7 +100,7 @@ of visible processes and paths, not a promise that they will remain in use.
 Scan, filtering or sorting failures exit nonzero with empty stdout.
 
 A failed in-use scan stops every mode before cleaning
-(`--print-rules`, `--print-in-use0`, and `--print-holders0` print nothing to stdout; `--dry-run` and the real run exit
+(`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, and `--print-removable0` print nothing to stdout; `--dry-run` and the real run exit
 non-zero and nothing is removed).
 
 ## Exit statuses
