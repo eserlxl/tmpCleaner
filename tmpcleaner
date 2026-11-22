@@ -126,7 +126,9 @@ Options:
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
   --exclude-from0=FILE     Keep every NUL-terminated path in the absolute FILE
-                           (or - for stdin) as --exclude-prefix=PATH does
+                           (or - for stdin; - is not accepted with --check0,
+                           whose paths come from stdin) as --exclude-prefix=PATH
+                           does
 
 Passed through to systemd-tmpfiles (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting

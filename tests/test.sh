@@ -2441,6 +2441,57 @@ if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fq "$from0/gone" 
 	echo "FAIL: --dry-run --exclude-from0=- should read NUL exclusions from stdin and keep listed paths out of the preview"
 	fail=1
 fi
+for stdin_mode in --print-rules --print-removable0 --suggest-exclusions --check clean; do
+	status=0
+	case "$stdin_mode" in
+		--print-rules)
+			from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-rules --exclude-from0=-) || status=$?
+			if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/plain\""; then
+				echo "FAIL: --print-rules --exclude-from0=- should print an x rule for the path on stdin"
+				fail=1
+			fi
+			;;
+		--print-removable0)
+			printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-removable0 --exclude-from0=- \
+				> "$cfg/from0-removable.out" 2> "$cfg/from0-removable.err" || status=$?
+			if [ "$status" -ne 0 ] || [ ! -e "$from0/plain" ] || [ ! -e "$from0/gone" ] ||
+				! FROM0=$from0 LC_ALL=C awk '
+					BEGIN { RS = "\0"; d = ENVIRON["FROM0"] }
+					$0 == d "/plain" { excluded++ }
+					$0 == d "/gone" { gone++ }
+					END { exit !(gone == 1 && !excluded) }
+				' "$cfg/from0-removable.out"; then
+				echo "FAIL: --print-removable0 --exclude-from0=- should omit the stdin-excluded record"
+				fail=1
+			fi
+			rm -f "$cfg/from0-removable.out" "$cfg/from0-removable.err"
+			;;
+		--suggest-exclusions)
+			from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --suggest-exclusions --exclude-from0=- 2>/dev/null) || status=$?
+			if [ "$status" -ne 0 ] || [ "$from0_out" != "$(printf '# 4 entries would be removed under %s\nx "%s"' "$dir" "$dir")" ]; then
+				echo "FAIL: --suggest-exclusions --exclude-from0=- should exclude the path on stdin from its count"
+				fail=1
+			fi
+			;;
+		--check)
+			from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check "$from0/plain" --exclude-from0=- 2>"$cfg/check.err") || status=$?
+			if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/plain" ] ||
+				[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+				echo "FAIL: --check --exclude-from0=- should report a path read from stdin as explicitly excluded"
+				fail=1
+			fi
+			;;
+		clean)
+			printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --exclude-from0=- > /dev/null 2>&1 || status=$?
+			if [ "$status" -ne 0 ] || [ -e "$from0/gone" ] || [ ! -e "$from0/plain" ]; then
+				echo "FAIL: a real run with --exclude-from0=- should keep the path on stdin and clean the rest"
+				fail=1
+			fi
+			touch "$from0/a b" "$from0/p%q" "$from0/gone" "$from0/keep"
+			old "$from0/a b" "$from0/p%q" "$from0/gone" "$from0/keep"
+			;;
+	esac
+done
 status=0
 from0_err=$(printf '%s\0%s' "$from0/plain" "$from0/a b" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1 >/dev/null) || status=$?
 if [ "$status" -ne 1 ] || [ "$from0_err" != 'tmpcleaner: --exclude-from0 file ends with an unterminated record: -' ] ||
@@ -4534,6 +4585,10 @@ printf '%s\n' "$help_out" | grep -Fq -- '--exclude-prefix=PATH' || {
 }
 printf '%s\n' "$help_out" | grep -Fq -- '--exclude-from0=FILE' || {
 	echo "FAIL: help should mention --exclude-from0=FILE"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq -- '- is not accepted with --check0' || {
+	echo "FAIL: help should note that --exclude-from0=- is not accepted with --check0"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq -- 'rejected' || {
