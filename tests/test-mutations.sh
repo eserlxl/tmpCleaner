@@ -21,6 +21,8 @@ dot-root-refusal	if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or
 root-suppression	if (under(lexical, prefixes[i]) || under(canonical, prefixes[i])) next	if (0) next	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 exclusion-parse-refusal	if [ "$keep_status" -ne 0 ]; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
+nested-mount-refusal	if (under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
+after-walk-failure	if [ -e "$scratch/walk-failed" ]; then	if false; then	FAIL: an incomplete after-walk must withhold removal records
 EOF
 }
 
