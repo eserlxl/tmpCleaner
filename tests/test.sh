@@ -4552,6 +4552,16 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub/
 	echo 'FAIL: --check must skip an overridden outer x rule and name the deeper keeping x rule'
 	fail=1
 fi
+status=0
+check_out=$(shim env FIND_SHIM_CHECK_LOG="$cfg/find-multi.log" TMPCLEANER_CONF=$cfg/rulekeep-override.conf \
+	sh "$here/tmpcleaner" --check "$dir/rulekeep/overridden/sub" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/overridden/sub" ] ||
+	[ "$(wc -l < "$cfg/find-multi.log")" -ne 1 ]; then
+	echo 'FAIL: --check on a directory with multiple candidate x rules must walk descendants once'
+	fail=1
+fi
+rm -f "$cfg/find-multi.log"
 # Unsupported bracket sets must not abort the reason matcher for a path kept by age.
 printf 'd %s/rulekeep - - - amM:24h\nx %s/rulekeep/[z-a]*\nx %s/rulekeep/[!]-A]\nx %s/rulekeep/[]a]\n' \
 	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"

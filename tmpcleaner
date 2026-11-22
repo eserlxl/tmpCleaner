@@ -1285,13 +1285,14 @@ check_entries() {
 	fi
 }
 
+prepare_check() {
+	: > "$scratch/check-descendants" || exit 2
+	check_entries
+	LC_ALL=C sort -z -T "$scratch" "$scratch/check-descendants" > "$scratch/check-descendants-sorted" || exit 2
+	printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" > "$scratch/check-entries" || exit 2
+}
+
 judge_check() {
-	if [ -z "$check0" ]; then
-		: > "$scratch/check-descendants" || exit 2
-		check_entries
-		LC_ALL=C sort -z -T "$scratch" "$scratch/check-descendants" > "$scratch/check-descendants-sorted" || exit 2
-		printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" > "$scratch/check-entries" || exit 2
-	fi
 	verdict=0
 	CHECK0=$check0 DESCENDANTS=$scratch/check-descendants-sorted LC_ALL=C awk '
 		FILENAME == ARGV[1] {
@@ -1409,6 +1410,7 @@ if [ -n "$check$check0" ]; then
 		exit "$verdict"
 	fi
 	nested_root=$(nested_mount_root "$check") || exit 2
+	prepare_check
 	judge_check
 	case "$verdict" in
 		0)
