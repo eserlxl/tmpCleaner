@@ -75,7 +75,7 @@ with_sources=
 for arg do
 	[ "$arg" != --with-sources ] || with_sources=1
 done
-if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ]; then
+if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then
 	echo 'tmpcleaner: --with-sources requires --print-rules' >&2
 	exit 2
 fi
@@ -94,7 +94,7 @@ Options:
                    Accepts trailing --exclude-prefix=PATH and
                    --exclude-from0=FILE filters
                    Add --with-sources to label each rule's source file
-                   (--print-rules only)
+                   (--print-rules and --check only)
   --print-in-use0  Print unique in-use paths as NUL-separated records and exit
                    Standalone option; accepts no other arguments
   --print-markers0 Print unique marker-protected directories as NUL-separated records and exit
@@ -111,8 +111,8 @@ Options:
                    Accepts trailing --exclude-prefix=PATH and
                    --exclude-from0=FILE filters
   --check PATH     Report whether an existing absolute /tmp path would be removed
-                   Accepts trailing --exclude-prefix=PATH and
-                   --exclude-from0=FILE filters
+                   Accepts trailing --exclude-prefix=PATH,
+                   --exclude-from0=FILE and --with-sources
                    Exit 0 if removed, 1 if kept (only), 2 for an error (invalid
                    path or usage, unreadable config, invalid TMPCLEANER_* value,
                    missing /proc, a failed in-use scan, or a systemd-tmpfiles
@@ -291,11 +291,12 @@ canonicalize_check() {
 if [ "${1:-}" = --check ]; then
 	errstatus=2
 	cr=$(printf '\r')
-	[ "$#" -ge 2 ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
+	[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
 	requested=$2
 	shift 2
 	for arg do
 		case "$arg" in
+			--with-sources) ;;
 			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
@@ -1181,7 +1182,10 @@ filter_rules() {
 generate_rules() {
 	failure=protection
 	scan_failed='' walk_incomplete=''
+	saved_with_sources=$with_sources
+	[ -z "$check" ] || with_sources=
 	rules > "$scratch/rules" || {
+		with_sources=$saved_with_sources
 		if [ "$walk_incomplete" = 1 ]; then
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		elif [ "$scan_failed" = 1 ]; then
@@ -1191,6 +1195,7 @@ generate_rules() {
 		fi
 		exit "$errstatus"
 	}
+	with_sources=$saved_with_sources
 	if [ -n "$check" ]; then
 		cp "$scratch/rules" "$scratch/rules-raw" || {
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
@@ -1759,6 +1764,7 @@ if [ -n "$check$check0" ]; then
 					fi
 					;;
 			esac
+			named_rule=
 			case "$reason" in
 				[0-9]*)
 					# A matched rule keeps nothing if age alone keeps the path or tmpfiles
@@ -1773,6 +1779,7 @@ if [ -n "$check$check0" ]; then
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
 						reason="tmpcleaner: kept by configuration rule: $rule_text"
+						named_rule=$rule_n
 					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
 						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
@@ -1789,6 +1796,7 @@ if [ -n "$check$check0" ]; then
 								judge_without
 								if [ "$verdict" -eq 1 ]; then
 									reason="tmpcleaner: kept by configuration rule: $cand_rule"
+									named_rule=$cand_n
 									break
 								fi
 								[ "$verdict" -eq 0 ] || exit 2
@@ -1810,6 +1818,29 @@ if [ -n "$check$check0" ]; then
 				reason=$descendant_reason
 			fi
 			printf '%s\n' "$reason" >&2
+			if [ -n "$with_sources" ] && [ -n "$named_rule" ]; then
+				with_sources=1
+				rules > "$scratch/rules-sources" || exit 2
+				# keep-rules holds verbatim copies of the x/X rule lines, so the named
+				# rule's own line finds its labelled block in the --with-sources listing.
+				N=$named_rule KEEP_RULES=$scratch/keep-rules LC_ALL=C awk '
+					BEGIN {
+						while ((getline line < ENVIRON["KEEP_RULES"]) > 0)
+							if (++i == ENVIRON["N"] + 0) { rule = line; break }
+						close(ENVIRON["KEEP_RULES"])
+						if (rule == "") exit
+					}
+					/^# source: / {
+						source = substr($0, 11)
+						gsub(/[\001-\037\177]/, "?", source)
+						next
+					}
+					source != "" && $0 == rule {
+						print "tmpcleaner: rule source: " source
+						exit
+					}
+				' "$scratch/rules-sources" >&2 || exit 2
+			fi
 			printf 'kept: %s\n' "$shown"
 			exit 1
 			;;

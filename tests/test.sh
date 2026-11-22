@@ -1872,10 +1872,9 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] || ! grep -Fq 'raw CR, FF or
 	fail=1
 fi
 rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
-for sources_mode in clean --dry-run --prefix=/tmp --check --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
+for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
 	case "$sources_mode" in
 		clean) set -- ;;
-		--check) set -- --check "$dir/old.txt" ;;
 		*) set -- "$sources_mode" ;;
 	esac
 	status=0
@@ -4897,8 +4896,37 @@ fi
 # Overlapping drop-in or duplicate package x/X rules must still name the first
 # rule that actually keeps an otherwise-removable path, and skip an earlier x
 # rule that a deeper cleanup root overrides.
-mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub"
+mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/from-dropin"
+printf 'kept\n' > "$dir/rulekeep/from-dropin/f"
+old "$dir/rulekeep/from-dropin/f"
 printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-dropin/f" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/*\ntmpcleaner: rule source: %s/rulekeep.conf.d/50-overlap.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check --with-sources must name the drop-in file that holds the keeping rule'
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/keep/f" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/keep/f" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/keep\ntmpcleaner: rule source: %s/rulekeep.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check --with-sources must name the main config file that holds the keeping rule'
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/new" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/new" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
+	echo 'FAIL: --check --with-sources on a path kept by age alone must print no source line'
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/rulekeep/keep/f" | TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check0 --with-sources >"$cfg/check.out" 2>"$cfg/check.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check.out" ]; then
+	echo 'FAIL: --check0 --with-sources must exit 2'
+	fail=1
+fi
 for name in keep/f job-1/f new keep/new mixed; do
 	case "$name" in
 		keep/f) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/keep" ;;
