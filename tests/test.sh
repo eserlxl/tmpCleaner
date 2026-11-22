@@ -4263,6 +4263,16 @@ done
 rm -f "$cfg/summary.err"
 top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
 top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
+ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C awk '
+	BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\x%02x", i); esc[sprintf("%c", 127)] = "\\x7f" }
+	{
+		for (i = 1; i <= length($0); i++) {
+			c = substr($0, i, 1)
+			printf "%s", (c in esc) ? esc[c] : c
+		}
+	}')
+top_suggest_entries=$(printf '# 4 entries would be removed under %s\nx "%s"\n# 1 entries would be removed under %s\nx "%s"' "$dir" "$dir" "$ctrl_masked" "$ctrl_top_escaped")
+top_suggest_bytes=$(printf '# 1 entries (1000 bytes) would be removed under %s\nx "%s"\n# 4 entries (30 bytes) would be removed under %s\nx "%s"' "$ctrl_masked" "$ctrl_top_escaped" "$dir" "$dir")
 for top_mode in unset '' entries bytes; do
 	status=0
 	if [ "$top_mode" = unset ]; then
@@ -4275,6 +4285,18 @@ for top_mode in unset '' entries bytes; do
 	if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] ||
 		[ "$(grep -E '^tmpcleaner: (would remove|  )' "$cfg/top.err")" != "$expected_dry" ]; then
 		echo "FAIL: --dry-run breakdown did not match expected ranking for TMPCLEANER_TOP=$top_mode"
+		fail=1
+	fi
+	status=0
+	if [ "$top_mode" = unset ]; then
+		suggest_top_out=$(TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/top.err") || status=$?
+	else
+		suggest_top_out=$(TMPCLEANER_TOP="$top_mode" TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/top.err") || status=$?
+	fi
+	expected_suggest=$top_suggest_entries
+	[ "$top_mode" != bytes ] || expected_suggest=$top_suggest_bytes
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top.err" ] || [ "$suggest_top_out" != "$expected_suggest" ]; then
+		echo "FAIL: --suggest-exclusions did not match expected ranking for TMPCLEANER_TOP=$top_mode"
 		fail=1
 	fi
 done

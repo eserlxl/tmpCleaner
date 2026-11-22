@@ -1782,78 +1782,6 @@ function print_top(i, best, g, shown, by_bytes) {
 		delete group_bytes[best]
 	}
 }'
-if [ "${1:-}" = --suggest-exclusions ]; then
-	generate_rules
-	tmp_age_rule "$scratch/cat" | WARN_TAG=$warn_tag LC_ALL=C awk '
-		{
-			warn_tag = ENVIRON["WARN_TAG"]
-			print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " $6 ", kept paths included: " $0 > "/dev/stderr"
-		}
-		END {
-			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
-		}
-	' || :
-	status=0
-	preview=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
-	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-		printf '%s\n' "$preview" >&2
-		exit "$errstatus"
-	fi
-	printf '%s\n' "$preview" > "$scratch/preview" || {
-		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
-		exit "$errstatus"
-	}
-	COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths LC_ALL=C awk "$breakdown_awk"'
-	/^Would remove directory "/ && /"$/ {
-		path = substr($0, 25, length($0) - 25)
-		if (!seen[path]++) track(path)
-		next
-	}
-	/^Would remove "/ && /"$/ {
-		path = substr($0, 15, length($0) - 15)
-		if (!seen[path]++) track(path)
-		next
-	}
-	END {
-		comments = ENVIRON["COMMENTS"]
-		paths = ENVIRON["PATHS"]
-		printf "" > comments
-		printf "" > paths
-		for (;;) {
-			best = ""
-			for (g in group) {
-				if (best == "" || group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
-			}
-			if (best == "") break
-			shown = best
-			gsub(/[\001-\037\177]/, "?", shown)
-			printf "# %d entries would be removed under %s%c", group[best], shown, 0 > comments
-			printf "%s%c", best, 0 > paths
-			delete group[best]
-		}
-		if (close(comments) != 0 || close(paths) != 0) exit 1
-	}
-	' "$scratch/preview" &&
-		escape_x_rules "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
-		COMMENTS=$scratch/suggest-comments RULES=$scratch/suggest-rules LC_ALL=C awk '
-			BEGIN {
-				RS = "\0"
-				comments = ENVIRON["COMMENTS"]
-				rules = ENVIRON["RULES"]
-				while ((c = (getline comment < comments)) > 0) {
-					if ((getline rule < rules) <= 0) exit 1
-					printf "%s\n%s\n", comment, rule
-				}
-				if (c < 0 || (getline rule < rules) != 0 || close(comments) != 0 || close(rules) != 0) exit 1
-			}
-		' || {
-		echo "${err_tag}tmpcleaner: cannot generate exclusion suggestions" >&2
-		exit "$errstatus"
-	}
-	exit 0
-fi
 snapshot_roots() {
 	# Snapshot every supported age-cleanup root (normally just /tmp).
 	LC_ALL=C awk 'substr($1, 1, 1) ~ /^[dDevqQCrR]$/ {
@@ -1884,6 +1812,105 @@ snapshot() {
 		fi
 	done < "$scratch/roots" | LC_ALL=C sort -zu > "$1"
 }
+if [ "${1:-}" = --suggest-exclusions ]; then
+	generate_rules
+	tmp_age_rule "$scratch/cat" | WARN_TAG=$warn_tag LC_ALL=C awk '
+		{
+			warn_tag = ENVIRON["WARN_TAG"]
+			print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " $6 ", kept paths included: " $0 > "/dev/stderr"
+		}
+		END {
+			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
+		}
+	' || :
+	sizes_file=''
+	if [ "${TMPCLEANER_TOP:-}" = bytes ]; then
+		snapshot_roots
+		sizes_file=$scratch/sizes
+		snapshot "$scratch/before" "$sizes_file"
+	fi
+	status=0
+	preview=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
+		systemd-tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
+	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+		printf '%s\n' "$preview" >&2
+		exit "$errstatus"
+	fi
+	printf '%s\n' "$preview" > "$scratch/preview" || {
+		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
+		exit "$errstatus"
+	}
+	COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk "$breakdown_awk"'
+	BEGIN {
+		RS = "\0"
+		sizes_file = ENVIRON["SIZES"]
+		if (sizes_file != "") {
+			while ((getline record < sizes_file) > 0) {
+				sep = index(record, " ")
+				if (sep > 1 && substr(record, sep + 1, 1) != "d")
+					sizes[substr(record, sep + 3)] = substr(record, 1, sep - 1) + 0
+			}
+			close(sizes_file)
+		}
+		RS = "\n"
+	}
+	/^Would remove directory "/ && /"$/ {
+		path = substr($0, 25, length($0) - 25)
+		if (!seen[path]++) track(path, 0)
+		next
+	}
+	/^Would remove "/ && /"$/ {
+		path = substr($0, 15, length($0) - 15)
+		if (!seen[path]++) track(path, sizes[path])
+		next
+	}
+	END {
+		by_bytes = (ENVIRON["TOP"] == "bytes")
+		comments = ENVIRON["COMMENTS"]
+		paths = ENVIRON["PATHS"]
+		printf "" > comments
+		printf "" > paths
+		for (;;) {
+			best = ""
+			for (g in group) {
+				if (best == "") best = g
+				else if (by_bytes && group_bytes[g] != group_bytes[best]) {
+					if (group_bytes[g] > group_bytes[best]) best = g
+				} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
+			}
+			if (best == "") break
+			shown = best
+			gsub(/[\001-\037\177]/, "?", shown)
+			if (by_bytes)
+				printf "# %d entries (%.0f bytes) would be removed under %s%c", group[best], group_bytes[best], shown, 0 > comments
+			else
+				printf "# %d entries would be removed under %s%c", group[best], shown, 0 > comments
+			printf "%s%c", best, 0 > paths
+			delete group[best]
+			delete group_bytes[best]
+		}
+		if (close(comments) != 0 || close(paths) != 0) exit 1
+	}
+	' "$scratch/preview" &&
+		escape_x_rules "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
+		COMMENTS=$scratch/suggest-comments RULES=$scratch/suggest-rules LC_ALL=C awk '
+			BEGIN {
+				RS = "\0"
+				comments = ENVIRON["COMMENTS"]
+				rules = ENVIRON["RULES"]
+				while ((c = (getline comment < comments)) > 0) {
+					if ((getline rule < rules) <= 0) exit 1
+					printf "%s\n%s\n", comment, rule
+				}
+				if (c < 0 || (getline rule < rules) != 0 || close(comments) != 0 || close(rules) != 0) exit 1
+			}
+		' || {
+		echo "${err_tag}tmpcleaner: cannot generate exclusion suggestions" >&2
+		exit "$errstatus"
+	}
+	exit 0
+fi
 for arg do
 	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
 		generate_rules
