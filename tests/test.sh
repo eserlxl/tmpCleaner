@@ -1468,8 +1468,10 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/removable.prom" ] ||
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		$0 == d "/olddir" { old_dir++ }
+		$0 == d "/olddir/f" { old_dir_file++ }
+		$0 == d "/mixed" || $0 == d "/mixed/fresh" ||
 		$0 == d "/open a%b.txt" || $0 == d "/new.txt" || $0 == d "/ghost" { bad++ }
-		END { exit !(old_file == 1 && old_dir == 1 && !bad) }
+		END { exit !(old_file == 1 && old_dir == 1 && old_dir_file == 1 && !bad) }
 	' "$cfg/removable.out" || ! LC_ALL=C sort -zcu "$cfg/removable.out" ||
 	[ "$(tail -c 1 "$cfg/removable.out" | od -An -tu1 | tr -d ' ')" != 0 ]; then
 	echo 'FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics'

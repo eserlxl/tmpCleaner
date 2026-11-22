@@ -1961,25 +1961,26 @@ for arg do
 			$0 in forged { skipped++; next }
 			/^Would remove directory "/ && /"$/ {
 				path = substr($0, 25, length($0) - 25)
-				if ((path in before) && !(path in seen)) {
-					seen[path] = 1
-					printf "%s%c", path, 0
-				}
+				if (path in before) dirs[path] = 1
 				next
 			}
 			/^Would remove "/ && /"$/ {
 				path = substr($0, 15, length($0) - 15)
-				if ((path in before) && !(path in seen)) {
-					seen[path] = 1
-					printf "%s%c", path, 0
-				}
+				if (path in before) files[path] = 1
 				next
 			}
 			END {
+				for (path in before) {
+					if ((path in files) || (path in dirs)) continue
+					p = path
+					while (sub(/\/[^/]*$/, "", p) && p != "") blocked[p] = 1
+				}
+				for (path in files) printf "%s%c", path, 0
+				for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0
 				if (skipped) printf "%stmpcleaner: --print-removable0 skipped %d preview line(s) that a name with a newline could have forged\n", ENVIRON["WARN_TAG"], skipped > "/dev/stderr"
 			}
-			' "$scratch/stderr" > "$scratch/removable" || exit 2
-			LC_ALL=C sort -zu "$scratch/removable" || exit 2
+			' "$scratch/stderr" > "$scratch/removable" || exit "$errstatus"
+			LC_ALL=C sort -zu "$scratch/removable" || exit "$errstatus"
 			exit "$status"
 		fi
 		# Preview lines are text a crafted name could inflate, so the count is an
