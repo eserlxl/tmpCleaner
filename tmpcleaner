@@ -1519,7 +1519,9 @@ if [ -n "$check$check0" ]; then
 				# x also keeps everything under a matched directory, X only the path.
 				# Writes every matched configured candidate to CANDIDATES and returns the
 				# first candidate, configured count, and text for the caller to verify.
-				function keep_rule(target, line, lines, total, generated, configured, i, f, type, rule, p, s, first) {
+				function keep_rule(target, line, lines, total, generated, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
+					for (i = 1; i < 32; i++) ctrl[sprintf("x%02x", i)] = sprintf("%c", i)
+					ctrl["x7f"] = sprintf("%c", 127)
 					while ((getline line < ENVIRON["SORTED"]) > 0) generated++
 					close(ENVIRON["SORTED"])
 					RS = "\n"
@@ -1532,19 +1534,52 @@ if [ -n "$check$check0" ]; then
 						# x! applies only at boot; escapes, specifiers, ranges and [:class:]
 						# or "/" sets are decoded by tmpfiles in ways this matcher does not copy.
 						if (type !~ /^[xX][-=~^+$]*$/) continue
-						if (f[2] ~ /^"/ && match(lines[i], /"[^"]*"/)) rule = substr(lines[i], RSTART + 1, RLENGTH - 2)
-						else if (f[2] ~ /^\047/ && match(lines[i], /\047[^\047]*\047/)) rule = substr(lines[i], RSTART + 1, RLENGTH - 2)
+						quoted = ""
+						if (f[2] ~ /^"/ && match(lines[i], /"(\\.|[^"\\])*"/)) {
+							quoted = substr(lines[i], RSTART, RLENGTH)
+							rule = substr(quoted, 2, length(quoted) - 2)
+						} else if (f[2] ~ /^\047/ && match(lines[i], /\047[^\047]*\047/)) rule = substr(lines[i], RSTART + 1, RLENGTH - 2)
 						else rule = f[2]
 						s = rule; gsub(/%%/, "", s)
-						if (index(rule, "\\") || index(s, "%")) continue
-						s = rule; gsub(/\[[!^]?[A-Za-z0-9_]+\]/, "", s)
-						if (index(s, "[") || index(s, "]")) continue
+						if (index(s, "%")) continue
+						escaped = 0
+						if (index(rule, "\\")) {
+							if (quoted == "") continue
+							decoded = ""
+							n = length(rule)
+							for (j = 1; j <= n; j++) {
+								c = substr(rule, j, 1)
+								if (c != "\\") { decoded = decoded c; continue }
+								c = substr(rule, j + 1, 1)
+								if (c == "\\" || c == "\"") { decoded = decoded c; j++ }
+								else if (substr(rule, j + 1, 3) in ctrl) { decoded = decoded ctrl[substr(rule, j + 1, 3)]; j += 3 }
+								else break
+							}
+							if (j <= n) continue
+							rule = ""
+							n = length(decoded)
+							for (j = 1; j <= n; j++) {
+								c = substr(decoded, j, 1)
+								if (c == "\\") {
+									c = substr(decoded, j + 1, 1)
+									if (c == "" || !index("[]*?\\", c)) break
+									rule = rule c
+									j++
+								} else if (index("[*?", c)) break
+								else rule = rule c
+							}
+							if (j <= n) continue
+							escaped = 1
+						} else {
+							s = rule; gsub(/\[[!^]?[A-Za-z0-9_]+\]/, "", s)
+							if (index(s, "[") || index(s, "]")) continue
+						}
 						gsub(/\/+/, "/", rule)
 						sub(/\/$/, "", rule)
 						gsub(/%%/, "%", rule)
 						for (p = target; p != ""; sub(/\/[^\/]*$/, "", p)) {
-							if (glob_matches(rule, p)) {
-								rule = type " " rule
+							if (escaped ? rule == p : glob_matches(rule, p)) {
+								rule = type " " (escaped ? quoted : rule)
 								gsub(/[\001-\037\177]/, "?", rule)
 								print i " " rule > ENVIRON["CANDIDATES"]
 								if (first == "") first = i " " configured " " rule

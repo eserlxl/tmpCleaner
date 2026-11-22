@@ -4555,7 +4555,22 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/5" ] ||
 	echo 'FAIL: --check must skip unsupported bracket sets and give the generic reason without awk errors'
 	fail=1
 fi
-rm -rf "$dir/rulekeep"
+suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *"dir.XXXXXX')
+touch "$suggest_awkward/old"
+old "$suggest_awkward/old" "$suggest_awkward"
+printf 'd /tmp - - - amM:12h\n' > "$cfg/rulekeep-suggest.conf"
+suggest_rule=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --suggest-exclusions |
+	A=$suggest_awkward LC_ALL=C awk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
+printf '%s\n' "$suggest_rule" >> "$cfg/rulekeep-suggest.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --check "$suggest_awkward/old" 2>"$cfg/check.err") || status=$?
+if [ -z "$suggest_rule" ] || [ "$status" -ne 1 ] || [ "$check_out" != "kept: $suggest_awkward/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: $suggest_rule" ]; then
+	echo 'FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions'
+	fail=1
+fi
+rm -rf "$dir/rulekeep" "$suggest_awkward" "$cfg/rulekeep-suggest.conf"
+suggest_awkward=
 status=0
 shim env FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_CONF=$cfg/marker.conf \
 	TMPCLEANER_METRICS=$cfg/marker-with.prom sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
