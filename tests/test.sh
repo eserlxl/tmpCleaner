@@ -1497,6 +1497,26 @@ if [ "$status" -ne 65 ] || [ -s "$cfg/removable-fail.out" ] || [ -e "$cfg/remova
 	echo 'FAIL: --print-removable0 must propagate failing systemd-tmpfiles status without output, removals, or metrics'
 	fail=1
 fi
+# --print-removable0 takes only cleanup filters, and a tolerated status 73 keeps its records.
+for extra in --dry-run extra; do
+	status=0
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 "$extra" > "$cfg/removable-arg.out" 2> "$cfg/removable-arg.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/removable-arg.out" ] || ! grep -Fq "unsupported argument: $extra" "$cfg/removable-arg.err"; then
+		echo "FAIL: --print-removable0 must reject the trailing argument $extra with exit 2"
+		fail=1
+	fi
+done
+status=0
+CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-73.out" 2> "$cfg/removable-73.err" || status=$?
+if [ "$status" -ne 73 ] || ! DIR=$dir LC_ALL=C awk '
+		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
+		$0 == d "/old.txt" { old_file++ }
+		END { exit !(old_file == 1) }
+	' "$cfg/removable-73.out"; then
+	echo 'FAIL: --print-removable0 must keep its records and exit 73 when the preview reports status 73'
+	fail=1
+fi
+rm -f "$cfg/removable-arg.out" "$cfg/removable-arg.err" "$cfg/removable-73.out" "$cfg/removable-73.err"
 # A path holding a newline prints a second preview line naming new.txt, which
 # is too young to remove: that forged line must never reach the list.
 forge_top="$dir/forge${nl}Would remove \""
