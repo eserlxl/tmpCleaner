@@ -23,6 +23,8 @@ strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cle
 exclusion-parse-refusal	if [ "$keep_status" -ne 0 ]; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
 nested-mount-refusal	if (under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
 after-walk-failure	if [ -e "$scratch/walk-failed" ]; then	if false; then	FAIL: an incomplete after-walk must withhold removal records
+removable0-forged-skip	$0 in forged { skipped++; next }	0 { skipped++; next }	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
+removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
 EOF
 }
 
