@@ -35,7 +35,11 @@ entry in sorted order),
 would be removed only because a literal cleanup root at or below a literal `x`
 exclusion overrides it, `--check` also prints
 `tmpcleaner: note: ... is excluded, but the cleanup rule for ... still cleans it`
-on stderr, naming the most specific such root. Control bytes in
+on stderr, naming the most specific such root; when `TMPCLEANER_MARKER_AGE` is
+set and the nearest ancestor directory one or two levels below `/tmp` holds an
+expired regular `.tmpcleaner-keep` file, `--check` also prints
+`tmpcleaner: note: the .tmpcleaner-keep marker in ... expired under TMPCLEANER_MARKER_AGE`
+on stderr. Control bytes in
 these paths and in `--check` and `--check0` error messages are printed as `?`. Every error exits 2: invalid
 paths or missing arguments, unreadable configuration, invalid `TMPCLEANER_*`
 values, missing `/proc`, a failed in-use scan, and a `systemd-tmpfiles` failure

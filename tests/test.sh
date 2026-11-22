@@ -4759,8 +4759,24 @@ touch "$marker_top/.tmpcleaner-keep"
 status=0
 check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
 	--check "$dir/job/old" 2>"$cfg/check.err") || status=$?
-if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/old" ] || [ -s "$cfg/check.err" ]; then
-	echo 'FAIL: --check must let an expired .tmpcleaner-keep marker lapse'
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $dir/job expired under TMPCLEANER_MARKER_AGE" ]; then
+	echo 'FAIL: --check must let an expired .tmpcleaner-keep marker lapse and note the expired marker on stderr'
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
+	--check "$ctrl_job/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job?/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $dir/job? expired under TMPCLEANER_MARKER_AGE" ]; then
+	echo 'FAIL: --check must mask control bytes in the expired .tmpcleaner-keep marker note'
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
+	--check "$dir/symlink-job/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/symlink-job/old" ] || [ -s "$cfg/check.err" ]; then
+	echo 'FAIL: --check must not print an expired marker note for a symlinked .tmpcleaner-keep'
 	fail=1
 fi
 status=0
@@ -4783,9 +4799,9 @@ status=0
 printf '%s\0%s\0' "$dir/job/old" "$marker_top/old" |
 	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/marker.check0" 2>"$cfg/check.err" || status=$?
-if [ "$status" -ne 1 ] || ! printf 'removed\0%s\0kept\0%s\0' "$dir/job/old" "$marker_top/old" |
+if [ "$status" -ne 1 ] || [ -s "$cfg/check.err" ] || ! printf 'removed\0%s\0kept\0%s\0' "$dir/job/old" "$marker_top/old" |
 	cmp -s - "$cfg/marker.check0"; then
-	echo 'FAIL: --check0 must expire stale markers and keep fresh markers'
+	echo 'FAIL: --check0 must expire stale markers, keep fresh markers, and print no expired marker note'
 	fail=1
 fi
 status=0
@@ -4825,8 +4841,9 @@ touch -m -d '90 minutes ago' "$marker_top/.tmpcleaner-keep"
 status=0
 check_out=$(TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
 	--check "$marker_top/old" 2>"$cfg/check.err") || status=$?
-if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $marker_top/old" ] || [ -s "$cfg/check.err" ]; then
-	echo 'FAIL: --check must expire a 90-minute-old marker under a 1h expiry'
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $marker_top/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $marker_top expired under TMPCLEANER_MARKER_AGE" ]; then
+	echo 'FAIL: --check must expire a 90-minute-old marker under a 1h expiry and note it'
 	fail=1
 fi
 touch "$marker_top/.tmpcleaner-keep"

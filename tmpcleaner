@@ -1527,6 +1527,29 @@ if [ -n "$check$check0" ]; then
 					print "tmpcleaner: note: " excluded " is excluded, but the cleanup rule for " best_root " still cleans it"
 				}
 				' "$scratch/keep-rules" "$scratch/rules" >&2 || :
+			if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
+				rest=${check#/tmp/}
+				d2=/tmp/${rest%%/*}
+				d3=
+				case "$rest" in
+					*/*)
+						sub=${rest#*/}
+						d3=$d2/${sub%%/*}
+						;;
+				esac
+				for mdir in ${d3:+"$d3"} "$d2"; do
+					[ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
+					if ! MDIR=$mdir LC_ALL=C awk '
+						BEGIN { RS = "\0"; target = ENVIRON["MDIR"] }
+						$0 == target { found = 1; exit }
+						END { exit !found }
+					' "$scratch/markers"; then
+						mdir_shown=$(printf '%s' "$mdir" | LC_ALL=C tr '\001-\037\177' '[?*]')
+						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2
+						break
+					fi
+				done
+			fi
 			exit 0
 			;;
 		1)
