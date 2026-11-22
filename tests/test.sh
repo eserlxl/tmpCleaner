@@ -2435,14 +2435,6 @@ b" > "$from0_file"
 	done
 done
 status=0
-touch "$dir/old.txt"
-old "$dir/old.txt"
-from0_out=$(printf '%s\0' "$dir/old.txt" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1) || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$from0_out" | grep -Fq "$dir/old.txt"; then
-	echo "FAIL: --dry-run --exclude-from0=- should read NUL exclusions from stdin and keep old.txt out of the preview"
-	fail=1
-fi
-status=0
 from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1) || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fq "$from0/gone" ||
 	printf '%s\n' "$from0_out" | grep -Fq "$from0/plain"; then
@@ -3832,7 +3824,7 @@ for scan_setting in unset empty bounded; do
 		fail=1
 	fi
 done
-rm -rf "$scan_root"
+rm -rf "$scan_root" "$cfg/scan-age.prom"
 # JSON completion records are exact single-line objects, with no prose summary.
 summary_ok() {
 	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}' "$@")
