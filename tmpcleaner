@@ -121,8 +121,8 @@ Options:
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
-  --exclude-from0=FILE     Keep every NUL-terminated path in the absolute FILE as
-                           --exclude-prefix=PATH does
+  --exclude-from0=FILE     Keep every NUL-terminated path in the absolute FILE
+                           (or - for stdin) as --exclude-prefix=PATH does
 
 Passed through to systemd-tmpfiles (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting
@@ -183,7 +183,7 @@ if [ "${1:-}" = --print-rules ]; then
 	for arg do
 		case "$arg" in
 			--with-sources) ;;
-			--exclude-prefix=/*|--exclude-from0=/*) ;;
+			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
 	done
@@ -192,7 +192,7 @@ elif [ "${1:-}" = --print-removable0 ]; then
 	shift
 	for arg do
 		case "$arg" in
-			--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*) ;;
+			--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
 	done
@@ -201,7 +201,7 @@ elif [ "${1:-}" = --suggest-exclusions ]; then
 	shift
 	for arg do
 		case "$arg" in
-			--exclude-prefix=/*|--exclude-from0=/*) ;;
+			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
 	done
@@ -209,7 +209,7 @@ elif [ "${1:-}" = --suggest-exclusions ]; then
 elif [ "${1:-}" != --check ] && [ "${1:-}" != --check0 ]; then
 	for arg do
 		case "$arg" in
-			--dry-run|--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*) ;;
+			--dry-run|--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			--print-in-use0|--print-holders0|--print-markers0) [ "$#" -eq 1 ] || { echo "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; } ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
@@ -290,7 +290,7 @@ if [ "${1:-}" = --check ]; then
 	shift 2
 	for arg do
 		case "$arg" in
-			--exclude-prefix=/*|--exclude-from0=/*) ;;
+			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
 	done
@@ -307,6 +307,17 @@ elif [ "${1:-}" = --check0 ]; then
 		esac
 	done
 fi
+# Standard input can be read only once.
+from0_stdin=
+for arg do
+	if [ "$arg" = --exclude-from0=- ]; then
+		if [ -n "$from0_stdin" ]; then
+			echo "${err_tag}tmpcleaner: --exclude-from0=- may only be specified once" >&2
+			exit 2
+		fi
+		from0_stdin=1
+	fi
+done
 
 case "${TMPCLEANER_METRICS:-}" in
 	'') ;;
@@ -461,7 +472,12 @@ if [ "$#" -gt 0 ]; then
 			--exclude-from0=*)
 				file=${arg#--exclude-from0=}
 				# Validate a private copy so the file cannot change between the checks and the read.
-				if [ ! -f "$file" ] || [ ! -r "$file" ] || ! cat 2>/dev/null < "$file" > "$scratch/exclude-from0"; then
+				if [ "$file" = - ]; then
+					if ! cat 2>/dev/null > "$scratch/exclude-from0"; then
+						echo "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
+						exit "$errstatus"
+					fi
+				elif [ ! -f "$file" ] || [ ! -r "$file" ] || ! cat 2>/dev/null < "$file" > "$scratch/exclude-from0"; then
 					echo "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
 					exit "$errstatus"
 				fi

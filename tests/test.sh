@@ -2423,6 +2423,47 @@ b" > "$from0_file"
 	done
 done
 status=0
+touch "$dir/old.txt"
+old "$dir/old.txt"
+from0_out=$(printf '%s\0' "$dir/old.txt" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$from0_out" | grep -Fq "$dir/old.txt"; then
+	echo "FAIL: --dry-run --exclude-from0=- should read NUL exclusions from stdin and keep old.txt out of the preview"
+	fail=1
+fi
+status=0
+from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1) || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fq "$from0/gone" ||
+	printf '%s\n' "$from0_out" | grep -Fq "$from0/plain"; then
+	echo "FAIL: --dry-run --exclude-from0=- should read NUL exclusions from stdin and keep listed paths out of the preview"
+	fail=1
+fi
+status=0
+from0_err=$(printf '%s\0%s' "$from0/plain" "$from0/a b" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || [ "$from0_err" != 'tmpcleaner: --exclude-from0 file ends with an unterminated record: -' ] ||
+	[ ! -e "$from0/gone" ]; then
+	echo "FAIL: --exclude-from0=- with an unterminated stdin record should fail like an unterminated file"
+	fail=1
+fi
+status=0
+from0_err=$(printf '%s\0' "$from0/gone" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check0 --exclude-from0=- 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 2 ] || [ -z "$from0_err" ]; then
+	echo "FAIL: --check0 --exclude-from0=- should be rejected with exit 2"
+	fail=1
+fi
+for dup_mode in --print-rules --dry-run clean --check; do
+	case "$dup_mode" in
+		clean) set -- ;;
+		--check) set -- --check "$from0/gone" ;;
+		*) set -- "$dup_mode" ;;
+	esac
+	status=0
+	from0_err=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "$@" --exclude-from0=- --exclude-from0=- 2>&1 >/dev/null) || status=$?
+	if [ "$status" -ne 2 ] || [ -z "$from0_err" ] || [ ! -e "$from0/gone" ]; then
+		echo "FAIL: $dup_mode with repeated --exclude-from0=- should exit 2 before cleaning"
+		fail=1
+	fi
+done
+status=0
 TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.list" > /dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ] || [ -e "$from0/gone" ] || [ ! -e "$from0/a b" ] || [ ! -e "$from0/p%q" ] || [ ! -e "$from0/plain" ]; then
 	echo "FAIL: a real run with --exclude-from0 should keep every listed path and clean the rest"
