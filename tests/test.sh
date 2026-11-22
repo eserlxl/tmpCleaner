@@ -4504,6 +4504,33 @@ if JOB=$dir/job TOP=$marker_top LC_ALL=C awk '
 	fail=1
 fi
 status=0
+TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-export.prom \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] || [ -e "$cfg/marker-export.prom" ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$ctrl_job/old" ] || [ ! -e "$dir/symlink-job/old" ] ||
+	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C awk '
+		BEGIN { RS = "\0" }
+		prev != "" && $0 <= prev { bad = 1 }
+		{ prev = $0 }
+		$0 == ENVIRON["JOB"] { job++ }
+		$0 == ENVIRON["TOP"] { top++ }
+		$0 == ENVIRON["CTRL"] { ctrl++ }
+		$0 == ENVIRON["SYM"] || index($0, ENVIRON["SYM"] "/") == 1 { bad = 1 }
+		END { exit !(job == 1 && top == 1 && ctrl == 1 && !bad) }
+	' "$cfg/marker.markers0"; then
+	echo 'FAIL: --print-markers0 must export active marker directories once as sorted NUL records, omit symlinked markers, and remove nothing'
+	fail=1
+fi
+for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-markers0 '' positional; do
+	status=0
+	TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" --print-markers0 "$extra" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/marker.out" ] ||
+		[ "$(cat "$cfg/marker.err")" != 'tmpcleaner: --print-markers0 accepts no other arguments' ]; then
+		echo 'FAIL: --print-markers0 must reject extra arguments with exit 2'
+		fail=1
+	fi
+done
+status=0
 check_out=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check "$dir/job/old" \
 	"--exclude-prefix=$dir/job" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/job/old" ] ||
@@ -4557,6 +4584,20 @@ printf '%s\0%s\0' "$dir/job/old" "$marker_top/old" |
 if [ "$status" -ne 1 ] || ! printf 'removed\0%s\0kept\0%s\0' "$dir/job/old" "$marker_top/old" |
 	cmp -s - "$cfg/marker.check0"; then
 	echo 'FAIL: --check0 must expire stale markers and keep fresh markers'
+	fail=1
+fi
+status=0
+TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ] ||
+	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C awk '
+		BEGIN { RS = "\0" }
+		$0 == ENVIRON["TOP"] { top++ }
+		$0 == ENVIRON["JOB"] || $0 == ENVIRON["CTRL"] || $0 == ENVIRON["SYM"] { bad = 1 }
+		END { exit !(top == 1 && !bad) }
+	' "$cfg/marker.markers0"; then
+	echo 'FAIL: --print-markers0 must omit expired markers under TMPCLEANER_MARKER_AGE and keep renewed markers'
 	fail=1
 fi
 touch -m "$marker_top/.tmpcleaner-keep"
@@ -4737,7 +4778,7 @@ if [ "$((marked_with - marked_without))" -ne 3 ]; then
 	echo 'FAIL: tmpcleaner_marked_directories must count regular markers and drop when they are removed'
 	fail=1
 fi
-rm -rf "$dir/job" "$dir/symlink-job" "$ctrl_job" "$marker_top" "$cfg/marker.conf" "$cfg/marker.inuse" "$cfg/check.err" "$cfg/marker-with.prom" "$cfg/marker-without.prom"
+rm -rf "$dir/job" "$dir/symlink-job" "$ctrl_job" "$marker_top" "$cfg/marker.conf" "$cfg/marker.inuse" "$cfg/marker.markers0" "$cfg/marker.out" "$cfg/marker.err" "$cfg/check.err" "$cfg/marker-with.prom" "$cfg/marker-without.prom"
 marker_top=
 
 # Counts, listings and metrics include every age-cleanup type and deduplicate

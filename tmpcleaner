@@ -28,7 +28,7 @@ fi
 
 previewing=0
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-removable0|--suggest-exclusions|--check|--check0) previewing=1 ;;
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0) previewing=1 ;;
 	*)
 		for arg do
 			[ "$arg" != --dry-run ] || previewing=1
@@ -93,6 +93,7 @@ Options:
                    (--print-rules only)
   --print-in-use0  Print unique in-use paths as NUL-separated records and exit
                    Standalone option; accepts no other arguments
+  --print-markers0 Print unique marker-protected directories as NUL-separated records and exit
   --print-removable0  Print unique paths cleanup would remove as NUL-separated records and exit
   --print-holders0 Print in-use paths and holder PIDs as NUL-separated pairs
                    (PATH\0PIDS\0) and exit
@@ -204,7 +205,7 @@ elif [ "${1:-}" != --check ] && [ "${1:-}" != --check0 ]; then
 	for arg do
 		case "$arg" in
 			--dry-run|--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*) ;;
-			--print-in-use0|--print-holders0) [ "$#" -eq 1 ] || { echo "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; } ;;
+			--print-in-use0|--print-holders0|--print-markers0) [ "$#" -eq 1 ] || { echo "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; } ;;
 			*) echo "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
 		esac
 	done
@@ -1208,6 +1209,12 @@ if [ "${1:-}" = --print-in-use0 ]; then
 	generate_rules
 	filter_in_use || exit 1
 	cat "$scratch/export-sorted"
+	exit
+fi
+
+if [ "${1:-}" = --print-markers0 ]; then
+	generate_rules
+	LC_ALL=C sort -zu "$scratch/markers"
 	exit
 fi
 
