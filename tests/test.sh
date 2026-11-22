@@ -1879,7 +1879,7 @@ for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --pri
 	esac
 	status=0
 	sources_err=$(MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" "$@" --with-sources 2>&1) || status=$?
-	if [ "$status" -ne 2 ] || [ "$sources_err" != 'tmpcleaner: --with-sources requires --print-rules' ]; then
+	if [ "$status" -ne 2 ] || [ "$sources_err" != 'tmpcleaner: --with-sources requires --print-rules or --check' ]; then
 		echo "FAIL: $sources_mode should reject --with-sources with exit 2 before config or scratch setup"
 		fail=1
 	fi
@@ -4907,9 +4907,10 @@ fi
 # Overlapping drop-in or duplicate package x/X rules must still name the first
 # rule that actually keeps an otherwise-removable path, and skip an earlier x
 # rule that a deeper cleanup root overrides.
-mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/from-dropin"
+mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/from-dropin" "$dir/rulekeep/from-package"
 printf 'kept\n' > "$dir/rulekeep/from-dropin/f"
-old "$dir/rulekeep/from-dropin/f"
+printf 'kept\n' > "$dir/rulekeep/from-package/f"
+old "$dir/rulekeep/from-dropin/f" "$dir/rulekeep/from-package/f"
 printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
@@ -4934,6 +4935,17 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/keep/f" ] ||
 	echo 'FAIL: --check --with-sources must name the main config file that holds the keeping rule'
 	fail=1
 fi
+rm -f "$cfg/rulekeep.conf.d/50-overlap.conf"
+printf '# /usr/lib/tmpfiles.d/package.conf\r\nx %s/rulekeep/from-package\n' "$dir" > "$cfg/rulekeep.cat"
+status=0
+check_out=$(CAT_SHIM_OUT=$cfg/rulekeep.cat TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/from-package/f" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-package/f" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/from-package\ntmpcleaner: rule source: /usr/lib/tmpfiles.d/package.conf' "$dir")" ]; then
+	echo 'FAIL: --check --with-sources must name the package file that holds the keeping rule'
+	fail=1
+fi
+printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/new" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/new" ] ||

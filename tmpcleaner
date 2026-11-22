@@ -76,7 +76,7 @@ for arg do
 	[ "$arg" != --with-sources ] || with_sources=1
 done
 if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then
-	echo 'tmpcleaner: --with-sources requires --print-rules' >&2
+	echo 'tmpcleaner: --with-sources requires --print-rules or --check' >&2
 	exit 2
 fi
 
