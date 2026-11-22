@@ -66,6 +66,7 @@ Service environment settings below go in a unit drop-in via `sudo systemctl edit
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
 - `TMPCLEANER_FULL_AGE`: Age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
+- `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run` and `TMPCLEANER_LIST=top` top-10 breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
 - `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run (unset or empty: usual prose; any other value stops before cleaning).
 - `TMPCLEANER_METRICS`: Absolute path of a `*.prom` file for the `node_exporter` textfile collector (real runs only).
 
@@ -273,6 +274,11 @@ lines on stderr right after the prose summary (before the completion record
 with `TMPCLEANER_SUMMARY=json`), grouped by top-level `/tmp` entry
 in descending count order (ties broken by path byte order) with control bytes
 shown as `?`, matching the `--dry-run` breakdown.
+Set `TMPCLEANER_TOP=bytes` to rank both the `--dry-run` and
+`TMPCLEANER_LIST=top` breakdowns by summed apparent bytes of non-directory
+entries instead (ties broken by entry count, then path byte order) and print
+`tmpcleaner:   N (B bytes) under PATH`; unset, empty or `entries` keeps the
+entry-count ranking, and any other value stops the run before cleaning.
 Listings and counts cover every supported age-cleanup rule type, including
 removed roots; overlapping configured roots do not duplicate paths. See
 [counting and metrics](status-and-logs.md) for details.

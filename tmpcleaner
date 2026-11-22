@@ -575,6 +575,10 @@ case "${TMPCLEANER_LIST:-}" in
 	''|1|top|nul) ;;
 	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_LIST (expected 1, top, nul or empty)" >&2; exit "$errstatus" ;;
 esac
+case "${TMPCLEANER_TOP:-}" in
+	''|entries|bytes) ;;
+	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)" >&2; exit "$errstatus" ;;
+esac
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
 	printf '%s\0' "$TMPCLEANER_AGE" | LC_ALL=C grep -zEq '^[0-9]+(us|ms|s|m|min|h|d|w)?$' || {
@@ -1741,24 +1745,34 @@ if [ -n "$check$check0" ]; then
 fi
 
 breakdown_awk='
-function track(path, rest, slash) {
+function track(path, size, rest, slash, key) {
 	if (index(path, "/tmp/") != 1) return
 	rest = substr(path, 6)
 	if (rest == "") return
 	slash = index(rest, "/")
-	group[slash ? "/tmp/" substr(rest, 1, slash - 1) : path]++
+	key = slash ? "/tmp/" substr(rest, 1, slash - 1) : path
+	group[key]++
+	group_bytes[key] += size
 }
-function print_top(i, best, g, shown) {
+function print_top(i, best, g, shown, by_bytes) {
+	by_bytes = (ENVIRON["TOP"] == "bytes")
 	for (i = 1; i <= 10; i++) {
 		best = ""
 		for (g in group) {
-			if (best == "" || group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
+			if (best == "") best = g
+			else if (by_bytes && group_bytes[g] != group_bytes[best]) {
+				if (group_bytes[g] > group_bytes[best]) best = g
+			} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
 		}
 		if (best == "") break
 		shown = best
 		gsub(/[\001-\037\177]/, "?", shown)
-		printf "tmpcleaner:   %d under %s\n", group[best], shown > "/dev/stderr"
+		if (by_bytes)
+			printf "tmpcleaner:   %d (%.0f bytes) under %s\n", group[best], group_bytes[best], shown > "/dev/stderr"
+		else
+			printf "tmpcleaner:   %d under %s\n", group[best], shown > "/dev/stderr"
 		delete group[best]
+		delete group_bytes[best]
 	}
 }'
 if [ "${1:-}" = --suggest-exclusions ]; then
@@ -1916,7 +1930,7 @@ for arg do
 		fi
 		# Preview lines are text a crafted name could inflate, so the count is an
 		# estimate, like the --check preview parser.
-		SIZES=$scratch/sizes LC_ALL=C awk "$breakdown_awk"'
+		SIZES=$scratch/sizes TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk "$breakdown_awk"'
 		BEGIN {
 			RS = "\0"
 			sizes_file = ENVIRON["SIZES"]
@@ -1936,7 +1950,7 @@ for arg do
 				if (!(path in counted_dirs)) {
 					counted_dirs[path] = 1
 					directories++
-					track(path)
+					track(path, 0)
 				}
 			} else
 				directories++
@@ -1950,7 +1964,7 @@ for arg do
 					counted[path] = 1
 					files++
 					bytes += sizes[path]
-					track(path)
+					track(path, sizes[path])
 				}
 			} else
 				files++
@@ -1980,7 +1994,8 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] && marked=$(LC_ALL=C sort -zu "$scratch/mark
 fi
 snapshot_roots
 sizes_file=''
-if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
+if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
+	{ [ "${TMPCLEANER_LIST:-}" = top ] && [ "${TMPCLEANER_TOP:-}" = bytes ]; }; then
 	sizes_file=$scratch/sizes
 	snapshot "$scratch/before" "$sizes_file"
 else
@@ -2027,7 +2042,7 @@ if [ -e "$scratch/walk-failed" ]; then
 	list_mode=''
 fi
 LC_ALL=C comm -z -23 "$scratch/before" "$scratch/after" |
-	COUNTS=$scratch/counts COUNTS_NOTE=$counts_note SIZES=$sizes_file SUMMARY=${TMPCLEANER_SUMMARY:-} LC_ALL=C awk -v list="$list_mode" "$breakdown_awk"'
+	COUNTS=$scratch/counts COUNTS_NOTE=$counts_note SIZES=$sizes_file SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk -v list="$list_mode" "$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
 		bytes = 0
@@ -2058,7 +2073,7 @@ LC_ALL=C comm -z -23 "$scratch/before" "$scratch/after" |
 			bytes += sizes[$0]
 		}
 		path = substr($0, 3)
-		track(path)
+		track(path, directory ? 0 : sizes[$0])
 		if (list == 1) printf "tmpcleaner: removed%s: %s\n", directory ? " directory" : "", escaped(path) > "/dev/stderr"
 		if (list == "nul") printf "%s%c", path, 0
 	}

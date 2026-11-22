@@ -4,7 +4,7 @@
 # cannot be backdated, so the test drops b/B/c/C from the age-by field and
 # keeps the rest as configured.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM
+unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM
 here=$(cd "$(dirname "$0")/.." && pwd)
 dir=
 cfg=
@@ -4213,6 +4213,75 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] || [ "$(cat "$cfg/top.err")" != 
 	echo "FAIL: TMPCLEANER_LIST=top should log the summary followed by top-level entries in descending count order with control bytes masked"
 	fail=1
 fi
+mkdir -p "$dir/top/sub"
+printf '0123456789' > "$dir/top/1"
+printf '0123456789' > "$dir/top/2"
+printf '0123456789' > "$dir/top/sub/3"
+head -c 1000 /dev/zero > "$ctrl_top/big"
+old "$dir/top/1" "$dir/top/2" "$dir/top/sub/3" "$dir/top/sub" "$dir/top" "$ctrl_top/big" "$ctrl_top"
+for bad_top in bogus 0 1 "bytes${nl}"; do
+	rm -f "$cfg/top.called"
+	status=0
+	shim env CLEAN_SHIM_MARKER=$cfg/top.called TMPCLEANER_LIST=top TMPCLEANER_TOP="$bad_top" \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
+		> "$cfg/top.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/top.out" ] || [ -e "$cfg/top.called" ] ||
+		[ ! -e "$ctrl_top/big" ] || [ ! -e "$dir/top/sub/3" ] ||
+		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)' "$cfg/summary.err" ||
+		! summary_ok 1 '"config"' 0 0 0 false; then
+		echo "FAIL: invalid TMPCLEANER_TOP must fail with config error before cleanup ($bad_top)"
+		fail=1
+	fi
+	status=0
+	TMPCLEANER_TOP="$bad_top" TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" --check "$ctrl_top/big" \
+		> "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/top.out" ] ||
+		[ "$(cat "$cfg/top.err")" != 'tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)' ]; then
+		echo "FAIL: --check with invalid TMPCLEANER_TOP must exit 2 ($bad_top)"
+		fail=1
+	fi
+done
+rm -f "$cfg/summary.err"
+top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
+top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
+for top_mode in unset '' entries bytes; do
+	status=0
+	if [ "$top_mode" = unset ]; then
+		TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" --dry-run > "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+	else
+		TMPCLEANER_TOP="$top_mode" TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" --dry-run > "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+	fi
+	expected_dry=$top_dry_entries
+	[ "$top_mode" != bytes ] || expected_dry=$top_dry_bytes
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] ||
+		[ "$(grep -E '^tmpcleaner: (would remove|  )' "$cfg/top.err")" != "$expected_dry" ]; then
+		echo "FAIL: --dry-run breakdown did not match expected ranking for TMPCLEANER_TOP=$top_mode"
+		fail=1
+	fi
+done
+status=0
+TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" > "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+top_real_bytes=$(printf 'tmpcleaner: 4 files and 1 directories disappeared during the run\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
+if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] || [ -e "$ctrl_top/big" ] || [ -e "$dir/top/sub" ] ||
+	[ "$(cat "$cfg/top.err")" != "$top_real_bytes" ]; then
+	echo "FAIL: TMPCLEANER_LIST=top with TMPCLEANER_TOP=bytes should rank the large file first and show byte totals"
+	fail=1
+fi
+for top_mode in '' entries; do
+	mkdir -p "$dir/top/sub"
+	printf '0123456789' > "$dir/top/1"
+	printf '0123456789' > "$dir/top/2"
+	printf '0123456789' > "$dir/top/sub/3"
+	head -c 1000 /dev/zero > "$ctrl_top/big"
+	old "$dir/top/1" "$dir/top/2" "$dir/top/sub/3" "$dir/top/sub" "$dir/top" "$ctrl_top/big" "$ctrl_top"
+	status=0
+	TMPCLEANER_LIST=top TMPCLEANER_TOP="$top_mode" TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" > "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+	top_real_entries=$(printf 'tmpcleaner: 4 files and 1 directories disappeared during the run\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] || [ "$(cat "$cfg/top.err")" != "$top_real_entries" ]; then
+		echo "FAIL: TMPCLEANER_LIST=top with TMPCLEANER_TOP='$top_mode' should preserve entry-count ranking"
+		fail=1
+	fi
+done
 rm -rf "$dir/top" "$ctrl_top" "$cfg/top.conf" "$cfg/top.out" "$cfg/top.err"
 ctrl_top=
 printf 'd relative-path - - - 1h\n' > "$cfg/bad.conf"
