@@ -20,13 +20,14 @@ shmdir=
 scope_outside=
 ctrl_top=
 marker_top=
+root_marker=
 suggest_plain=
 suggest_awkward=
 suggest_kept=
 lowscratch=
 failscratch=
 preview_root=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$root_marker" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -112,7 +113,8 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
 	markers-unreadable:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 1 ;;
-	markers-partial:*"-name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
+	markers-partial:*"-mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
+	markers-warn-fail:*"-maxdepth 6 -name .tmpcleaner-keep"*) exit 2 ;;
 	killed:/proc/self/ns/mnt*) "$(command -v find)" /proc/self/ns/mnt -maxdepth 0 -type l -printf '%p\0%l\0'; kill -KILL \$\$ ;;
 	netns-fallback:/proc/self/ns/mnt*)
 		for arg do
@@ -134,7 +136,16 @@ if [ -n "\${FIND_SHIM_ROOT:-}" ]; then
 			"$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0' || exit \$?
 			shift; set -- "\$FIND_SHIM_ROOT" "\$@" ;;
 		"/tmp -ignore_readdir_race -xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*|"/tmp -xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*)
-			shift; set -- "\$FIND_SHIM_ROOT" "\$@" ;;
+			shift
+			for arg do
+				case "\$arg" in
+					2) set -- "\$@" 1 ;;
+					3) set -- "\$@" 2 ;;
+					*) set -- "\$@" "\$arg" ;;
+				esac
+				shift
+			done
+			set -- "\$FIND_SHIM_ROOT" "\$@" ;;
 	esac
 fi
 case "\$*" in
@@ -4688,6 +4699,7 @@ printf 'd %s - - - amM:12h\nd %s/job - - - amM:12h\nd %s - - - amM:12h\n' \
 status=0
 marker_preview=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
 if [ "$status" -ne 0 ] ||
+	printf '%s\n' "$marker_preview" | grep -Fq 'ignored .tmpcleaner-keep at unsupported depth:' ||
 	printf '%s\n' "$marker_preview" | grep -Fq "$dir/job/old" ||
 	printf '%s\n' "$marker_preview" | grep -Fq "$marker_top/old" ||
 	! printf '%s\n' "$marker_preview" | grep -Fq "$dir/symlink-job/old"; then
@@ -5057,8 +5069,100 @@ if [ "$((marked_with - marked_without))" -ne 3 ]; then
 	echo 'FAIL: tmpcleaner_marked_directories must count regular markers and drop when they are removed'
 	fail=1
 fi
-rm -rf "$dir/job" "$dir/symlink-job" "$ctrl_job" "$marker_top" "$cfg/marker.conf" "$cfg/marker.inuse" "$cfg/marker.markers0" "$cfg/marker.out" "$cfg/marker.err" "$cfg/check.err" "$cfg/marker-with.prom" "$cfg/marker-without.prom"
+# Misplaced markers at depth 1 (/tmp/.tmpcleaner-keep) or depths 4-6 warn on
+# stderr without protecting anything or altering complete-scan handling, while
+# depth 2-3 markers stay silent and protect their directories.
+mkdir -p "$dir/job/deep" "$marker_top"
+touch "$marker_top/.tmpcleaner-keep" "$marker_top/old" \
+	"$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old"
+old "$marker_top/.tmpcleaner-keep" "$marker_top/old" "$marker_top" \
+	"$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old" "$dir/job/deep" "$dir/job"
+root_marker=/tmp/.tmpcleaner-keep
+touch "$root_marker"
+old "$root_marker"
+status=0
+misplaced_preview=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
+if [ "$status" -ne 0 ] ||
+	! printf '%s\n' "$misplaced_preview" | grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $root_marker" ||
+	! printf '%s\n' "$misplaced_preview" | grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" ||
+	printf '%s\n' "$misplaced_preview" | grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $marker_top/.tmpcleaner-keep" ||
+	printf '%s\n' "$misplaced_preview" | grep -Fq 'tmpcleaner: ... and ' ||
+	printf '%s\n' "$misplaced_preview" | grep -Fq "Would remove \"$marker_top/old\"" ||
+	! printf '%s\n' "$misplaced_preview" | grep -Fq "Would remove \"$dir/job/deep/old\""; then
+	echo 'FAIL: --dry-run must warn on /tmp-level and depth-4 markers, keep depth-2 markers quiet, and leave misplaced marker directories unprotected'
+	fail=1
+fi
+rm -f "$root_marker"
+root_marker=
+# More than 5 misplaced markers cap individual warnings at 5 (masking control
+# bytes as ?) and append the "... and N more" summary; depth > 6 is not scanned.
+ctrl_misplaced="$dir/job/$(printf 'd\001\t\177')/.tmpcleaner-keep"
+ctrl_misplaced_shown="$dir/job/d???/.tmpcleaner-keep"
+mkdir -p "${ctrl_misplaced%/*}" \
+	"$dir/job/m1" "$dir/job/m2" "$dir/job/m3" "$dir/job/m4/d5" "$dir/job/m5/d5/d6" "$dir/job/m6/d5/d6/d7"
+touch "$ctrl_misplaced" \
+	"$dir/job/m1/.tmpcleaner-keep" \
+	"$dir/job/m2/.tmpcleaner-keep" \
+	"$dir/job/m3/.tmpcleaner-keep" \
+	"$dir/job/m4/d5/.tmpcleaner-keep" \
+	"$dir/job/m5/d5/d6/.tmpcleaner-keep" \
+	"$dir/job/m6/d5/d6/d7/.tmpcleaner-keep"
+: > "$cfg/marker-cap.err"
+journal_stream=$(stat -L -c '%d:%i' "$cfg/marker-cap.err")
+status=0
+JOURNAL_STREAM=$journal_stream TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker-cap.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	[ "$(grep -c '^<4>tmpcleaner: ignored \.tmpcleaner-keep at unsupported depth: ' "$cfg/marker-cap.err")" -ne 5 ] ||
+	! grep -Fxq "<4>tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $ctrl_misplaced_shown" "$cfg/marker-cap.err" ||
+	! grep -Fxq '<4>tmpcleaner: ... and 2 more' "$cfg/marker-cap.err" ||
+	grep -Fq 'd7/.tmpcleaner-keep' "$cfg/marker-cap.err"; then
+	echo 'FAIL: misplaced marker warning must mask control bytes, cap at 5 with journal tag, report "... and N more", and stop at depth 6'
+	fail=1
+fi
+# TMPCLEANER_REQUIRE_COMPLETE_SCAN behaviour is unchanged by misplaced markers
+# or failures in the best-effort misplaced-marker walk.
+rm -rf "${ctrl_misplaced%/*}" "$dir/job/m1" "$dir/job/m2" "$dir/job/m3" "$dir/job/m4" "$dir/job/m5" "$dir/job/m6" "$marker_top"
 marker_top=
+mkdir -p "$dir/kept"
+touch "$dir/kept/.tmpcleaner-keep" "$dir/kept/old"
+old "$dir/kept/.tmpcleaner-keep" "$dir/kept/old" "$dir/kept"
+printf 'd %s - - - amM:12h\nd %s/job - - - amM:12h\n' "$dir" "$dir" > "$cfg/marker.conf"
+status=0
+shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker-strict.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker-strict.err" ||
+	grep -Fq "Would remove \"$dir/kept/old\"" "$cfg/marker-strict.err" ||
+	! grep -Fq "Would remove \"$dir/job/deep/old\"" "$cfg/marker-strict.err"; then
+	echo 'FAIL: TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 must succeed when misplaced markers are present'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_FAIL=markers-warn-fail FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	TMPCLEANER_METRICS=$cfg/marker-strict.prom TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-strict.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/marker-strict.prom" ||
+	[ -e "$dir/job/deep/old" ] || [ ! -e "$dir/kept/old" ]; then
+	echo 'FAIL: a failure in the best-effort misplaced-marker walk must not set partial walk metrics or abort TMPCLEANER_REQUIRE_COMPLETE_SCAN=1'
+	fail=1
+fi
+mkdir -p "$dir/job/deep"
+touch "$dir/job/deep/old"
+old "$dir/job/deep/old" "$dir/job/deep"
+status=0
+shim env FIND_SHIM_FAIL=markers-partial FIND_SHIM_ROOT="$dir" FIND_SHIM_PARTIAL_MARKER="$dir/kept" \
+	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_METRICS=$cfg/marker-strict.prom \
+	TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-strict.err" || status=$?
+if [ "$status" -ne 1 ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/marker-strict.prom" ||
+	! grep -Fq 'cannot apply path protections; nothing was removed' "$cfg/marker-strict.err" ||
+	[ ! -e "$dir/job/deep/old" ]; then
+	echo 'FAIL: TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 must still refuse partial depth 2-3 marker walks'
+	fail=1
+fi
+rm -rf "$dir/job" "$dir/kept" "$dir/symlink-job" "$ctrl_job" "$cfg/marker.conf" "$cfg/marker.inuse" "$cfg/marker.markers0" "$cfg/marker.out" "$cfg/marker.err" "$cfg/marker-cap.err" "$cfg/marker-strict.err" "$cfg/marker-strict.prom" "$cfg/check.err" "$cfg/marker-with.prom" "$cfg/marker-without.prom"
 
 # Counts, listings and metrics include every age-cleanup type and deduplicate
 # overlapping roots. Boot-only rules and static exclusions remain untouched.
