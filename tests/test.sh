@@ -1600,13 +1600,18 @@ TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$
 sed "s#/tmp#$dir#" "$here/tmpcleaner.conf" > "$cfg/removable-full.conf"
 status_full=0
 TMPCLEANER_CONF=$cfg/removable-full.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-full.err" || status_full=$?
-if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] ||
+# Directories are aged by the uppercase letters, so a file-safe abcmM: still warns.
+sed "s#/tmp#$dir#; s#abcmBM:#abcmM:#" "$here/tmpcleaner.conf" > "$cfg/removable-dirs.conf"
+status_dirs=0
+TMPCLEANER_CONF=$cfg/removable-dirs.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-dirs.err" || status_dirs=$?
+if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] || [ "$status_dirs" -ne 0 ] ||
 	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-adv.err" ||
+	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-dirs.err" ||
 	grep -Fq 'is advisory' "$cfg/removable-full.err"; then
 	echo 'FAIL: --print-removable0 must warn only when a rule age ignores ctime and birth time'
 	fail=1
 fi
-rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err"
+rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err" "$cfg/removable-dirs.conf" "$cfg/removable-dirs.err"
 rm -rf "$forge_top" "$cfg/removable-forge.out" "$cfg/removable-forge.err"
 rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
