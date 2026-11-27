@@ -2072,6 +2072,18 @@ for arg do
 			# Preview lines are text: a name holding a newline prints lines that can
 			# forge a "Would remove" record for any existing path. Every line such a
 			# name (seen before or after the preview) could print is skipped.
+			# A name created and removed between the two snapshots escapes that skip
+			# list. It can only be announced if its own age is old, which a fresh
+			# name's ctime and birth time never are: warn when a rule ignores both.
+			LC_ALL=C awk -v tag="$warn_tag" '
+				$1 ~ /^[dDevqQCrR]/ && NF >= 6 && match($6, /^~?[abcmABCM]+:/) {
+					sel = substr($6, 1, RLENGTH)
+					if (sel !~ /[bc]/) {
+						print tag "tmpcleaner: warning: --print-removable0 is advisory: a rule whose age ignores ctime and birth time (" $6 ") lets a local user forge an entry; never use the list as deletion input" > "/dev/stderr"
+						exit
+					}
+				}
+			' "$scratch/rules" || :
 			snapshot "$scratch/after-preview"
 			BEFORE=$scratch/before AFTER=$scratch/after-preview WARN_TAG=$warn_tag LC_ALL=C awk '
 			function fragments(path, lines, n, i) {

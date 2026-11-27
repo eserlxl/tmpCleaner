@@ -1593,6 +1593,20 @@ if [ "$status" -ne 0 ] || [ ! -e "$dir/new.txt" ] ||
 	echo 'FAIL: --print-removable0 must skip preview lines a name with a newline could forge'
 	fail=1
 fi
+# The suite's rules drop ctime and birth time from the age, the case where a name
+# created and removed during the preview can still forge an entry: warn there only.
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-adv.err" || status=$?
+sed "s#/tmp#$dir#" "$here/tmpcleaner.conf" > "$cfg/removable-full.conf"
+status_full=0
+TMPCLEANER_CONF=$cfg/removable-full.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-full.err" || status_full=$?
+if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] ||
+	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-adv.err" ||
+	grep -Fq 'is advisory' "$cfg/removable-full.err"; then
+	echo 'FAIL: --print-removable0 must warn only when a rule age ignores ctime and birth time'
+	fail=1
+fi
+rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err"
 rm -rf "$forge_top" "$cfg/removable-forge.out" "$cfg/removable-forge.err"
 rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
