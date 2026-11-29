@@ -988,7 +988,10 @@ build_excl() {
 		{ while (length($0) > 1000) sub(/\/[^/]*$/, ""); printf "%s%c", $0, 0 }
 	' "$2" > "$scratch/ancestors" || return 1
 	LC_ALL=C sort -zu "$scratch/ancestors" > "$2" || return 1
-	escape_x_rules "$2" | tr '\0' '\n' > "$3" || return 1
+	# Without pipefail a pipe would report only tr's status and hide a failed sed.
+	escape_x_rules "$2" > "$3.z" || return 1
+	tr '\0' '\n' < "$3.z" > "$3" || return 1
+	rm -f "$3.z"
 }
 
 rules() {

@@ -250,6 +250,13 @@ case "\$*" in
 esac
 exec "$(command -v awk)" "\$@"
 SHIM
+cat > "$shimdir/sed" <<SHIM
+#!/bin/sh
+case "\$*" in
+	*'s/.*/x "&"/'*) [ -z "\${SED_SHIM_ESCAPE_FAIL:-}" ] || exit 1 ;;
+esac
+exec "$(command -v sed)" "\$@"
+SHIM
 cat > "$shimdir/realpath" <<SHIM
 #!/bin/sh
 if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
@@ -257,7 +264,7 @@ if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
 fi
 exec "$(command -v realpath)" "\$@"
 SHIM
-chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath"
+chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath" "$shimdir/sed"
 dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
@@ -2748,6 +2755,24 @@ for ctrl_mode in check0 check; do
 		fail=1
 	fi
 done
+# A failed escape step must stop the run instead of dropping every protection.
+printf 'x\n' > "$dir/sedfail.txt"
+old "$dir/sedfail.txt"
+for sedfail_mode in rules real; do
+	case "$sedfail_mode" in
+		rules) set -- --print-rules ;;
+		real) set -- ;;
+	esac
+	status=0
+	SED_SHIM_ESCAPE_FAIL=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" "--exclude-prefix=$dir/sedfail.txt" \
+		> "$cfg/sedfail.out" 2> "$cfg/sedfail.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/sedfail.out" ] || [ ! -e "$dir/sedfail.txt" ] ||
+		! grep -Fq 'nothing was removed' "$cfg/sedfail.err"; then
+		echo "FAIL: a failed exclusion escape must stop $sedfail_mode before cleaning"
+		fail=1
+	fi
+done
+rm -f "$dir/sedfail.txt" "$cfg/sedfail.out" "$cfg/sedfail.err"
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
