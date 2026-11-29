@@ -1258,6 +1258,21 @@ if shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE='1h; x' TMPCLEANER_CON
 	echo "FAIL: invalid pressure age should fail"
 	fail=1
 fi
+# The checks are anchored regexes: pin the values just outside and inside them.
+for badvar in TMPCLEANER_AGE= TMPCLEANER_FULL_PERCENT=0 TMPCLEANER_FULL_PERCENT=01 TMPCLEANER_FULL_PERCENT= TMPCLEANER_FULL_AGE=; do
+	status=0
+	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	if [ "$status" -ne 1 ] || [ "$(cat "$cfg/bad.err")" != "tmpcleaner: invalid ${badvar%%=*}: ${badvar#*=}" ]; then
+		echo "FAIL: boundary value $badvar should be rejected"
+		fail=1
+	fi
+done
+status=0
+shim env TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_FULL_AGE=1800 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+if [ "$status" -ne 0 ] || grep -q 'invalid' "$cfg/bad.err"; then
+	echo 'FAIL: TMPCLEANER_FULL_PERCENT=100 with a unitless TMPCLEANER_FULL_AGE should be accepted'
+	fail=1
+fi
 for badvar in "TMPCLEANER_FULL_PERCENT=abc" "TMPCLEANER_FULL_AGE=bogus"; do
 	status=0
 	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>&1 || status=$?
