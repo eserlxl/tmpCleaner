@@ -194,7 +194,13 @@ cat > "$shimdir/systemd-tmpfiles" <<SHIM
 #!/bin/sh
 if [ "\$*" = --cat-config ]; then
 	[ -z "\${CAT_SHIM_FAIL:-}" ] || exit 1
-	cat "\$CAT_SHIM_OUT"
+	# Like the real tool, SYSTEMD_COLORS=1 wraps the file headers in escapes.
+	if [ "\${SYSTEMD_COLORS:-}" = 1 ]; then
+		esc=\$(printf '\\033')
+		sed "s|^# /|\${esc}[0;1;34m&|" "\$CAT_SHIM_OUT"
+	else
+		cat "\$CAT_SHIM_OUT"
+	fi
 	exit 0
 fi
 if [ "\$*" = "--clean --prefix=/proc/tmpcleaner-parse-probe -" ] || [ "\$*" = "--clean -" ]; then
@@ -1879,6 +1885,13 @@ if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_out" | sed -n '1,8p')" !=
 	[ "$(printf '%s\n' "$sources_out" | grep -c '^# source: ')" -ne 4 ] ||
 	! printf '%s\n' "$sources_out" | grep -Fxq "x \"$dir/source-explicit\""; then
 	echo 'FAIL: --print-rules --with-sources should label configured, package and generated blocks in order and escape control bytes'
+	fail=1
+fi
+status=0
+sources_color=$(SYSTEMD_COLORS=1 CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
+	--print-rules --with-sources "--exclude-prefix=$dir/source-explicit") || status=$?
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_color" | sed -n '1,8p')" != "$sources_expected" ]; then
+	echo 'FAIL: --print-rules --with-sources must label package blocks under SYSTEMD_COLORS=1'
 	fail=1
 fi
 status=0

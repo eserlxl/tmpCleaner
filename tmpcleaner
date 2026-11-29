@@ -1039,7 +1039,7 @@ rules() {
 	# Packages ship their own /tmp exclusions in tmpfiles.d (display-manager
 	# X auth files, PrivateTmp). Keep the lines verbatim so specifiers and X
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
-	systemd-tmpfiles --cat-config > "$scratch/cat" || return 1
+	parsed_tmpfiles --cat-config > "$scratch/cat" || return 1
 	WITH_SOURCES=$with_sources LC_ALL=C awk '
 		{
 			raw = $0
@@ -1203,12 +1203,12 @@ filter_rules() {
 		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$2"
 }
 
-# Runs systemd-tmpfiles whose output is parsed: a caller's log level, target or
-# line prefixes would hide or reshape the lines the parsers read.
+# Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
+# line prefixes, colors or hyperlinks would hide or reshape the lines the parsers read.
 parsed_tmpfiles() {
 	SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles "$@"
+		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
 
 generate_rules() {
