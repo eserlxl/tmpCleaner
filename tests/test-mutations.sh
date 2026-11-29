@@ -25,6 +25,7 @@ nested-mount-refusal	if (under(canonical, mounts[i])) refuse("cleanup root cross
 after-walk-failure	if [ -e "$scratch/walk-failed" ]; then	if false; then	FAIL: an incomplete after-walk must withhold removal records
 removable0-forged-skip	$0 in forged { skipped++; next }	0 { skipped++; next }	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
 removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
+escape-fail-closed	escape_x_rules "$2" > "$3.z" || return 1	escape_x_rules "$2" > "$3.z" || :	FAIL: a failed exclusion escape must stop
 EOF
 }
 
