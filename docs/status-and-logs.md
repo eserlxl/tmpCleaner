@@ -144,8 +144,10 @@ the in-use scan.
 
 `tmpcleaner_marked_directories` is the number of `/tmp` directories
 `.tmpcleaner-keep` markers kept in the last run, or `0` when the run failed
-before the scan. A value that keeps growing means markers were left behind,
-listed with `find /tmp -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep`.
+before the scan. A value that keeps growing means markers were left behind;
+`sudo tmpcleaner --print-markers0 | tr '\0' '\n'` lists exactly the
+directories the gauge counts (active markers only, symlinks and nested mounts
+skipped).
 With `TMPCLEANER_MARKER_AGE` set, only markers modified within that duration
 count; expired markers no longer protect their directories. Jobs can renew
 protection by touching the marker; see

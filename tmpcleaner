@@ -101,7 +101,8 @@ Options:
                    Standalone option; accepts no other arguments
   --print-removable0  Print unique paths cleanup would remove as NUL-separated records and exit
                    Accepts trailing --prefix=PATH, --exclude-prefix=PATH and
-                   --exclude-from0=FILE filters
+                   --exclude-from0=FILE filters; advisory only, never use the
+                   list as input to a deletion command
   --print-holders0 Print in-use paths and holder PIDs as NUL-separated pairs
                    (PATH\0PIDS\0) and exit
                    Standalone option; accepts no other arguments
