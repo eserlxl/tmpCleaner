@@ -23,7 +23,7 @@ fi
 if ! docker image inspect "$image" >/dev/null 2>&1; then
 	docker build --network host -t "$image" - <<'EOF'
 FROM archlinux:latest
-RUN pacman -Sy --noconfirm --needed make
+RUN pacman -Syu --noconfirm --needed make
 EOF
 fi
 
