@@ -1236,7 +1236,9 @@ generate_rules() {
 	# are checked. Status 73 with no <stdin>:N: line is an unprivileged open of
 	# a root-only directory, not a bad keep rule.
 	keep_status=0
-	systemd-tmpfiles --clean - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
+	SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
+		systemd-tmpfiles --clean - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
 	if [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
 		keep_status=0
 	fi

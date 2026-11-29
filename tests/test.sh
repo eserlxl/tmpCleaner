@@ -3122,6 +3122,15 @@ for dropin_mode in real dry check rules raw; do
 		fail=1
 	fi
 done
+# A caller's log level must not hide the <stdin>:N: lines the refusal maps.
+status=0
+SYSTEMD_LOG_LEVEL=crit TMPCLEANER_CONF=$cfg/badkeep.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/dropin.out" 2> "$cfg/dropin.err" || status=$?
+if [ "$status" -ne 1 ] ||
+	! grep -Fxq "tmpcleaner: cannot parse exclusion rule: x \"$dropin_root/badkeep" "$cfg/dropin.err"; then
+	echo 'FAIL: a malformed exclusion rule must still be named under SYSTEMD_LOG_LEVEL=crit'
+	fail=1
+fi
 rm -rf "$dropin_root" "$cfg/conf.d" "$cfg/badkeep.conf" "$cfg/badkeep.conf.d" "$cfg/dropin.out" "$cfg/dropin.err" "$cfg/dropin.clean"
 # A non-matching probe prefix used to skip user and age checks on keep lines.
 field_root=$(mktemp -d "$dir/keep-field.XXXXXX")
