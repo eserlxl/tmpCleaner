@@ -1200,6 +1200,14 @@ filter_rules() {
 		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$2"
 }
 
+# Runs systemd-tmpfiles whose output is parsed: a caller's log level, target or
+# line prefixes would hide or reshape the lines the parsers read.
+parsed_tmpfiles() {
+	SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
+		systemd-tmpfiles "$@"
+}
+
 generate_rules() {
 	failure=protection
 	scan_failed='' walk_incomplete=''
@@ -1236,9 +1244,7 @@ generate_rules() {
 	# are checked. Status 73 with no <stdin>:N: line is an unprivileged open of
 	# a root-only directory, not a bad keep rule.
 	keep_status=0
-	SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles --clean - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
+	parsed_tmpfiles --clean - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
 	if [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
 		keep_status=0
 	fi
@@ -1431,9 +1437,7 @@ judge_check() {
 
 judge_without() {
 	without_status=0
-	without=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles --clean --dry-run - < "$scratch/rules-without" 2>&1) ||
+	without=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules-without" 2>&1) ||
 		without_status=$?
 	if [ "$without_status" -ne 0 ] && [ "$without_status" -ne 73 ]; then
 		verdict=2
@@ -1449,9 +1453,7 @@ if [ -n "$check$check0" ]; then
 	status=0
 	# The parser reads info-level lines verbatim: a caller's log level, target
 	# or line prefixes would hide them and turn every answer into "kept".
-	preview=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
+	preview=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
 	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
 		printf '%s\n' "$preview" >&2
 		exit "$errstatus"
@@ -1957,9 +1959,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		snapshot "$scratch/before"
 	fi
 	status=0
-	preview=$(SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-		systemd-tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
+	preview=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
 	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
 		printf '%s\n' "$preview" >&2
 		exit "$errstatus"
@@ -2063,9 +2063,7 @@ for arg do
 		fi
 		status=0
 		# The summary reads info-level lines verbatim, as the --check preview does.
-		SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
-			SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
-			systemd-tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
+		parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 		cat "$scratch/stderr" >&2
 		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
 			exit "$status"
