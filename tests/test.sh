@@ -1604,14 +1604,20 @@ TMPCLEANER_CONF=$cfg/removable-full.conf sh "$here/tmpcleaner" --print-removable
 sed "s#/tmp#$dir#; s#abcmBM:#abcmM:#" "$here/tmpcleaner.conf" > "$cfg/removable-dirs.conf"
 status_dirs=0
 TMPCLEANER_CONF=$cfg/removable-dirs.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-dirs.err" || status_dirs=$?
-if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] || [ "$status_dirs" -ne 0 ] ||
+# A quoted root holding a space must not shift the age out of the sixth field.
+{ sed "s#/tmp#$dir#" "$here/tmpcleaner.conf"; printf 'd "%s/my dir" - - - amM:12h\n' "$dir"; } > "$cfg/removable-quoted.conf"
+status_quoted=0
+TMPCLEANER_CONF=$cfg/removable-quoted.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-quoted.err" || status_quoted=$?
+if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] || [ "$status_dirs" -ne 0 ] || [ "$status_quoted" -ne 0 ] ||
 	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-adv.err" ||
 	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-dirs.err" ||
+	! grep -Fq 'is advisory: a rule whose age ignores ctime and birth time (amM:12h)' "$cfg/removable-quoted.err" ||
 	grep -Fq 'is advisory' "$cfg/removable-full.err"; then
 	echo 'FAIL: --print-removable0 must warn only when a rule age ignores ctime and birth time'
 	fail=1
 fi
-rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err" "$cfg/removable-dirs.conf" "$cfg/removable-dirs.err"
+rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err" "$cfg/removable-dirs.conf" "$cfg/removable-dirs.err" \
+	"$cfg/removable-quoted.conf" "$cfg/removable-quoted.err"
 rm -rf "$forge_top" "$cfg/removable-forge.out" "$cfg/removable-forge.err"
 rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
