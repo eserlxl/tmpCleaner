@@ -5013,18 +5013,22 @@ printf 'new\n' > "$dir/rulekeep/keep/new"
 printf 'new\n' > "$dir/rulekeep/mixed/fresh"
 printf 'kept\n' > "$dir/rulekeep/5"
 printf 'kept\n' > "$dir/rulekeep/lock7-x"
+printf 'kept\n' > "$dir/rulekeep/2024-01-02"
 printf 'boot\n' > "$dir/rulekeep/boot"
-old "$dir/rulekeep/keep/f" "$dir/rulekeep/job-1/f" "$dir/rulekeep/5" "$dir/rulekeep/boot" "$dir/rulekeep/lock7-x"
+old "$dir/rulekeep/keep/f" "$dir/rulekeep/job-1/f" "$dir/rulekeep/5" "$dir/rulekeep/boot" "$dir/rulekeep/lock7-x" "$dir/rulekeep/2024-01-02"
 old "$dir/rulekeep/mixed"
 printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/keep\nx %s/rulekeep/job-*\nx %s/rulekeep/[[:digit:]]\nx! %s/rulekeep/boot\n' \
 	"$dir" "$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"
 printf 'x %s/rulekeep/mixed\n' "$dir" >> "$cfg/rulekeep.conf"
 # A digit range, as in the shipped x /tmp/.X[0-9]*-lock rule, still gets a named rule.
 printf 'x %s/rulekeep/lock[0-9]*-x\n' "$dir" >> "$cfg/rulekeep.conf"
-for name in keep/f job-1/f new keep/new 5 mixed lock7-x; do
+# A descending digit pair outside any bracket set is plain text.
+printf 'x %s/rulekeep/2024-01-02\n' "$dir" >> "$cfg/rulekeep.conf"
+for name in keep/f job-1/f new keep/new 5 mixed lock7-x 2024-01-02; do
 	case "$name" in
 		keep/f) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/keep" ;;
 		lock7-x) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/lock[0-9]*-x" ;;
+		2024-01-02) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/2024-01-02" ;;
 		job-1/f) expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-*" ;;
 		*) expected_err='tmpcleaner: not old enough, or kept by a configuration rule' ;;
 	esac

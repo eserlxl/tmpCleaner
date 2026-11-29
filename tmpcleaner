@@ -1698,13 +1698,17 @@ if [ -n "$check$check0" ]; then
 							if (j <= n) continue
 							escaped = 1
 						} else {
-							s = rule; bad = 0
-							while (match(s, /[0-9]-[0-9]/)) {
-								if (substr(s, RSTART, 1) > substr(s, RSTART + 2, 1)) bad = 1
-								s = substr(s, RSTART + 3)
+							# Drop each supported set; one with a descending range stays, so the
+							# check below skips the rule.
+							s = rule; t = ""
+							while (match(s, /\[[!^]?([A-Za-z0-9_]|[0-9]-[0-9])+\]/)) {
+								set = substr(s, RSTART, RLENGTH); kept = ""
+								for (k = 2; k < RLENGTH - 1; k++)
+									if (substr(set, k + 1, 1) == "-" && substr(set, k, 1) ~ /[0-9]/ && substr(set, k, 1) > substr(set, k + 2, 1)) kept = set
+								t = t substr(s, 1, RSTART - 1) kept
+								s = substr(s, RSTART + RLENGTH)
 							}
-							if (bad) continue
-							s = rule; gsub(/\[[!^]?([A-Za-z0-9_]|[0-9]-[0-9])+\]/, "", s)
+							s = t s
 							if (index(s, "[") || index(s, "]")) continue
 						}
 						gsub(/\/+/, "/", rule)
