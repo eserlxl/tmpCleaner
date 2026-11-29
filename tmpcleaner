@@ -369,6 +369,8 @@ write_metrics() {
 			esac
 		fi
 		failure_category
+		metric_counts=0
+		[ "$counts_available" != true ] || metric_counts=1
 		fail_config=0 fail_protection=0 fail_stale_snapshot=0 fail_backend=0 fail_signal=0 fail_error=0
 		case "$failure_class" in
 			config) fail_config=1 ;;
@@ -388,6 +390,9 @@ tmpcleaner_removed_directories $metric_directories
 # HELP tmpcleaner_removed_bytes Apparent size in bytes of non-directory entries observed removed in the last run.
 # TYPE tmpcleaner_removed_bytes gauge
 tmpcleaner_removed_bytes $metric_bytes
+# HELP tmpcleaner_counts_available Whether the removal gauges of the last run hold complete counts.
+# TYPE tmpcleaner_counts_available gauge
+tmpcleaner_counts_available $metric_counts
 # HELP tmpcleaner_protected_paths Number of in-use /tmp paths the last run protected from cleanup.
 # TYPE tmpcleaner_protected_paths gauge
 tmpcleaner_protected_paths $metric_protected

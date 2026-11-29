@@ -286,6 +286,7 @@ failure_metrics_ok() {
 	grep -Fxq 'tmpcleaner_removed_files 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_removed_directories 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/failure.prom" &&
+	grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_protected_paths 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/failure.prom" &&
@@ -4054,7 +4055,8 @@ for summary_setting in json ''; do
 				[ ! -e "$summary_root/kept/fresh" ] ||
 				! grep -Fxq 'tmpcleaner_removed_files 0' "$cfg/summary.prom" ||
 				! grep -Fxq 'tmpcleaner_removed_directories 0' "$cfg/summary.prom" ||
-				! grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/summary.prom"; then
+				! grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/summary.prom" ||
+				! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/summary.prom"; then
 				echo 'FAIL: an incomplete after-walk must retain backend status and publish zero removal metrics'
 				fail=1
 			fi
@@ -4468,6 +4470,9 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_bytes Apparent size in bytes of non-directory entries observed removed in the last run.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_removed_bytes gauge' "$cfg/metrics.prom" &&
 	grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_counts_available Whether the removal gauges of the last run hold complete counts.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_counts_available gauge' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_counts_available 1' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_protected_paths Number of in-use /tmp paths the last run protected from cleanup.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_protected_paths gauge' "$cfg/metrics.prom" &&
 	grep -Eq '^tmpcleaner_protected_paths [1-9][0-9]*$' "$cfg/metrics.prom" &&

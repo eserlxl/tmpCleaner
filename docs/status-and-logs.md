@@ -39,7 +39,8 @@ disappearances, so it is not proof that tmpcleaner deleted a given path.
 If the post-cleanup walk cannot read a subtree, the prose line appends
 `(counts may include entries the post-cleanup walk could not read)`.
 Those counts are unavailable: JSON reports `counts_available: false` with
-zero counts and bytes, and removal metrics are zero. The cleanup exit status
+zero counts and bytes, removal metrics are zero and
+`tmpcleaner_counts_available` is `0`. The cleanup exit status
 is unchanged. A cleanup root that vanished is still counted as removed;
 failures in the before-walk remain tolerated and can only undercount.
 Cleanup roots must follow the
@@ -121,7 +122,7 @@ When `TMPCLEANER_METRICS` is set to the absolute path of a `*.prom` file (for
 example `/var/lib/node_exporter/textfile_collector/tmpcleaner.prom`), each real
 run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_removed_directories`, `tmpcleaner_removed_bytes`,
-`tmpcleaner_protected_paths`, `tmpcleaner_marked_directories`,
+`tmpcleaner_counts_available`, `tmpcleaner_protected_paths`, `tmpcleaner_marked_directories`,
 `tmpcleaner_partial_protection_walk`,
 `tmpcleaner_last_run_timestamp_seconds`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
@@ -136,6 +137,11 @@ logs one line to stderr without changing the run's exit status.
 `tmpcleaner_removed_bytes` is the summed apparent byte size (`find` `%s`) of
 non-directory entries observed to disappear during the run, or `0` when the
 run fails before cleanup counts are obtained.
+
+`tmpcleaner_counts_available` is `1` when the removal gauges hold complete
+counts and `0` when they do not (a failed run, or a post-cleanup walk that
+could not read a subtree), so a `0` removal count with this gauge at `0` is
+not proof that nothing was removed.
 
 `tmpcleaner_protected_paths` is the number of unique in-use `/tmp` paths the
 last run protected from cleanup (excluding the scratch directory and its
