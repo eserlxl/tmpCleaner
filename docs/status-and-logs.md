@@ -244,6 +244,15 @@ so its scratch files live outside `/tmp` and a full `/tmp` still gets cleaned.
 For manual runs where `TMPDIR` is unset, `tmpcleaner` falls back to a private
 scratch directory under `/dev/shm` when `/tmp` is full.
 
-Change the interval with `sudo systemctl edit tmpcleaner.timer`. A run that
-takes longer than ten minutes is stopped and logged as failed; the next timer
-run starts normally.
+Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
+in a drop-in add to the shipped ones, so clear the 15-minute value with an
+empty line before setting a new one:
+
+```ini
+[Timer]
+OnUnitActiveSec=
+OnUnitActiveSec=1h
+```
+
+A run that takes longer than ten minutes is stopped and logged as failed; the
+next timer run starts normally.

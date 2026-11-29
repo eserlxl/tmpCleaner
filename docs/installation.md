@@ -25,6 +25,7 @@ The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/syste
 ```sh
 sudo tmpcleaner --dry-run
 sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+sudoedit /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf  # delete entries you do not want kept permanently
 sudo systemctl enable --now tmpcleaner.timer
 ```
 

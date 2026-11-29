@@ -53,6 +53,7 @@ rejected, including in comments and `x`/`X` records, before rules are forwarded.
 Generated exclusions retain their encoded control-byte paths.
 
 Service environment settings below go in a unit drop-in via `sudo systemctl edit tmpcleaner.service` (works for both AUR and source installs).
+Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the unit's `Environment=` lines, and `sudo` drops exported variables, so pass the same settings to preview what the service will do (for example `sudo env TMPCLEANER_AGE=6h tmpcleaner --dry-run`).
 
 ## Environment variables
 
