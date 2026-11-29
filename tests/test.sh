@@ -1500,9 +1500,13 @@ status=0
 preview=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
 preview_files=$(printf '%s\n' "$preview" | grep -c '^Would remove ".*"$')
 preview_dirs=$(printf '%s\n' "$preview" | grep -c '^Would remove directory ".*"$')
+# A directory that keeps an entry is announced but not counted, so the summary
+# may hold fewer directories than the preview names.
+summary_dirs=$(printf '%s\n' "$preview" | sed -n 's/^tmpcleaner: would remove [0-9]* files and \([0-9]*\) directories .*/\1/p')
 if [ "$status" -ne 0 ] || ! { [ "$(printf '%s\n' "$preview" | grep -c '^tmpcleaner: would remove [0-9]')" = 1 ] &&
-	printf '%s\n' "$preview" | grep -Eq "^tmpcleaner: would remove $(printf '%s\n' "$preview" | grep -c '^Would remove "') files and $(printf '%s\n' "$preview" | grep -c '^Would remove directory "') directories \(about [0-9]+ bytes\)$" &&
-	printf '%s\n' "$preview" | grep -Fxq "tmpcleaner:   $((preview_files + preview_dirs)) under $dir"; }; then
+	printf '%s\n' "$preview" | grep -Eq "^tmpcleaner: would remove $(printf '%s\n' "$preview" | grep -c '^Would remove "') files and [0-9]+ directories \(about [0-9]+ bytes\)$" &&
+	[ -n "$summary_dirs" ] && [ "$summary_dirs" -le "$preview_dirs" ] &&
+	printf '%s\n' "$preview" | grep -Fxq "tmpcleaner:   $((preview_files + summary_dirs)) under $dir"; }; then
 	echo "FAIL: preview should exit 0 and announce removal counts"
 	fail=1
 fi
@@ -1666,6 +1670,22 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/dry-size.out" ] ||
 	fail=1
 fi
 rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err"
+# An old directory that keeps a fresh entry stays, so the summary leaves it out.
+size_root=$(mktemp -d "$dir/dry-blocked.XXXXXX")
+mkdir "$size_root/olddir"
+printf 'kept' > "$size_root/olddir/fresh"
+old "$size_root/olddir"
+printf 'd "%s" - - - amM:12h\n' "$size_root" > "$cfg/dry-size.conf"
+status=0
+TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/dry-size.err" ||
+	grep -q '^tmpcleaner:   [0-9]* under ' "$cfg/dry-size.err" || [ ! -f "$size_root/olddir/fresh" ]; then
+	echo 'FAIL: --dry-run must not count a directory that keeps an entry the preview does not remove'
+	fail=1
+fi
+rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err"
 # A path announced by two rules for the same root counts once.
 size_root=$(mktemp -d "$dir/dry-dup.XXXXXX")
 head -c 1000 /dev/zero > "$size_root/a"
@@ -1711,9 +1731,11 @@ breakdown_out=$(TMPCLEANER_CONF=$cfg/breakdown.conf sh "$here/tmpcleaner" --dry-
 rm -rf "$ctrl_top" "$cfg/breakdown.conf"
 ctrl_top=
 # The breakdown config keeps no x rules, so count its own closed preview lines under $dir.
-dir_count=$(printf '%s\n' "$breakdown_out" | awk -v p="$dir/" '
-	/"$/ && (index($0, "Would remove \"" p) == 1 || index($0, "Would remove directory \"" p) == 1) { n++ }
-	END { print n + 0 }')
+# Announced directories that keep an entry are left out, as the summary counts them.
+summary_dirs=$(printf '%s\n' "$breakdown_out" | sed -n 's/^tmpcleaner: would remove [0-9]* files and \([0-9]*\) directories .*/\1/p')
+dir_count=$(printf '%s\n' "$breakdown_out" | awk -v p="$dir/" -v dirs="${summary_dirs:-0}" '
+	/"$/ && index($0, "Would remove \"" p) == 1 { n++ }
+	END { print n + dirs }')
 if [ "$(printf '%s\n' "$breakdown_out" | grep -c '^tmpcleaner: would remove')" -ne 1 ] || [ "$dir_count" -le 2 ] ||
 	[ "$(printf '%s\n' "$breakdown_out" | grep '^tmpcleaner:   ')" != "$(printf 'tmpcleaner:   %d under %s\ntmpcleaner:   2 under %s' "$dir_count" "$dir" "$ctrl_masked")" ]; then
 	echo "FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes"

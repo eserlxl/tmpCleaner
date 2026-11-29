@@ -2151,7 +2151,9 @@ for arg do
 			sizes_file = ENVIRON["SIZES"]
 			while ((getline record < sizes_file) > 0) {
 				sep = index(record, " ")
-				if (sep > 1 && substr(record, sep + 1, 1) != "d")
+				if (sep < 2) continue
+				entries[substr(record, sep + 3)] = 1
+				if (substr(record, sep + 1, 1) != "d")
 					sizes[substr(record, sep + 3)] = substr(record, 1, sep - 1) + 0
 			}
 			close(sizes_file)
@@ -2161,12 +2163,8 @@ for arg do
 		/^Would remove directory "/ {
 			if (/"$/) {
 				path = substr($0, 25, length($0) - 25)
-				# Overlapping rules announce one path once per rule.
-				if (!(path in counted_dirs)) {
-					counted_dirs[path] = 1
-					directories++
-					track(path, 0)
-				}
+				# Overlapping rules announce one path once per rule; END counts it.
+				counted_dirs[path] = 1
 			} else
 				directories++
 			next
@@ -2186,6 +2184,14 @@ for arg do
 			next
 		}
 		END {
+			# A directory that keeps an entry the preview does not remove stays, as
+			# --print-removable0 and --suggest-exclusions already count it.
+			for (path in entries) {
+				if ((path in counted) || (path in counted_dirs)) continue
+				p = path
+				while (sub(/\/[^/]*$/, "", p) && p != "") blocked[p] = 1
+			}
+			for (path in counted_dirs) if (!(path in blocked)) { directories++; track(path, 0) }
 			printf "tmpcleaner: would remove %d files and %d directories (about %.0f bytes)\n", files, directories, bytes > "/dev/stderr"
 			print_top()
 		}
