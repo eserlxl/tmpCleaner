@@ -2742,6 +2742,19 @@ for ctrl_mode in check0 check; do
 		fail=1
 	fi
 done
+# An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
+# that masking: bash with xpg_echo behaves the same way.
+if command -v bash > /dev/null 2>&1; then
+	xpg_missing="$dir/missing-\\033[2Jx\\cTAIL"
+	status=0
+	TMPCLEANER_CONF=$conf bash -O xpg_echo "$here/tmpcleaner" --check "$xpg_missing" \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] ||
+		[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check path does not exist: $xpg_missing" ]; then
+		echo 'FAIL: --check diagnostics must print backslashes in the path literally under an XSI echo'
+		fail=1
+	fi
+fi
 rm -f "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
 for arg in --prefix=/tmp --dry-run --remove --help --exclude-prefix --exclude-prefix= --exclude-prefix=relative extra; do
 	status=0
