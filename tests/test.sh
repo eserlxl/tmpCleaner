@@ -1200,6 +1200,31 @@ printf '%s\n' "$rules" | grep -Fxq "x \"$dir/quoted dir\"" || {
 	echo "FAIL: --print-rules should import quoted /tmp exclusion with spaces from --cat-config"
 	fail=1
 }
+# Use separate old files so each spelling has to protect its own directory.
+import_root=$dir/import
+mkdir -p "$import_root/escaped dir" "$import_root/project"
+old "$import_root/escaped dir/file" "$import_root/project/file" "$import_root/stale"
+printf 'd %s - - - amM:12h\n' "$import_root" > "$cfg/import.conf"
+escaped_rule=$(printf 'x "/tm\\x70%s/escaped dir" - - - -' "${import_root#/tmp}")
+escaped_rules=$(printf '%s\n' 'x "/tm\x70/project"' "$escaped_rule")
+import_expected=$(printf '%s\n' "$escaped_rules" 'x %T/project')
+printf '%s\n' "$import_expected" 'x /tmp' 'x "/tmp/\x2f"' 'x "/tm\x70/\056./other"' 'x /var/tmp/other' > "$cfg/import.cat"
+import_rules=$(TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" --print-rules)
+if [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$import_expected" ]; then
+	echo 'FAIL: --print-rules should import escaped and %T exclusions verbatim only below /tmp'
+	fail=1
+fi
+import_rules=$(env -u TMPDIR -u TMP TEMP=/ CAT_SHIM_OUT="$cfg/import.cat" TMPCLEANER_CONF="$cfg/import.conf" sh "$here/tmpcleaner" --print-rules)
+if [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$escaped_rules" ]; then
+	echo 'FAIL: --print-rules should skip %T/project when the temporary directory is outside /tmp'
+	fail=1
+fi
+if ! TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" ||
+	[ ! -f "$import_root/escaped dir/file" ] || [ ! -f "$import_root/project/file" ] || [ -e "$import_root/stale" ]; then
+	echo 'FAIL: imported escaped and %T exclusions should keep their files while a stale sibling is cleaned'
+	fail=1
+fi
+rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'

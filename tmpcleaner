@@ -1047,6 +1047,64 @@ rules() {
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
 	parsed_tmpfiles --cat-config > "$scratch/cat" || return 1
 	WITH_SOURCES=$with_sources LC_ALL=C awk '
+		function path_field(line, path, quote, i, c, esc, value) {
+			sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)
+			for (i = 1; i <= length(line); i++) {
+				c = substr(line, i, 1)
+				if (c == "\\") {
+					esc = substr(line, ++i, 1)
+					if (match(substr(line, i, 9), /^(x[[:xdigit:]]{2}|[0-7]{3}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})/)) {
+						esc = substr(line, i, RLENGTH)
+						i += RLENGTH - 1
+						value = strtonum(esc ~ /^[0-7]/ ? "0" esc : "0x" substr(esc, 2))
+						# Only ASCII can affect the /tmp prefix, separators or specifiers.
+						c = value > 0 && value < 128 ? sprintf("%c", value) : "\\" esc
+					} else c = (esc in escapes) ? escapes[esc] : "\\" esc
+				} else if (quote != "") {
+					if (c == quote) { quote = ""; continue }
+				} else if (c == "\"" || c == "\047") {
+					quote = c
+					continue
+				} else if (c ~ /[[:space:]]/) break
+				path = path c
+			}
+			return path
+		}
+		function temporary_dir(cmd, got) {
+			if (tmpdir == "") {
+				# Query the same directory as tmpfiles, including its environment fallbacks.
+				cmd = "systemd-path temporary"
+				RS = "\0"; got = (cmd | getline tmpdir); RS = "\n"
+				if (close(cmd) != 0 || got != 1 || !sub(/\n$/, "", tmpdir)) exit 1
+			}
+			return tmpdir
+		}
+		function expand_tmp(path, expanded, spec) {
+			while (match(path, /%[%T]/)) {
+				spec = substr(path, RSTART + 1, 1)
+				expanded = expanded substr(path, 1, RSTART - 1)
+				path = substr(path, RSTART + 2)
+				expanded = expanded (spec == "%" ? "%" : temporary_dir())
+			}
+			return expanded path
+		}
+		function below_tmp(path, parts, n, i, depth) {
+			if (!sub(/^\/+(\.\/+)*tmp\/+/, "", path)) return 0
+			n = split(path, parts, "/")
+			for (i = 1; i <= n; i++) {
+				if (parts[i] == "" || parts[i] == ".") continue
+				if (parts[i] == "..") {
+					if (!depth) return 0
+					depth--
+				} else depth++
+			}
+			return depth > 0
+		}
+		BEGIN {
+			escapes["a"] = "\a"; escapes["b"] = "\b"; escapes["f"] = "\f"; escapes["n"] = "\n"
+			escapes["r"] = "\r"; escapes["t"] = "\t"; escapes["v"] = "\v"; escapes["s"] = " "
+			escapes["\\"] = "\\"; escapes["\""] = "\""; escapes["\047"] = "\047"
+		}
 		{
 			raw = $0
 			sub(/\015$/, "")
@@ -1058,13 +1116,8 @@ rules() {
 			next
 		}
 		$1 ~ /^[xX][!-]*$/ {
-			if ($2 ~ /^"/ && match($0, /"[^"]*"/)) path = substr($0, RSTART + 1, RLENGTH - 2)
-			else if ($2 ~ /^\047/ && match($0, /\047[^\047]*\047/)) path = substr($0, RSTART + 1, RLENGTH - 2)
-			else path = $2
-			gsub(/\015+$/, "", path)
-			gsub(/\/+/, "/", path)
-			sub(/\/$/, "", path)
-			if (index(path, "/tmp/") == 1 && length(path) > 5) {
+			path = expand_tmp(path_field($0))
+			if (below_tmp(path)) {
 				if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
 				print raw
 			}
