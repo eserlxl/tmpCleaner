@@ -217,7 +217,7 @@ if [ "\$*" = --cat-config ]; then
 	fi
 	exit 0
 fi
-if [ "\$*" = "--clean --prefix=/proc/tmpcleaner-parse-probe -" ] || [ "\$*" = "--clean -" ]; then
+if [ "\$*" = "--create -" ] || [ "\$*" = "--clean -" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
@@ -1709,7 +1709,7 @@ printf 'd "%s" - - - amM:12h\ne "%s" - - - amM:12h\n' "$size_root" "$size_root" 
 status=0
 suggest_out=$(TMPCLEANER_CONF=$cfg/dry-dup.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/dry-dup.err") || status=$?
 if [ "$status" -ne 0 ] ||
-	[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$dir" "$dir")" ] ||
+	[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$size_root/a" "$size_root/a")" ] ||
 	[ ! -f "$size_root/a" ]; then
 	echo 'FAIL: --suggest-exclusions must count a file announced by two rules once'
 	fail=1
@@ -1730,13 +1730,56 @@ if [ "$status" -ne 0 ] ||
 fi
 status=0
 suggest_out=$(TMPCLEANER_CONF=$cfg/dry-dup.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/dry-dup.err") || status=$?
+suggest_expected=$(printf '# 1 entries would be removed under %s\nx "%s"\n' \
+	"$size_root/a" "$size_root/a" "$size_root/olddir" "$size_root/olddir")
 if [ "$status" -ne 0 ] ||
-	[ "$suggest_out" != "$(printf '# 2 entries would be removed under %s\nx "%s"' "$dir" "$dir")" ] ||
+	[ "$suggest_out" != "$suggest_expected" ] ||
 	[ ! -f "$size_root/a" ] || [ ! -d "$size_root/olddir" ]; then
 	echo 'FAIL: --suggest-exclusions must count files and directories announced by two rules once'
 	fail=1
 fi
 rm -rf "$size_root" "$cfg/dry-dup.conf" "$cfg/dry-dup.out" "$cfg/dry-dup.err"
+# A saved suggestion must protect its entries even when a nested rule walks them directly.
+suggest_root=$(mktemp -d "$dir/suggest.XXXXXX")
+cache="$suggest_root/build/cache dir"
+mkdir -p "$cache/objects" "$cache/run-1/logs" "$cache-sibling" "$cfg/suggest-nested.conf.d"
+touch "$cache/objects/a" "$cache/objects/b" "$cache/old" "$cache-sibling/old" "$cache/run-1/logs/old"
+old "$cache/objects/a" "$cache/objects/b" "$cache/old" "$cache-sibling/old" "$cache/run-1/logs/old"
+# The X glob starts another walk. Validating it must leave its aged files in place.
+printf 'd "%s" - - - amM:12h\nd "%s/" - - - amM:12h\nX "%s/run-*" - - - amM:12h\nd! "%s/objects" - - - amM:12h\n' \
+	"$suggest_root" "$cache" "$cache" "$cache" > "$cfg/suggest-nested.conf"
+status=0
+suggest_out=$(TMPCLEANER_CONF=$cfg/suggest-nested.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-nested.err") || status=$?
+suggest_expected=$(printf '# %d entries would be removed under %s\nx "%s"\n' \
+	2 "$cache/objects" "$cache/objects" 1 "$suggest_root/build" "$suggest_root/build" \
+	1 "$cache/old" "$cache/old" 1 "$cache/run-1/logs" "$cache/run-1/logs")
+if [ "$status" -ne 0 ] || [ "$suggest_out" != "$suggest_expected" ] || [ -s "$cfg/suggest-nested.err" ]; then
+	echo 'FAIL: suggestions must group entries under the deepest cleanup root on a component boundary'
+	fail=1
+fi
+printf '%s\n' "$suggest_out" > "$cfg/suggest-nested.conf.d/50-keep.conf"
+touch "$cache/unlisted"
+old "$cache/unlisted"
+status=0
+TMPCLEANER_CONF=$cfg/suggest-nested.conf sh "$here/tmpcleaner" --dry-run "--prefix=$cache" \
+	> /dev/null 2> "$cfg/suggest-nested.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(grep '^Would remove' "$cfg/suggest-nested.err")" != "Would remove \"$cache/unlisted\"" ] ||
+	[ ! -f "$cache/objects/a" ] || [ ! -f "$cache/objects/b" ] || [ ! -f "$cache/old" ] || [ ! -f "$cache/run-1/logs/old" ]; then
+	echo 'FAIL: previewing the nested root with the suggested drop-in must omit the selected old files'
+	fail=1
+fi
+# A glob with its own age can also clean outside every configured directory root.
+printf 'log' > "$cache/run-1/logs/old"
+old "$cache/run-1/logs/old"
+printf 'X "%s/run-*" - - - amM:12h\n' "$cache" > "$cfg/suggest-x.conf"
+status=0
+suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/suggest-x.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-nested.err") || status=$?
+if [ "$status" -ne 0 ] || [ ! -f "$cache/run-1/logs/old" ] ||
+	[ "$suggest_out" != "$(printf '# 1 entries (3 bytes) would be removed under %s\nx "%s"' "$cache/run-1/logs" "$cache/run-1/logs")" ]; then
+	echo 'FAIL: suggestions must count bytes beneath an independently aged X glob without cleaning it'
+	fail=1
+fi
+rm -rf "$suggest_root" "$cfg/suggest-nested.conf" "$cfg/suggest-nested.conf.d" "$cfg/suggest-nested.err" "$cfg/suggest-x.conf"
 ctrl_top=$(mktemp -d "$(printf '/tmp/tmpcleaner-ctrl-\001\t\177-XXXXXX')")
 touch "$ctrl_top/a" "$ctrl_top/b"
 old "$ctrl_top/a" "$ctrl_top/b" "$ctrl_top"
@@ -2576,7 +2619,9 @@ for stdin_mode in --print-rules --print-removable0 --suggest-exclusions --check 
 			;;
 		--suggest-exclusions)
 			from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --suggest-exclusions --exclude-from0=- 2>/dev/null) || status=$?
-			if [ "$status" -ne 0 ] || [ "$from0_out" != "$(printf '# 4 entries would be removed under %s\nx "%s"' "$dir" "$dir")" ]; then
+			from0_expected=$(printf '# 1 entries would be removed under %s\nx "%s"\n' \
+				"$from0/a b" "$from0/a b" "$from0/gone" "$from0/gone" "$from0/keep" "$from0/keep" "$from0/p%q" "$from0/p%%q")
+			if [ "$status" -ne 0 ] || [ "$from0_out" != "$from0_expected" ]; then
 				echo "FAIL: --suggest-exclusions --exclude-from0=- should exclude the path on stdin from its count"
 				fail=1
 			fi
@@ -4599,8 +4644,14 @@ ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C awk '
 			printf "%s", (c in esc) ? esc[c] : c
 		}
 	}')
-top_suggest_entries=$(printf '# 4 entries would be removed under %s\nx "%s"\n# 1 entries would be removed under %s\nx "%s"' "$dir" "$dir" "$ctrl_masked" "$ctrl_top_escaped")
-top_suggest_bytes=$(printf '# 1 entries (1000 bytes) would be removed under %s\nx "%s"\n# 4 entries (30 bytes) would be removed under %s\nx "%s"' "$ctrl_masked" "$ctrl_top_escaped" "$dir" "$dir")
+top_suggest_entries=$(printf '# %d entries would be removed under %s\nx "%s"\n' \
+	2 "$dir/top/sub" "$dir/top/sub" \
+	1 "$dir/top/1" "$dir/top/1" 1 "$dir/top/2" "$dir/top/2" \
+	1 "$ctrl_masked/big" "$ctrl_top_escaped/big")
+top_suggest_bytes=$(printf '# %d entries (%d bytes) would be removed under %s\nx "%s"\n' \
+	1 1000 "$ctrl_masked/big" "$ctrl_top_escaped/big" \
+	2 10 "$dir/top/sub" "$dir/top/sub" \
+	1 10 "$dir/top/1" "$dir/top/1" 1 10 "$dir/top/2" "$dir/top/2")
 for top_mode in unset '' entries bytes; do
 	status=0
 	if [ "$top_mode" = unset ]; then
@@ -5351,7 +5402,18 @@ if [ "$backend_major" -ge 262 ]; then
 		mkdir "$count_root/R"
 		touch "$count_root/R/old"
 		old "$count_root/r" "$count_root/R/old" "$count_root/R"
-		printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\n' "$count_root" "$count_root" >> "$cfg/count.conf"
+		printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\n' "$count_root" "$count_root" > "$cfg/suggest-direct.conf"
+		cat "$cfg/suggest-direct.conf" >> "$cfg/count.conf"
+		status=0
+		suggest_out=$(TMPCLEANER_CONF=$cfg/suggest-direct.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-direct.err") || status=$?
+		if [ "$status" -ne 0 ] ||
+			[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$count_root/R/old" "$count_root/R/old")" ] ||
+			! grep -Fq "Edit its cleanup rule (r $count_root/r - - - amM:12h)" "$cfg/suggest-direct.err" ||
+			! grep -Fq "Edit its cleanup rule (R $count_root/R - - - amM:12h)" "$cfg/suggest-direct.err"; then
+			echo 'FAIL: suggestions must name the direct removal rules to edit and protect the removable child'
+			fail=1
+		fi
+		rm -f "$cfg/suggest-direct.conf" "$cfg/suggest-direct.err"
 		printf 'tmpcleaner: removed: %s/r\ntmpcleaner: removed: %s/R/old\ntmpcleaner: removed directory: %s/R\n' "$count_root" "$count_root" "$count_root" >> "$cfg/count.expected"
 		count_files=10 count_dirs=1
 	fi

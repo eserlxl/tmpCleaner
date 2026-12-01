@@ -107,8 +107,8 @@ Options:
                    (PATH\0PIDS\0) and exit
                    Standalone option; accepts no other arguments
   --suggest-exclusions
-                   Print candidate x exclusion rules for top-level /tmp entries
-                   the next run would clean and exit
+                   Print candidate x rules for entries below each cleanup root
+                   and name any direct removal rule that needs editing
                    Accepts trailing --exclude-prefix=PATH and
                    --exclude-from0=FILE filters
   --check PATH     Report whether an existing absolute /tmp path would be removed
@@ -1124,7 +1124,7 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 PROTECTED=$1 MOUNTS=${3:-} ERR_TAG=$err_tag LC_ALL=C awk '
+	CHECKING=$check$check0 PROTECTED=$1 MOUNTS=${3:-} SUGGEST_ROOTS=${4:-} ERR_TAG=$err_tag LC_ALL=C awk '
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1174,6 +1174,8 @@ filter_rules() {
 				for (i = 1; i <= mount_count; i++) printf "%s%c", mounts[i], 0 > mounts_file
 				if (close(mounts_file) != 0) refuse("cannot write nested mounts")
 			}
+			suggest_roots = ENVIRON["SUGGEST_ROOTS"]
+			if (suggest_roots != "") printf "" > suggest_roots
 		}
 		{
 			sub(/\015$/, "")
@@ -1190,9 +1192,11 @@ filter_rules() {
 				end = index(substr(rest, 2), mark)
 				if (!end || substr(rest, end + 2, 1) !~ /^[[:space:]]?$/) refuse()
 				path = substr(rest, 2, end - 1)
+				rest = substr(rest, end + 2)
 			} else {
 				match(rest, /^[^[:space:]]+/); path = substr(rest, 1, RLENGTH)
 				if (path ~ /[\042\047]/) refuse()
+				rest = substr(rest, RLENGTH + 1)
 			}
 			specifiers = path; gsub(/%%/, "", specifiers)
 			if (substr(path, 1, 1) != "/" || index(path, "\\") || index(specifiers, "%")) refuse()
@@ -1205,14 +1209,18 @@ filter_rules() {
 			for (i = 1; i <= count; i++) if (under(lexical, prefixes[i]) || under(canonical, prefixes[i])) next
 			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			if (ENVIRON["CHECKING"] != "" && path != canonical) refuse("noncanonical cleanup root in --check")
+			# The preview names lexical paths. Pair each retained age root with its rule for diagnostics.
+			if (suggest_roots != "" && type ~ /^[dDevqQCrR]$/ && $1 !~ /!/ && split(rest, args) >= 4 && args[4] != "-")
+				printf "%s%c%s%c", lexical, 0, $0, 0 > suggest_roots
 			print
 		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$2"
 }
 
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
 # line prefixes, colors or hyperlinks would hide or reshape the lines the parsers read.
+tmpfiles_log_level=info
 parsed_tmpfiles() {
-	SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+	SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
@@ -1240,7 +1248,7 @@ generate_rules() {
 			exit "$errstatus"
 		}
 	fi
-	filter_rules "$scratch/sorted" "$scratch/rules" "$scratch/nested-mounts" || {
+	filter_rules "$scratch/sorted" "$scratch/rules" "$scratch/nested-mounts" "${1:-}" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
@@ -1249,11 +1257,10 @@ generate_rules() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
-	# A non-matching --prefix drops each line before mode, user, group and age
-	# are checked. Status 73 with no <stdin>:N: line is an unprivileged open of
-	# a root-only directory, not a bad keep rule.
+	# x/X have no create action. This checks every field without cleaning an X
+	# rule with its own age. A non-matching --prefix would skip field validation.
 	keep_status=0
-	parsed_tmpfiles --clean - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
+	parsed_tmpfiles --create - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
 	if [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
 		keep_status=0
 	fi
@@ -1960,7 +1967,7 @@ snapshot() {
 	done < "$scratch/roots" | LC_ALL=C sort -zu > "$1"
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
-	generate_rules
+	generate_rules "$scratch/suggest-roots"
 	tmp_age_rule "$scratch/cat" | WARN_TAG=$warn_tag LC_ALL=C awk '
 		{
 			warn_tag = ENVIRON["WARN_TAG"]
@@ -1972,25 +1979,76 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	' || :
 	snapshot_roots
 	sizes_file=''
-	if [ "${TMPCLEANER_TOP:-}" = bytes ]; then
-		sizes_file=$scratch/sizes
-		snapshot "$scratch/before" "$sizes_file"
-	else
-		snapshot "$scratch/before"
+	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
+	snapshot "$scratch/before" "$sizes_file"
+	# X rules can inherit an age and start a separate walk at each glob match.
+	# Let tmpfiles expand those rules and report the directory of each walk.
+	if grep -q '^[[:space:]]*X' "$scratch/keep-rules"; then
+		tmpfiles_log_level=debug
 	fi
-	status=0
-	preview=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
-	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-		printf '%s\n' "$preview" >&2
-		exit "$errstatus"
-	fi
-	printf '%s\n' "$preview" > "$scratch/preview" || {
+	# Stream the preview to scratch and check its write independently of the backend status.
+	if ! {
+		status=0
+		parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
+		printf '%s\n' "$status" > "$scratch/preview-status"
+	} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
 		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
 		exit "$errstatus"
+	fi
+	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+		cat "$scratch/preview" >&2
+		exit "$errstatus"
+	fi
+	if [ "$tmpfiles_log_level" = debug ]; then
+		# An X with its own age can clean beyond the literal snapshot roots.
+		# Only widen the inventory to /tmp when such a walk actually ran.
+		extra_root=$(SUGGEST_ROOTS=$scratch/suggest-roots LC_ALL=C awk '
+			FILENAME == ARGV[1] { gsub(/\/+/, "/"); sub(/\/$/, ""); walked[$0] = 1; next }
+			/^Cleanup threshold for directory "/ {
+				root = $0
+				sub(/^Cleanup threshold for directory "/, "", root)
+				if (!sub(/" is [^"]*$/, "", root) || (root != "/tmp" && index(root, "/tmp/") != 1)) next
+				printf "%s%c%c", root, 0, 0 >> ENVIRON["SUGGEST_ROOTS"]
+				while (!(root in walked) && sub(/\/[^/]*$/, "", root)) {}
+				if (!(root in walked)) extra = 1
+			}
+			END { if (extra) print "/tmp" }
+		' "$scratch/roots" "$scratch/preview") || exit "$errstatus"
+		if [ -n "$extra_root" ]; then
+			printf '%s\n' "$extra_root" >> "$scratch/roots"
+			snapshot "$scratch/before" "$sizes_file"
+		fi
+	fi
+	ROOTS=$scratch/suggest-roots BEFORE=$scratch/before COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
+		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk '
+	function suggest(path, size, parent, child, rule) {
+		if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/) return
+		if (path in direct) {
+			rule = direct[path]
+			gsub(/[\001-\037\177]/, "?", rule)
+			print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
+			return
+		}
+		# The first ancestor that cleans its children determines which x rule will keep them.
+		parent = child = path
+		while (sub(/\/[^/]*$/, "", parent)) {
+			if (parent in roots) {
+				group[child]++
+				group_bytes[child] += size
+				return
+			}
+			child = parent
+		}
 	}
-	BEFORE=$scratch/before COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk "$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
+		roots_file = ENVIRON["ROOTS"]
+		while ((got = (getline root < roots_file)) > 0) {
+			if ((getline rule < roots_file) != 1) exit 1
+			roots[root] = 1
+			if (rule ~ /^[[:space:]]*[rR]/ && !(root in direct)) direct[root] = rule
+		}
+		if (got < 0 || close(roots_file) != 0) exit 1
 		before_file = ENVIRON["BEFORE"]
 		while ((getline record < before_file) > 0) {
 			if (length(record) > 2) before[substr(record, 3)] = 1
@@ -2007,6 +2065,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 		RS = "\n"
 	}
+	# Direct removals by aged r/R rules end with a period.
+	/^Would remove / { sub(/"\.$/, "\"") }
 	/^Would remove directory "/ && /"$/ {
 		path = substr($0, 25, length($0) - 25)
 		dirs[path] = 1
@@ -2023,8 +2083,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			p = path
 			while (sub(/\/[^/]*$/, "", p) && p != "") blocked[p] = 1
 		}
-		for (path in files) track(path, sizes[path])
-		for (path in dirs) if (!(path in blocked)) track(path, 0)
+		for (path in files) suggest(path, sizes[path])
+		for (path in dirs) if (!(path in blocked)) suggest(path, 0)
 		by_bytes = (ENVIRON["TOP"] == "bytes")
 		comments = ENVIRON["COMMENTS"]
 		paths = ENVIRON["PATHS"]

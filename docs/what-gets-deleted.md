@@ -125,18 +125,25 @@ the verdict on stdout and its exit status stay the same, as does `--check0`.
 
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades untouched ([configuration.md](configuration.md)).
-To write candidate `x` rules for every top-level `/tmp` entry the next run
-would clean, run:
+The following command appends candidate `x` rules for entries the next run
+would clean.
 
 ```sh
 sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
 ```
 
-Then edit `/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf` and delete the
-blocks you do not want kept. The pipeline appends so re-running only adds new
-entries (delete unwanted blocks by hand); entries currently in use or younger
-than the age are not suggested yet, so re-run it later rather than expecting one
-pass to cover everything.
+With the shipped rule, each suggestion covers a top-level entry in `/tmp`.
+If a separate rule cleans `/tmp/build/cache`, old files in
+`/tmp/build/cache/objects` get their own `x "/tmp/build/cache/objects"`
+suggestion. Keep that block to protect those files, even if you also keep a
+block for `/tmp/build`. When an aged `r` or `R` rule would remove its own
+target, the command prints that rule on stderr. Edit the named cleanup rule
+to keep the target itself.
+
+Edit `/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf` and delete the blocks
+you do not want kept. Run `sudo tmpcleaner --dry-run` again to check your
+selection. The pipeline appends suggestions, so you can run it again when
+younger entries age or files in use are released.
 
 The next run reads it; nothing needs reloading. Package upgrades keep an edited
 config (pacman writes new defaults to `.pacnew`, `make install` to
