@@ -20,14 +20,13 @@ shmdir=
 scope_outside=
 ctrl_top=
 marker_top=
-root_marker=
 suggest_plain=
 suggest_awkward=
 suggest_kept=
 lowscratch=
 failscratch=
 preview_root=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$root_marker" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -112,7 +111,6 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 			*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
-	markers-unreadable:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 1 ;;
 	markers-partial:*"-mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
 	markers-warn-fail:*"-maxdepth 6 -name .tmpcleaner-keep"*) exit 2 ;;
 	killed:/proc/self/ns/mnt*) "$(command -v find)" /proc/self/ns/mnt -maxdepth 0 -type l -printf '%p\0%l\0'; kill -KILL \$\$ ;;
@@ -130,24 +128,40 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 		exit 0 ;;
 esac
 # Complete-walk controls must not inherit unreadable host /tmp subtrees.
-if [ -n "\${FIND_SHIM_ROOT:-}" ]; then
+if [ "\$1" = /tmp ]; then
+	shift
+	walk_root=/tmp
 	case "\$*" in
-		"/tmp -ignore_readdir_race -xdev -printf"*|"/tmp -xdev -printf"*)
-			"$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0' || exit \$?
-			shift; set -- "\$FIND_SHIM_ROOT" "\$@" ;;
-		"/tmp -ignore_readdir_race -xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*|"/tmp -xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*)
-			shift
+		*"-xdev -printf"*)
+			walk_root=\${FIND_SHIM_ROOT:-/tmp}
+			if [ "\$walk_root" != /tmp ]; then
+				"$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0' || exit \$?
+			fi ;;
+		*"-xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*)
+			walk_root=\${FIND_SHIM_ROOT:-/tmp}
+			# Start at depth one so the host marker can be pruned. A fixture
+			# root is already one level below /tmp, so its maximum is two.
+			previous=
 			for arg do
-				case "\$arg" in
-					2) set -- "\$@" 1 ;;
-					3) set -- "\$@" 2 ;;
-					*) set -- "\$@" "\$arg" ;;
+				case "\$previous" in
+					-mindepth) arg=1 ;;
+					-maxdepth) [ "\$walk_root" = /tmp ] || arg=2 ;;
 				esac
-				shift
-			done
-			set -- "\$FIND_SHIM_ROOT" "\$@" ;;
+				previous=\$arg
+				shift; set -- "\$@" "\$arg"
+			done ;;
+		*"-name .tmpcleaner-keep -type f "*"-path /tmp/.tmpcleaner-keep "*"-print0")
+			[ "\${FIND_SHIM_DEPTH_ONE_MARKER:-}" != 1 ] || printf '%s\0' /tmp/.tmpcleaner-keep ;;
 	esac
+	# Reading the host marker as a directory could change its access time.
+	if [ "\$walk_root" = /tmp ]; then
+		set -- -nowarn -path /tmp/.tmpcleaner-keep -prune -o "\$@"
+	fi
+	set -- "\$walk_root" "\$@"
 fi
+case "\${FIND_SHIM_FAIL:-}:\$*" in
+	markers-unreadable:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 1 ;;
+esac
 case "\$*" in
 	*-fprintf*) [ -z "\${FIND_SHIM_FPRINTF_MARKER:-}" ] || : > "\$FIND_SHIM_FPRINTF_MARKER" ;;
 esac
@@ -1747,7 +1761,8 @@ suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
 suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
 touch "$suggest_plain/a" "$suggest_plain/b" "$suggest_awkward/c" "$suggest_kept/fresh"
 old "$suggest_plain/a" "$suggest_plain/b" "$suggest_plain" "$suggest_awkward/c" "$suggest_awkward" "$suggest_kept"
-printf 'd /tmp - - - amM:12h\n' > "$cfg/suggest.conf"
+# Keep the /tmp preview from entering the host marker directory.
+printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\n' > "$cfg/suggest.conf"
 status=0
 suggest_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_awkward_escaped=$(printf '%s' "$suggest_awkward" | sed -e 's/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
@@ -5167,7 +5182,7 @@ fi
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *"dir.XXXXXX')
 touch "$suggest_awkward/old"
 old "$suggest_awkward/old" "$suggest_awkward"
-printf 'd /tmp - - - amM:12h\n' > "$cfg/rulekeep-suggest.conf"
+printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\n' > "$cfg/rulekeep-suggest.conf"
 suggest_rule=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --suggest-exclusions |
 	A=$suggest_awkward LC_ALL=C awk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
 printf '%s\n' "$suggest_rule" >> "$cfg/rulekeep-suggest.conf"
@@ -5212,23 +5227,19 @@ touch "$marker_top/.tmpcleaner-keep" "$marker_top/old" \
 	"$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old"
 old "$marker_top/.tmpcleaner-keep" "$marker_top/old" "$marker_top" \
 	"$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old" "$dir/job/deep" "$dir/job"
-root_marker=/tmp/.tmpcleaner-keep
-touch "$root_marker"
-old "$root_marker"
 status=0
-misplaced_preview=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
+shim env FIND_SHIM_DEPTH_ONE_MARKER=1 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] ||
-	! printf '%s\n' "$misplaced_preview" | grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $root_marker" ||
-	! printf '%s\n' "$misplaced_preview" | grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" ||
-	printf '%s\n' "$misplaced_preview" | grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $marker_top/.tmpcleaner-keep" ||
-	printf '%s\n' "$misplaced_preview" | grep -Fq 'tmpcleaner: ... and ' ||
-	printf '%s\n' "$misplaced_preview" | grep -Fq "Would remove \"$marker_top/old\"" ||
-	! printf '%s\n' "$misplaced_preview" | grep -Fq "Would remove \"$dir/job/deep/old\""; then
+	! grep -Fxq 'tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: /tmp/.tmpcleaner-keep' "$cfg/marker.err" ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker.err" ||
+	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $marker_top/.tmpcleaner-keep" "$cfg/marker.err" ||
+	grep -Fq 'tmpcleaner: ... and ' "$cfg/marker.err" ||
+	grep -Fq "Would remove \"$marker_top/old\"" "$cfg/marker.err" ||
+	! grep -Fq "Would remove \"$dir/job/deep/old\"" "$cfg/marker.err"; then
 	echo 'FAIL: --dry-run must warn on /tmp-level and depth-4 markers, keep depth-2 markers quiet, and leave misplaced marker directories unprotected'
 	fail=1
 fi
-rm -f "$root_marker"
-root_marker=
 # More than 5 misplaced markers cap individual warnings at 5 (masking control
 # bytes as ?) and append the "... and N more" summary; depth > 6 is not scanned.
 ctrl_misplaced="$dir/job/$(printf 'd\001\t\177')/.tmpcleaner-keep"
