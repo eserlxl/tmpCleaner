@@ -8,8 +8,8 @@ tab=$(printf '\t')
 
 cases() {
 	cat <<'EOF'
-in-use-open-file	/proc/[0-9]*/cwd /proc/[0-9]*/fd/*	/proc/[0-9]*/cwd	FAIL: printed rules should exclude the held file
-in-use-cwd	/proc/[0-9]*/exe /proc/[0-9]*/cwd	/proc/[0-9]*/exe	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
+in-use-open-file	"$task"/fd/*	"${task%/task/*}"/fd/*	FAIL: worker fd must report the process PID once (live leader)
+in-use-cwd	"$task/cwd"	"${task%/task/*}/cwd"	FAIL: worker cwd must report the process PID once (live leader)
 marker-protection	-name .tmpcleaner-keep -type f "$@" -printf '%h\0'	-name .tmpcleaner-keep -type f "$@" -printf ''	FAIL: protection walk cleanup status or partial marker protection
 x-rule-import	$1 ~ /^[xX][!-]*$/ {	$1 ~ /^$/ {	FAIL: --print-rules should import /tmp X rules from --cat-config
 strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup

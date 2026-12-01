@@ -712,27 +712,35 @@ control_escapes=$(
 in_use() {
 	tmpdev=$(stat -c %d /tmp) || return 1
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
-	# The builtin printf expands the globs without exec, so thousands of
-	# processes never exceed ARG_MAX; xargs runs find in order on batches.
+	# A thread can have its own fd table, cwd, root and namespaces.
+	set -- /proc/[0-9]*/task/[0-9]*
+	# Stream task paths with the shell builtin so even a large fd table
+	# fits within ARG_MAX when xargs batches the find and stat calls.
 	# xargs exits 123 when a find or stat failed on a vanished /proc entry,
 	# which is routine. 124 and up means a batch was killed or could not run,
 	# so its records may stop after the sentinel: a "fail" pair (keeping the
 	# pairing below) fails the scan.
 	{
-		printf '%s\0' /proc/[0-9]*/ns/mnt /proc/[0-9]*/root /proc/[0-9]*/ns/net |
+		for task do printf '%s\0' "$task/ns/mnt" "$task/root" "$task/ns/net"; done |
 			LC_ALL=C xargs -0 sh -c 'printf "/\0/\0"; exec find /proc/self/ns/mnt "$@" -maxdepth 0 -type l -printf "%p\0%l\0" 2>/dev/null' sh ||
 			[ "$?" -lt 124 ] || printf 'fail\0fail\0'
 		printf 'inodes\0'
 		# One stat per target; a socket fd stats as a socket with the socket
 		# inode. Cached attributes only: an fd on a hung network filesystem must
 		# not stall the run.
-		printf '%s\0' /proc/[0-9]*/root /proc/[0-9]*/exe /proc/[0-9]*/cwd /proc/[0-9]*/fd/* |
+		for task do printf '%s\0' "$task/root" "$task/exe" "$task/cwd" "$task"/fd/*; done |
 			LC_ALL=C xargs -0 sh -c 'printf "batch\0"; exec stat -L --cached=always --printf "%d %i %n %F\0" -- / "$@" 2>/dev/null' sh ||
 			[ "$?" -lt 124 ] || printf 'fail\0fail\0'
+		# A group can still be listed when its exited leader hides the task directory.
+		printf '%s\0' /proc/[0-9]*/status
 	# POSIX leaves export of assignments before a function call unspecified.
-	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
+	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk ERR_TAG=$err_tag LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
 		BEGIN {
 			RS = "\0"
+		}
+		function group_pid(path, parts) {
+			split(path, parts, "/")
+			return parts[3]
 		}
 		function want(inode, holder) {
 			if (inode ~ /^[0-9]+$/ && !(inode in wanted)) {
@@ -756,11 +764,12 @@ in_use() {
 		}
 		# Memory-mapped files come from the maps text: listing map_files makes the
 		# kernel build an entry per mapping (tens of MB across all processes).
-		function mapped(pid, file, line, saved) {
-			file = "/proc/" pid "/maps"
+		function mapped(task, pid, file, line, saved, readable) {
+			file = task "/maps"
 			saved = RS
 			RS = "\n"
 			while ((getline line < file) > 0) {
+				readable = 1
 				# Cheap pre-check, then the device field itself: a name may hold the text.
 				if (!index(line, " " devhex " ")) continue
 				split(line, fields, " ")
@@ -768,10 +777,11 @@ in_use() {
 			}
 			close(file)
 			RS = saved
+			return readable
 		}
-		function tmpdirs(pid, file, line, path, args, queued, n, i, depth, parts, components, uid, saved, fields) {
-			for (pid in rootlink) {
-				file = "/proc/" pid "/status"
+		function tmpdirs(task, file, line, path, args, queued, n, i, depth, parts, components, uid, saved, fields) {
+			for (task in rootlink) {
+				file = task "/status"
 				saved = RS
 				RS = "\n"
 				uid = ""
@@ -784,7 +794,7 @@ in_use() {
 				close(file)
 				RS = saved
 				if (uid !~ /^[0-9]+$/) continue
-				file = "/proc/" pid "/environ"
+				file = task "/environ"
 				while ((getline line < file) > 0) {
 					if (index(line, "TMPDIR=") != 1) continue
 					path = substr(line, 8)
@@ -802,8 +812,8 @@ in_use() {
 						} else components[++depth] = parts[i]
 					}
 					if (depth > 1 && components[1] == "tmp") {
-						path = "/proc/" pid "/root" path
-						path_holder[path] = pid
+						path = task "/root" path
+						path_holder[path] = group_pid(task)
 						path_uid[path] = uid
 						args = args " " quote(path)
 						if (++queued >= 200 || length(args) > 65536) {
@@ -821,11 +831,11 @@ in_use() {
 		# systemd-tmpfiles keeps only the sockets of its own network namespace;
 		# a socket bound in another one is reached through /tmp all the same.
 		# Names are printed raw, so a line that starts no record continues the
-		# name before it; each name is resolved as every process holding the
+		# name before it; each name is resolved as every task holding the
 		# socket sees it (one per mount namespace and root), and only a real
 		# socket on /tmp is kept, so a forged record can keep no other file.
-		function sockets(pid, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real) {
-			file = "/proc/" pid "/net/unix"
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real) {
+			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
 			if ((getline line < file) <= 0) {
@@ -845,20 +855,20 @@ in_use() {
 			for (k = 1; k <= n; k++) {
 				if (substr(name[k], 1, 1) != "/") continue
 				real = (inode[k] in holders)
-				count = split(real ? holders[inode[k]] : pid, who, " ")
+				count = split(real ? holders[inode[k]] : task, who, " ")
 				for (h = 1; h <= count; h++) {
-					path = "/proc/" who[h] "/root" name[k]
-					if (real) path_holder[path] = who[h]
+					path = who[h] "/root" name[k]
+					if (real) path_holder[path] = group_pid(who[h])
 					args = args " " quote(path)
 					queued++
 					# A socket may have been bound before its holder chrooted.
 					ns = namespace[who[h]]
 					path = ""
-					if (ns == namespace["self"]) path = name[k]
-					else if (ns in unconfined) path = "/proc/" unconfined[ns] "/root" name[k]
+					if (ns == namespace["/proc/self"]) path = name[k]
+					else if (ns in unconfined) path = unconfined[ns] "/root" name[k]
 					if (path != "" && !((inode[k], ns) in unviewed)) {
 						unviewed[inode[k], ns] = 1
-						if (real && !(path in path_holder)) path_holder[path] = who[h]
+						if (real && !(path in path_holder)) path_holder[path] = group_pid(who[h])
 						args = args " " quote(path)
 						queued++
 					}
@@ -901,6 +911,18 @@ in_use() {
 		}
 		$0 == "fail" { failed = 1; next }
 		NR % 2 && $0 == "inodes" { inodes = 1; next }
+		inodes && /^\/proc\/[0-9]+\/status$/ {
+			# Threads includes the zombie leader. Each surviving worker must
+			# have supplied a stat record for its root, on any filesystem.
+			pid = group_pid($0)
+			if ((getline info < $0) > 0 && info ~ /\nState:[ \t]+[ZX] / &&
+				(!match(info, /\nThreads:[ \t]+([0-9]+)\n/, threads) || threads[1] > workers[pid] + 1)) {
+				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot inspect all workers of PID " pid " after leader exit" > "/dev/stderr"
+				failed = 1
+			}
+			close($0)
+			next
+		}
 		inodes {
 			if ($0 == "batch") {
 				if (expect) failed = 1
@@ -914,15 +936,17 @@ in_use() {
 				next
 			}
 			if (split($0, id, " ") < 4) next
-			if (id[1] == tmpdev) {
-				split(id[3], parts, "/")
-				want(id[2], parts[3])
-			} else if ($0 ~ / socket$/ && split(id[3], parts, "/") == 5 && parts[4] == "fd") {
-				pid = parts[3]
-				view = namespace[pid] SUBSEP rootlink[pid]
-				if (!((id[2], view) in viewed)) {
-					viewed[id[2], view] = 1
-					holders[id[2]] = holders[id[2]] " " pid
+			split(id[3], parts, "/")
+			pid = parts[3]
+			if (parts[6] == "root" && parts[5] != pid) workers[pid]++
+			if (id[1] == tmpdev) want(id[2], pid)
+			else if ($0 ~ / socket$/ && parts[6] == "fd") {
+				task = id[3]
+				sub(/\/fd\/[0-9]+$/, "", task)
+				view = namespace[task] SUBSEP rootlink[task]
+				if (!((id[2], pid, view) in viewed)) {
+					viewed[id[2], pid, view] = 1
+					holders[id[2]] = holders[id[2]] " " task
 				}
 			}
 			next
@@ -931,30 +955,33 @@ in_use() {
 			if ($0 == "/") {
 				if (expect_ns) failed = 1
 				expect_ns = 1
-				# The second marker record must not reuse the fields of the last link.
-				split("", parts)
+				link = ""
 				next
 			}
 			if (expect_ns) {
 				if ($0 != "/proc/self/ns/mnt") failed = 1
 				expect_ns = 0
 			}
-			split($0, parts, "/")
-			pid = parts[3]
+			n = split($0, parts, "/")
+			link = parts[n]
+			task = $0
+			sub(/\/(ns\/)?[^/]+$/, "", task)
 			next
 		}
-		parts[5] == "net" { netns[$0] = ($0 in netns) ? netns[$0] " " pid : pid; next }
-		parts[4] == "ns" { namespace[pid] = $0; next }
-		parts[4] == "root" {
-			rootlink[pid] = $0
-			if ($0 == "/") unconfined[namespace[pid]] = pid
-			mapped(pid)
+		link == "net" { netns[$0] = ($0 in netns) ? netns[$0] " " task : task; next }
+		link == "mnt" { namespace[task] = $0; next }
+		link == "root" {
+			rootlink[task] = $0
+			if ($0 == "/") unconfined[namespace[task]] = task
+			# All threads share their maps. Try another if this task vanished.
+			pid = group_pid(task)
+			if (!have_maps[pid]) have_maps[pid] = mapped(task, pid)
 			next
 		}
 		# One walk of /tmp finds every file looked up by inode; a hard link
 		# or bind alias only keeps another name of a file in use.
 		END {
-			if (failed || expect || expect_ns || !batches || !("self" in namespace)) exit 1
+			if (failed || expect || expect_ns || !batches || !("/proc/self" in namespace)) exit 1
 			if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
 			# A member may exit mid-scan: read the namespace through the next one. When
 			# none is left, no process holds its sockets any more.

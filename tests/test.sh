@@ -74,6 +74,15 @@ esac
 case "\$*" in
 	*"%n %F"*) [ -z "\${STAT_SHIM_INUSE_DELAY:-}" ] || sleep "\$STAT_SHIM_INUSE_DELAY" ;;
 esac
+if [ -n "\${STAT_SHIM_HIDE_TASKS:-}" ]; then
+	for arg do
+		case "\$arg" in
+			/proc/"\$STAT_SHIM_HIDE_TASKS"/task/*) ;;
+			*) set -- "\$@" "\$arg" ;;
+		esac
+		shift
+	done
+fi
 if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
 	case "\$*" in
 		*"%d %i %F %u %n"*)
@@ -87,7 +96,7 @@ if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
 				{
 					path = \$0
 					sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", path)
-					if (split(\$0, f, " ") >= 5 && f[3] == "directory" && (path == target || (index(path, "/proc/") == 1 && length(path) > length(target) && substr(path, length(path) - length(target) + 1) == target && substr(path, 1, length(path) - length(target)) ~ "^/proc/[0-9]+/root$"))) {
+					if (split(\$0, f, " ") >= 5 && f[3] == "directory" && (path == target || (index(path, "/proc/") == 1 && length(path) > length(target) && substr(path, length(path) - length(target) + 1) == target && substr(path, 1, length(path) - length(target)) ~ "^/proc/[0-9]+(/task/[0-9]+)?/root$"))) {
 						\$0 = f[1] " " f[2] " " f[3] " " uid " " path
 					}
 					print
@@ -124,7 +133,7 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 			shift
 		done
 		"$(command -v find)" "\$@"
-		printf '/proc/999999999/ns/net\0%s\0/proc/%s/ns/net\0%s\0' "\$FIND_SHIM_NETNS" "\$FIND_SHIM_PID" "\$FIND_SHIM_NETNS"
+		printf '/proc/999999999/task/999999999/ns/net\0%s\0/proc/%s/task/%s/ns/net\0%s\0' "\$FIND_SHIM_NETNS" "\$FIND_SHIM_PID" "\$FIND_SHIM_PID" "\$FIND_SHIM_NETNS"
 		exit 0 ;;
 esac
 # Complete-walk controls must not inherit unreadable host /tmp subtrees.
@@ -1154,6 +1163,93 @@ done
 kill "$raw_pid"; wait "$raw_pid" 2>/dev/null || :
 forget_pid "$raw_pid"
 rm -rf "$raw_root" "$cfg/raw-tmp"
+
+# CLONE_THREAD without CLONE_FILES or CLONE_FS gives the worker its own
+# descriptors and cwd. The shared file is open before the worker starts.
+if command -v cc >/dev/null; then
+	cc -x c -o "$cfg/thread-holder" - <<'C'
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static int worker(void *cwd)
+{
+	if (chdir(cwd) < 0 || open("../fd", O_RDONLY) < 0 || write(1, "ready\n", 6) != 6)
+		_exit(1);
+	for (;;) pause();
+}
+
+int main(int argc, char **argv)
+{
+	static char stack[65536] __attribute__((aligned(16)));
+	if (argc != 4 || open(argv[1], O_RDONLY) < 0 ||
+	    clone(worker, stack + sizeof(stack), CLONE_THREAD | CLONE_SIGHAND | CLONE_VM, argv[2]) < 0)
+		return 1;
+	if (argv[3][0] == 'e') syscall(SYS_exit, 0);
+	for (;;) pause();
+}
+C
+	worker_root=$dir/thread-group
+	printf 'd %s - - - amM:12h\n' "$worker_root" > "$cfg/thread.conf"
+	for leader in live exited; do
+		mkdir -p "$worker_root/cwd"
+		touch "$worker_root/fd" "$worker_root/shared" "$worker_root/cwd/old" "$worker_root/unused"
+		old "$worker_root/fd" "$worker_root/shared" "$worker_root/cwd/old" "$worker_root/cwd" "$worker_root/unused"
+		"$cfg/thread-holder" "$worker_root/shared" "$worker_root/cwd" "$leader" > "$cfg/thread.$leader" &
+		group_pid=$!
+		pids="$pids $group_pid"
+		tries=0
+		until [ -s "$cfg/thread.$leader" ] && { [ "$leader" = live ] || grep -Eq '^State:[[:space:]]+Z ' "/proc/$group_pid/status"; }; do
+			tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo "FAIL: worker with $leader leader did not start"; exit 1; }
+			sleep 0.01
+		done
+		visible=
+		for task in /proc/"$group_pid"/task/[0-9]*; do
+			if [ "$task/cwd" -ef "$worker_root/cwd" ]; then visible=1; break; fi
+		done
+		if [ "$leader" = live ] || [ -n "$visible" ]; then
+			TMPCLEANER_CONF=$cfg/thread.conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/thread.holders" || fail=1
+			for entry in fd cwd shared; do
+				if ! LC_ALL=C awk -v target="$worker_root/$entry" -v pid="$group_pid" '
+					BEGIN { RS = "\0" }
+					NR % 2 { path = $0; next }
+					path == target { count++; if ($0 != pid) bad = 1 }
+					END { exit !(count == 1 && !bad) }
+				' "$cfg/thread.holders"; then
+					echo "FAIL: worker $entry must report the process PID once ($leader leader)"
+					fail=1
+				fi
+			done
+			if ! TMPCLEANER_CONF=$cfg/thread.conf sh "$here/tmpcleaner" ||
+				[ ! -f "$worker_root/fd" ] || [ ! -f "$worker_root/cwd/old" ] ||
+				[ ! -f "$worker_root/shared" ] || [ -e "$worker_root/unused" ]; then
+				echo "FAIL: cleanup must keep the worker references and remove the unused file ($leader leader)"
+				fail=1
+			fi
+		fi
+		if [ "$leader" = exited ]; then
+			# Some kernels still enumerate the worker. Hide its stat records
+			# on those kernels to exercise the failed scan before cleanup.
+			touch "$worker_root/unused"; old "$worker_root/unused"
+			status=0
+			STAT_SHIM_HIDE_TASKS=${visible:+$group_pid} CLEAN_SHIM_MARKER=$cfg/thread.clean TMPCLEANER_CONF=$cfg/thread.conf \
+				sh "$here/tmpcleaner" > /dev/null 2> "$cfg/thread.err" || status=$?
+			if [ "$status" -ne 1 ] || [ -e "$cfg/thread.clean" ] || [ ! -f "$worker_root/unused" ] ||
+				! grep -Fq "cannot inspect all workers of PID $group_pid after leader exit" "$cfg/thread.err"; then
+				echo 'FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers'
+				fail=1
+			fi
+		fi
+		kill "$group_pid"; wait "$group_pid" 2>/dev/null || :
+		forget_pid "$group_pid"
+	done
+	rm -rf "$worker_root"
+else
+	echo 'SKIP: worker thread protection (cc is unavailable)'
+fi
+
 for opt in --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
 	for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --help '' positional; do
 		expected_status=2
