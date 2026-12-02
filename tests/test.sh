@@ -6013,8 +6013,55 @@ cmp -s "$confpath/tmpcleaner.conf.default" "$here/tmpcleaner.conf" || {
 	fail=1
 }
 
-sed '$d' "$here/tmpcleaner.conf" > "$confpath/tmpcleaner.conf"
+printf 'd /tmp - - - 12h\nx /tmp/previous-exclusion\n' > "$confpath/tmpcleaner.conf"
 cp "$confpath/tmpcleaner.conf" "$confpath/tmpcleaner.conf.default"
+
+# Pause each copy after the cleanup rule, let a reader open the live policy, then fail the copy.
+copy_shims=$confdir/copy-shims
+mkdir "$copy_shims"
+mkfifo "$copy_shims/reader"
+cat > "$copy_shims/install" <<SHIM
+#!/bin/sh
+src= dest=
+for arg do
+	src=\$dest
+	dest=\$arg
+done
+if [ -f "\$src" ]; then
+	if [ -f "$copy_shims/skip-first" ]; then
+		rm "$copy_shims/skip-first"
+	else
+		sed '/^d /q' "\$src" > "\$dest" || exit 1
+		cat "$copy_shims/reader" > "\$COPY_OBSERVED"
+		exit 1
+	fi
+fi
+exec "$(command -v install)" "\$@"
+SHIM
+chmod +x "$copy_shims/install"
+for copy in first second; do
+	copy_dest=$confdir/copy-$copy
+	mkdir "$copy_dest"
+	cp -R "$confpath" "$copy_dest/conf"
+	[ "$copy" = first ] || touch "$copy_shims/skip-first"
+	# Opening the FIFO blocks before cat opens the live name. The shim waits for EOF.
+	cat "$copy_dest/conf/tmpcleaner.conf" > "$copy_shims/reader" &
+	reader=$!
+	pids="$pids $reader"
+	status=0
+	PATH="$copy_shims:$PATH" COPY_OBSERVED="$copy_dest/observed" make -s -C "$confsource" install-conf \
+		DESTDIR="$copy_dest" CONFDIR=/conf > "$copy_dest/log" 2>&1 || status=$?
+	# Release the reader if installation failed before reaching the shim.
+	kill "$reader" 2>/dev/null || :
+	wait "$reader" 2>/dev/null || :
+	forget_pid "$reader"
+	if [ "$status" -eq 0 ] || ! cmp -s "$confpath/tmpcleaner.conf" "$copy_dest/observed" ||
+		! diff -r "$confpath" "$copy_dest/conf" >/dev/null; then
+		echo "FAIL: interrupted $copy config copy must preserve the complete policy for readers and retries"
+		fail=1
+	fi
+done
+
 make -s -C "$confsource" install-conf DESTDIR="$confdest" CONFDIR='/target [safe]' >/dev/null
 cmp -s "$confpath/tmpcleaner.conf" "$here/tmpcleaner.conf" || {
 	echo "FAIL: unedited upgrade should update tmpcleaner.conf to shipped file"
@@ -6349,17 +6396,26 @@ if [ "$status" -eq 0 ] || [ -e "$staged/refused-conf/bin/tmpcleaner" ] ||
 	echo 'FAIL: a relative CONFDIR must fail clearly before binary/unit installation'
 	fail=1
 fi
-mkdir "$staged/failing-tools"
+previous_config=$staged/previous-config
+mkdir "$staged/failing-tools" "$previous_config"
 printf '#!/bin/sh\nexit 17\n' > "$staged/failing-tools/awk"
 chmod +x "$staged/failing-tools/awk"
-status=0
-PATH="$staged/failing-tools:$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged/generator-failed" \
-	BINDIR=/bin CONFDIR=/conf UNITDIR=/units > "$staged/generator-failed.log" 2>&1 || status=$?
-if [ "$status" -eq 0 ] || [ -e "$staged/generator-failed/bin/tmpcleaner" ] ||
-	[ -e "$staged/generator-failed/units/tmpcleaner.service" ] || [ -e "$staged/systemctl.log" ]; then
-	echo 'FAIL: failed unit generator must stop installation before binary/units and service actions'
-	fail=1
-fi
+printf 'd /tmp - - - 12h\nx /tmp/previous-exclusion\n' > "$previous_config/tmpcleaner.conf"
+cp "$previous_config/tmpcleaner.conf" "$previous_config/tmpcleaner.conf.default"
+for extra_goal in '' install-conf; do
+	failed_dest=$staged/generator-failed${extra_goal:+-both}
+	mkdir "$failed_dest"
+	cp -R "$previous_config" "$failed_dest/conf"
+	status=0
+	PATH="$staged/failing-tools:$staged/fakes:$PATH" make -s -j2 -C "$here" ${extra_goal:+"$extra_goal"} install \
+		DESTDIR="$failed_dest" BINDIR=/bin CONFDIR=/conf UNITDIR=/units > "$failed_dest.log" 2>&1 || status=$?
+	if [ "$status" -eq 0 ] || [ -e "$failed_dest/bin/tmpcleaner" ] ||
+		[ -e "$failed_dest/units/tmpcleaner.service" ] || [ -e "$staged/systemctl.log" ] ||
+		! diff -r "$previous_config" "$failed_dest/conf" >/dev/null; then
+		echo "FAIL: failed unit generation (${extra_goal:+$extra_goal }install) must preserve config and skip binary, unit and service updates"
+		fail=1
+	fi
+done
 
 # Unstaged install/uninstall (empty DESTDIR): invokes systemctl in order and
 # honors custom PREFIX, BINDIR, CONFDIR, and UNITDIR without touching source files.

@@ -70,7 +70,11 @@ also runs `systemctl enable --now tmpcleaner.timer`.
 Staged installs skip all service actions with either value; uninstall still
 disables and stops the timer when `DESTDIR` is empty.
 
-`install` runs `install-conf` first: reinstalling upgrades an unedited `/etc/tmpcleaner/tmpcleaner.conf` in place, or keeps an edited config and writes new defaults to `/etc/tmpcleaner/tmpcleaner.conf.new` (using `tmpcleaner.conf.default` to compare; an install from before `.default` existed gets a `.new` once, unless its config already matches the shipped file). Run `sudo make install-conf` to update the config alone.
+`make install` checks the destination paths and generates the service unit before updating the configuration. Run `sudo make install-conf` to update the configuration alone.
+
+On reinstall, both targets replace `/etc/tmpcleaner/tmpcleaner.conf` if it matches the shipped file or the saved `tmpcleaner.conf.default`. Otherwise they keep the live policy and write the new defaults to `tmpcleaner.conf.new` for merging. This also preserves local edits on installations that predate `.default`.
+
+The installer finishes writing the new policy and its `.default` copy to temporary files in the configuration directory before renaming either into place. A timer firing during an upgrade reads either the complete previous policy or the complete new one. An interrupted copy or failed unit generation leaves the previous exclusions in place.
 
 #### Makefile variables and targets
 

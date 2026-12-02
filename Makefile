@@ -44,14 +44,9 @@ endef
 # A staged file operand must name the exact destination checked above.
 install_file = install -D $(if $(DESTDIR),-T)
 
-# Check program paths before install-conf writes, including when both goals are named.
-install: parent_goal = install
 # The wrapper reads /etc/tmpcleaner by default, so the unit names any other CONFDIR.
-install: install-conf
-# An enclosing makefile may already have run install-conf as a separate prerequisite.
-ifeq ($(filter install,$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))),)
-	$(call check_install_paths,$(program_paths))
-endif
+install:
+	$(call check_install_paths,$(program_paths) $(local_config_paths))
 	@unit=$$(TMPCLEANER_EXEC=$(call shell_quote,$(BINDIR)/tmpcleaner) TMPCLEANER_CONFDIR=$(call shell_quote,$(CONFDIR)) LC_ALL=C awk '\
 		BEGIN { \
 			path = ENVIRON["TMPCLEANER_EXEC"]; \
@@ -76,6 +71,7 @@ endif
 			} \
 		} \
 		{ print } END { if (!found) exit 1 }' tmpcleaner.service && printf x) && \
+		$(install_config) && \
 		$(install_file) -m755 -- tmpcleaner $(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner) && \
 		printf '%s' "$${unit%x}" | $(install_file) -m644 -- /dev/stdin $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.service)
 	$(install_file) -m644 -- tmpcleaner.timer $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.timer)
@@ -86,9 +82,10 @@ ifeq ($(ENABLE_TIMER),1)
 endif
 endif
 
-install-conf:
-	$(call check_install_paths,$(local_config_paths) $(if $(filter install,$(parent_goal) $(MAKECMDGOALS)),$(program_paths)))
-	@c=$(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf); dest=$$c; \
+# Finish both copies before publishing the policy or updating its comparison copy.
+define install_config
+{ \
+	c=$(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf); dest=$$c; \
 	checksum() { \
 		sum=$$(sha256sum < "$$1") && [ -n "$$sum" ] || { \
 			printf 'make: cannot compute checksum for %s\n' "$$1" >&2; return 1; \
@@ -106,13 +103,32 @@ install-conf:
 			if [ "$$live_sum" != "$$shipped_sum" ]; then dest=$$c.new; fi; \
 		fi; \
 	fi; \
-	install -dm755 -- "$$c.d" && \
-	$(install_file) -m644 -- tmpcleaner.conf "$$dest" && \
-	$(install_file) -m644 -- tmpcleaner.conf "$$c.default" && \
+	install -dm755 -- "$$c.d" || exit 1; \
+	config_tmp= default_tmp=; \
+	trap 'rm -f -- "$$config_tmp" "$$default_tmp"' EXIT; \
+	trap 'exit 1' HUP INT TERM; \
+	config_tmp=$$(mktemp -- "$$c.XXXXXX") && \
+	default_tmp=$$(mktemp -- "$$c.default.XXXXXX") && \
+	install -Tm644 -- tmpcleaner.conf "$$config_tmp" && \
+	install -Tm644 -- "$$config_tmp" "$$default_tmp" && \
+	mv -fT -- "$$config_tmp" "$$dest" && \
+	mv -fT -- "$$default_tmp" "$$c.default" && \
+	trap - EXIT HUP INT TERM && \
 	if [ "$$dest" != "$$c" ]; then \
 		echo "Notice: $$c has local changes; new defaults installed as $$dest (please merge)" && \
 		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$dest" || true; }; \
-	fi
+	fi; \
+}
+endef
+
+# When both goals are named, install owns the config update in either order and under -j.
+ifneq ($(filter install,$(MAKECMDGOALS)),)
+install-conf: install
+else
+install-conf:
+	$(call check_install_paths,$(local_config_paths))
+	@$(install_config)
+endif
 
 uninstall:
 	$(call check_install_paths,$(program_paths) $(if $(filter 0,$(KEEP_CONFIG)),$(local_config_paths)))
