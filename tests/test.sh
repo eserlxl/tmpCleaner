@@ -352,6 +352,7 @@ if [ -n "\${CLEAN_SHIM_KEEP_RULE:-}" ] && grep -Fxq -- "\$CLEAN_SHIM_KEEP_RULE";
 [ -z "\${CLEAN_SHIM_STATUS:-}" ] || exit "\$CLEAN_SHIM_STATUS"
 if [ -n "\${CLEAN_SHIM_POST_STATUS:-}" ]; then
 	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
+	[ -z "\${CLEAN_SHIM_POST_NO_SEARCH:-}" ] || chmod a-x -- "\$CLEAN_SHIM_POST_NO_SEARCH" || exit 1
 	exit "\$CLEAN_SHIM_POST_STATUS"
 fi
 if [ -n "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
@@ -5585,6 +5586,62 @@ for walk_case in after:0 after:42 before:0 both:0; do
 	done
 done
 rm -f "$cfg/partial-walk.called"
+# Revoking search above the root's parent prevents realpath from resolving it.
+snapshot_ancestor=$summary_root/search
+snapshot_root=$snapshot_ancestor/parent/root
+mkdir -p "$snapshot_root"
+printf 'kept' > "$snapshot_root/kept"
+printf 'd %s - - - amM:12h\n' "$snapshot_root" > "$cfg/snapshot-root.conf"
+set --
+chmod a-x "$snapshot_ancestor"
+if [ -d "$snapshot_root" ]; then
+	drop_dac=-dac_override,-dac_read_search
+	set -- setpriv --bounding-set="$drop_dac" --inh-caps="$drop_dac"
+fi
+chmod u+x "$snapshot_ancestor"
+if can_execute "$@" true; then
+	for backend_status in 0 42; do
+		expected_failure=null
+		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+		old "$snapshot_root/old"
+		status=0
+		CLEAN_SHIM_POST_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_POST_STATUS=$backend_status \
+			TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod u+x "$snapshot_ancestor"
+		if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/kept" ] ||
+			[ -e "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+			! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: losing search permission above a snapshot root must withhold removals and preserve status $backend_status"
+			fail=1
+		fi
+	done
+	# Revoking search on the parent itself prevents find from looking up the root.
+	old "$snapshot_root/old"
+	status=0
+	CLEAN_SHIM_POST_NO_SEARCH=${snapshot_root%/*} CLEAN_SHIM_POST_STATUS=0 TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+		"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+	chmod u+x "${snapshot_root%/*}"
+	if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/old" ] ||
+		! grep -Fq 'snapshot after the preview is incomplete' "$cfg/summary.err"; then
+		echo 'FAIL: losing search permission on the root parent must withhold the removable preview'
+		fail=1
+	fi
+else
+	echo 'SKIP: snapshot search permission loss (cannot drop DAC capabilities)'
+fi
+# A missing parent and a file root unlinked between walks both allow a complete count.
+printf 'r %s\n' "$snapshot_root/missing/child" "$snapshot_root/kept" > "$cfg/snapshot-root.conf"
+if ! CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+	TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -e "$snapshot_root/kept" ] ||
+	! printf '%s\0' "$snapshot_root/kept" | cmp -s - "$cfg/summary.out" ||
+	! summary_ok 0 null 1 0 4 true || ! summary_metrics_ok 1 0 4 1; then
+	echo 'FAIL: a vanished snapshot root must still be listed and counted'
+	fail=1
+fi
+rm -rf "$snapshot_ancestor" "$cfg/snapshot-root.conf"
 # Deletion races during find walks must not count as incomplete walks or unreadable directories.
 mkdir "$summary_root/racedir"
 printf 'race bytes\n' > "$summary_root/racedir/old"

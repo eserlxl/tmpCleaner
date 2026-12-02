@@ -2762,6 +2762,16 @@ snapshot_roots() {
 		print root
 	}' < "$scratch/walk-roots" > "$scratch/roots"
 }
+snapshot_root_missing() {
+	# A failed test -e can mean EACCES. Like find, stat checks the final
+	# symlink itself and can confirm absence with ENOENT or ENOTDIR.
+	lookup_status=0
+	lookup_error=$(LC_ALL=C stat -c %F -- "$1" 2>&1) || lookup_status=$?
+	case "$lookup_status:$lookup_error" in
+		1:*': No such file or directory'|1:*': Not a directory') return 0 ;;
+		*) return 1 ;;
+	esac
+}
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-}
 	snapshot_format='%y %p\0' snapshot_key=1
@@ -2783,7 +2793,7 @@ snapshot() {
 			if [ "$root" != /tmp ] && { [ "$previewing" = 0 ] || [ -n "$mount_re" ]; }; then
 				parent=${root%/*}
 				resolved=$(realpath -e -- "$parent" 2>/dev/null && printf x) || {
-					[ ! -d "$parent" ] || walk_state=partial
+					snapshot_root_missing "$root" || walk_state=partial
 					continue
 				}
 				resolved=${resolved%x}
@@ -2806,7 +2816,7 @@ snapshot() {
 			# Only a preview needs a record for the mount that blocks its parents.
 			[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
 			walk_command env LC_ALL=C find "$root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
-				[ ! -e "$root" ] || walk_state=partial
+				snapshot_root_missing "$root" || walk_state=partial
 			}
 			if [ -n "$snapshot_sizes" ]; then
 				cat "$scratch/root-sizes" >> "$snapshot_sizes" || exit 1
