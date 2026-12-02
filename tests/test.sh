@@ -54,7 +54,7 @@ printf '%s' "$(cat "$conf")" > "$conf"
 # scan-failure test runs with $shimdir first on PATH. DF_SHIM_OUT holds the
 # data line, DF_SHIM_STATUS the exit; STAT_SHIM_FAIL, FIND_SHIM_FAIL,
 # MKTEMP_SHIM_FAIL, and CAT_SHIM_FAIL select which step fails; CAT_SHIM_OUT
-# answers --cat-config from a file.
+# answers --cat-config and --tldr from a file.
 cat > "$shimdir/df" <<'SHIM'
 #!/bin/sh
 [ "$*" = "--output=pcent,ipcent /tmp" ] || { echo "df shim: unexpected arguments: $*" >&2; exit 64; }
@@ -141,6 +141,7 @@ SHIM
 cat > "$shimdir/find" <<SHIM
 #!/bin/sh
 if [ "\$1" = /proc ]; then
+	[ -z "\${FIND_SHIM_PROC_LOG:-}" ] || printf '%s\n' /proc >> "\$FIND_SHIM_PROC_LOG"
 	# Scan the test shell and its descendants, including nested socket holders.
 	# Unrelated host processes may deny inspection even on an otherwise idle host.
 	proc_tree() {
@@ -277,8 +278,11 @@ SHIM
 cat > "$shimdir/systemd-tmpfiles" <<SHIM
 #!/bin/sh
 [ "\$*" != --version ] || exec "$(command -v systemd-tmpfiles)" "\$@"
-if [ "\$*" = --cat-config ]; then
+if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	[ -z "\${CAT_SHIM_FAIL:-}" ] || exit 1
+	if [ -n "\${CAT_SHIM_ROOT:-}" ]; then
+		exec "$(command -v systemd-tmpfiles)" --root="\$CAT_SHIM_ROOT" "\$@"
+	fi
 	# Like the real tool, SYSTEMD_COLORS=1 wraps the file headers in escapes.
 	if [ "\${SYSTEMD_COLORS:-}" = 1 ]; then
 		esc=\$(printf '\\033')
@@ -6049,23 +6053,31 @@ mkdir -p "$cfg/rulekeep.conf.d" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/fr
 printf 'kept\n' > "$dir/rulekeep/from-dropin/f"
 printf 'kept\n' > "$dir/rulekeep/from-package/f"
 old "$dir/rulekeep/from-dropin/f" "$dir/rulekeep/from-package/f"
-printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+# The first preview replaces the contributing drop-in. Its duplicate survives.
+overlap=$cfg/rulekeep.conf.d/50-overlap.conf
+duplicate=$cfg/rulekeep.conf.d/60-duplicate.conf
+printf 'd %s/rulekeep/filtered - - - amM:12h\n# source: %s\nx %s/rulekeep/*\n' "$dir" "$duplicate" "$dir" > "$overlap"
+printf 'x %s/rulekeep/*\n' "$dir" > "$duplicate"
 status=0
-check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
+check_out=$(FIND_SHIM_PROC_LOG=$cfg/rulekeep.scans CLEAN_SHIM_POST_UNLINK=$overlap CLEAN_SHIM_POST_RECREATE=1 \
+	TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" \
+	--with-sources "--exclude-prefix=$dir/rulekeep/filtered" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-dropin/f" ] ||
-	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/*\ntmpcleaner: rule source: %s/rulekeep.conf.d/50-overlap.conf' "$dir" "$cfg")" ]; then
-	echo 'FAIL: --check --with-sources must name the drop-in file that holds the keeping rule'
+	[ ! -f "$overlap" ] || [ -s "$overlap" ] || [ "$(cat "$cfg/rulekeep.scans")" != /proc ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/*\ntmpcleaner: rule source: %s' "$dir" "$overlap")" ]; then
+	echo 'FAIL: --check --with-sources must name the original drop-in after one protection scan'
 	fail=1
 fi
-# A CRLF rule line still finds its source (filter_rules drops the CR).
-printf 'x %s/rulekeep/*\r\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+rm -f "$duplicate"
+# A comment before a CRLF rule line cannot supply its source.
+printf '# source: %s\r\nx %s/rulekeep/*\r\n' "$duplicate" "$dir" > "$overlap"
 status=0
-check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
-if [ "$status" -ne 1 ] || ! grep -Fxq "tmpcleaner: rule source: $cfg/rulekeep.conf.d/50-overlap.conf" "$cfg/check.err"; then
-	echo 'FAIL: --check --with-sources must name the source of a CRLF rule line'
+check_out=$(TMPCLEANER_AGE=12h TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/from-dropin/f" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || ! grep -Fxq "tmpcleaner: rule source: $overlap" "$cfg/check.err"; then
+	echo 'FAIL: --check --with-sources must ignore a source comment before a CRLF rule'
 	fail=1
 fi
-printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+printf 'x %s/rulekeep/*\n' "$dir" > "$overlap"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/keep/f" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/keep/f" ] ||
@@ -6073,17 +6085,20 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/keep/f" ] ||
 	echo 'FAIL: --check --with-sources must name the main config file that holds the keeping rule'
 	fail=1
 fi
-rm -f "$cfg/rulekeep.conf.d/50-overlap.conf"
-printf '# /usr/lib/tmpfiles.d/package.conf\r\nx %s/rulekeep/from-package\n' "$dir" > "$cfg/rulekeep.cat"
+rm -f "$overlap"
+package_root=$cfg/rulekeep-root
+package_source=$package_root/usr/lib/tmpfiles.d/package.conf
+mkdir -p "${package_source%/*}"
+printf '# /usr/lib/tmpfiles.d/unrelated.conf\r\nx %s/rulekeep/from-package\r\n' "$dir" > "$package_source"
 status=0
-check_out=$(CAT_SHIM_OUT=$cfg/rulekeep.cat TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" \
+check_out=$(CAT_SHIM_ROOT=$package_root TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" \
 	--check "$dir/rulekeep/from-package/f" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-package/f" ] ||
-	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/from-package\ntmpcleaner: rule source: /usr/lib/tmpfiles.d/package.conf' "$dir")" ]; then
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/from-package\ntmpcleaner: rule source: %s' "$dir" "$package_source")" ]; then
 	echo 'FAIL: --check --with-sources must name the package file that holds the keeping rule'
 	fail=1
 fi
-printf 'x %s/rulekeep/*\n' "$dir" > "$cfg/rulekeep.conf.d/50-overlap.conf"
+printf 'x %s/rulekeep/*\n' "$dir" > "$overlap"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/new" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/new" ] ||

@@ -1200,18 +1200,23 @@ configured_rules() {
 		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
 	fi
 	for cfgfile do
-		if [ -n "$with_sources" ]; then
-			cfg_source=$(printf '%s' "$cfgfile" | LC_ALL=C tr '\001-\037\177' '[?*]') || return 1
-			printf '# source: %s\n' "$cfg_source" || return 1
-		fi
-		if [ "${TMPCLEANER_AGE+x}" ]; then
+		if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
 			# Keep quoted durations such as "mM:1h 30m" together in field 6.
 			# Quoted paths containing spaces keep their configured age.
-			AGE=$TMPCLEANER_AGE ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk '
+			AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$cfgfile WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
+				ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk '
 			function unclosed(field) {
 				return (field ~ /^"/ && field !~ /."$/) || (field ~ /^\047/ && field !~ /.\047$/)
 			}
-			BEGIN { FPAT = "[^ \t]+|\"[^\"]*\"|\047[^\047]*\047" }
+			BEGIN {
+				FPAT = "[^ \t]+|\"[^\"]*\"|\047[^\047]*\047"
+				source = ENVIRON["CFG_SOURCE"]
+				gsub(/[[:cntrl:]]/, "?", source)
+				keep_sources = ENVIRON["KEEP_SOURCES"]
+				if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
+			}
+			keep_sources != "" && $1 ~ /^[xX]/ { print source >> keep_sources }
+			ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
 			{
 				sub(/\015$/, "")
 				if ($0 ~ /[\013\014\015]/) { print ENVIRON["ERR_TAG"] "tmpcleaner: raw CR, FF or VT in rule" > "/dev/stderr"; exit 1 }
@@ -1236,8 +1241,11 @@ configured_rules() {
 	# Packages ship their own /tmp exclusions in tmpfiles.d (display-manager
 	# X auth files, PrivateTmp). Keep the lines verbatim so specifiers and X
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
-	parsed_tmpfiles --cat-config > "$scratch/cat" || return 1
-	WITH_SOURCES=$with_sources LC_ALL=C awk '
+	# --tldr omits package comments, so its file headers come from tmpfiles.
+	set -- --cat-config
+	[ -z "$with_sources" ] || set -- --tldr
+	parsed_tmpfiles "$@" > "$scratch/cat" || return 1
+	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources LC_ALL=C awk '
 		function path_field(line, path, quote, i, c, esc, value) {
 			sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)
 			for (i = 1; i <= length(line); i++) {
@@ -1309,7 +1317,8 @@ configured_rules() {
 		$1 ~ /^[xX][!-]*$/ {
 			path = expand_tmp(path_field($0))
 			if (below_tmp(path)) {
-				if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
+				if (ENVIRON["KEEP_SOURCES"] != "") print source >> ENVIRON["KEEP_SOURCES"]
+				else if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
 				print raw
 			}
 		}
@@ -1404,6 +1413,11 @@ EOF
 }
 
 rules() {
+	keep_sources=
+	if [ -n "$check" ] && [ -n "$with_sources" ]; then
+		keep_sources=$scratch/keep-sources
+		: > "$keep_sources" || return 1
+	fi
 	configured_rules > "$scratch/rules" || return 1
 	if ! prepare_walk "$scratch/rules"; then
 		echo "${err_tag}tmpcleaner: cannot preserve directory access time for this age policy; refusing before the protection walk" >&2
@@ -1457,7 +1471,7 @@ rules() {
 			' || :
 	fi
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || return 1
-	if [ -n "$with_sources" ]; then
+	if [ -n "$with_sources" ] && [ -z "$check" ]; then
 		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules" || return 1
 	fi
 	cat "$scratch/excl" >> "$scratch/rules" || return 1
@@ -1507,6 +1521,7 @@ filter_rules() {
 		{
 			rest = $0; sub(/^[[:space:]]*/, "", rest)
 			type = substr(rest, 1, 1)
+			# --check uses the position of each configured x/X in keep-rules to look up its source.
 			if (type ~ /^[xX]$/) { print; next }
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
 			mark = substr(rest, 1, 1)
@@ -1555,10 +1570,7 @@ generate_rules() {
 		exit "$errstatus"
 	}
 	scan_failed='' walk_incomplete=''
-	saved_with_sources=$with_sources
-	[ -z "$check" ] || with_sources=
 	rules || {
-		with_sources=$saved_with_sources
 		if [ "$walk_incomplete" = 1 ]; then
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		elif [ "$scan_failed" = 1 ]; then
@@ -1568,7 +1580,6 @@ generate_rules() {
 		fi
 		exit "$errstatus"
 	}
-	with_sources=$saved_with_sources
 	if [ -n "$check" ]; then
 		cp "$scratch/rules" "$scratch/rules-raw" || {
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
@@ -2269,30 +2280,9 @@ if [ -n "$check$check0" ]; then
 				reason=$descendant_reason
 			fi
 			printf '%s\n' "$reason" >&2 || exit 2
-			if [ -n "$with_sources" ] && [ -n "$named_rule" ]; then
-				with_sources=1
-				configured_rules > "$scratch/rules-sources" || exit 2
-				# keep-rules holds verbatim copies of the x/X rule lines, so the named
-				# rule's own line finds its labelled block in the --with-sources listing.
-				N=$named_rule KEEP_RULES=$scratch/keep-rules LC_ALL=C awk '
-					BEGIN {
-						while ((getline line < ENVIRON["KEEP_RULES"]) > 0)
-							if (++i == ENVIRON["N"] + 0) { rule = line; break }
-						close(ENVIRON["KEEP_RULES"])
-						if (rule == "") exit
-					}
-					# filter_rules drops a trailing CR before keep-rules is written.
-					{ sub(/\015$/, "") }
-					/^# source: / {
-						source = substr($0, 11)
-						gsub(/[\001-\037\177]/, "?", source)
-						next
-					}
-					source != "" && $0 == rule {
-						print "tmpcleaner: rule source: " source
-						exit
-					}
-				' "$scratch/rules-sources" >&2 || exit 2
+			if [ -n "$keep_sources" ] && [ -n "$named_rule" ]; then
+				LC_ALL=C awk -v n="$named_rule" 'NR == n && $0 != "" { print "tmpcleaner: rule source: " $0; exit }' \
+					"$keep_sources" >&2 || exit 2
 			fi
 			printf 'kept: %s\n' "$shown" || exit 2
 			exit 1
