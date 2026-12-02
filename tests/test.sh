@@ -2332,6 +2332,28 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/raw.out" ]; then
 	echo "FAIL: --suggest-exclusions --dry-run must exit 2 with empty stdout"
 	fail=1
 fi
+suggest_copy_rule='C /tmp - - - amM:12h /usr/share/factory/tmp'
+for suggest_copy_case in winning shadowed boot-only; do
+	suggest_copy_expected=
+	case "$suggest_copy_case" in
+		winning)
+			printf '%s\n' 'e /tmp - - - -' "$suggest_copy_rule" > "$cfg/suggest.cat"
+			suggest_copy_expected=$(printf '%s\n%s' \
+				"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than amM:12h, kept paths included: $suggest_copy_rule" \
+				'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+			;;
+		shadowed) printf '%s\n' 'd /tmp 1777 root root -' "$suggest_copy_rule" > "$cfg/suggest.cat" ;;
+		boot-only) printf 'C! /tmp - - - amM:12h /usr/share/factory/tmp\n' > "$cfg/suggest.cat" ;;
+	esac
+	status=0
+	suggest_copy_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_copy_expected" ] ||
+		printf '%s\n' "$suggest_copy_out" | grep -q '^tmpcleaner:' ||
+		! printf '%s\n' "$suggest_copy_out" | grep -Fxq "x \"$suggest_plain\""; then
+		echo "FAIL: --suggest-exclusions should print exclusions and warn only for a winning aged C /tmp rule ($suggest_copy_case)"
+		fail=1
+	fi
+done
 mkdir -p "$cfg/suggest.conf.d"
 printf '%s\n' "$suggest_out" > "$cfg/suggest.conf.d/50-keep.conf"
 status=0
