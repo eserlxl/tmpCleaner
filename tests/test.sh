@@ -7398,11 +7398,14 @@ rm -rf "$staged"
 
 setdf ' 50%     -'
 preview_root=$(mktemp -d /tmp/tmpcleaner-preview.XXXXXX)
+preview_checkout=$preview_root/checkout
 preview_work=$preview_root/work
 preview_target=$preview_root/target
 preview_report=$preview_work/preview.txt
-mkdir -p "$preview_work" "$preview_target"
-cp "$here/Makefile" "$here/tmpcleaner" "$preview_work/"
+mkdir -p "$preview_checkout" "$preview_work" "$preview_target"
+cp "$here/Makefile" "$here/tmpcleaner" "$preview_checkout/"
+printf 'previous checkout preview\n' > "$preview_root/preview.expected"
+cp "$preview_root/preview.expected" "$preview_checkout/preview.txt"
 printf 'd %s - - - amM:12h\n' "$preview_target" > "$preview_work/tmpcleaner.conf"
 printf 'stale\n' > "$preview_target/old.txt"
 old "$preview_target/old.txt"
@@ -7416,28 +7419,40 @@ private_preview_report() {
 }
 cp "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf"
 ln -s "$preview_root/linked.conf" "$preview_report"
-for preview_status in 0 73; do
+(
+	# Run the fixture from a checkout where the developer already ran make preview.
+	here=$preview_checkout
+	cd "$here" || exit 1
+	cp Makefile tmpcleaner "$preview_work/" || exit 1
+	fail=0
+	for preview_status in 0 73; do
+		status=0
+		CLEAN_SHIM_POST_STATUS=$preview_status make_preview > "$preview_root/out" 2> "$preview_root/err" || status=$?
+		if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err" ] ||
+			! cmp -s "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf" ||
+			! grep -Fq "Would remove \"$preview_target/old.txt\"" "$preview_report" ||
+			! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out" ||
+			[ ! -e "$preview_target/old.txt" ]; then
+			echo "FAIL: make preview (rc=$preview_status) must preserve the link target, publish a private report and print the summary"
+			fail=1
+		fi
+		rm -f "$preview_report" || exit 1
+	done
+	ln -s "$preview_target" "$preview_report" || exit 1
 	status=0
-	CLEAN_SHIM_POST_STATUS=$preview_status make_preview > "$preview_root/out" 2> "$preview_root/err" || status=$?
-	if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err" ] ||
-		! cmp -s "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf" ||
-		! grep -Fq "Would remove \"$preview_target/old.txt\"" "$preview_report" ||
-		! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out" ||
-		[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
-		echo "FAIL: make preview (rc=$preview_status) must preserve the link target, publish a private report and print the summary"
+	CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
+		make_preview > "$preview_root/out.fail" 2> "$preview_root/err.fail" || status=$?
+	if [ "$status" -eq 0 ] || ! private_preview_report || [ -s "$preview_root/out.fail" ] ||
+		! grep -Fq 'fatal preview backend error' "$preview_report" ||
+		! grep -Fq 'fatal preview backend error' "$preview_root/err.fail" ||
+		grep -Fq '; see preview.txt' "$preview_root/err.fail"; then
+		echo "FAIL: make preview must publish a private report and dump it to stderr on non-73 backend error"
 		fail=1
 	fi
-	rm -f "$preview_report"
-done
-ln -s "$preview_target" "$preview_report"
-status=0
-CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
-	make_preview > "$preview_root/out.fail" 2> "$preview_root/err.fail" || status=$?
-if [ "$status" -eq 0 ] || ! private_preview_report || [ -s "$preview_root/out.fail" ] ||
-	! grep -Fq 'fatal preview backend error' "$preview_report" ||
-	! grep -Fq 'fatal preview backend error' "$preview_root/err.fail" ||
-	grep -Fq '; see preview.txt' "$preview_root/err.fail" || [ -e "$here/preview.txt" ]; then
-	echo "FAIL: make preview must publish a private report and dump it to stderr on non-73 backend error"
+	exit "$fail"
+) || fail=1
+if ! cmp -s "$preview_root/preview.expected" "$preview_checkout/preview.txt"; then
+	echo 'FAIL: preview fixtures must preserve the existing checkout report'
 	fail=1
 fi
 rm -rf "$preview_root"
