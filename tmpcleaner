@@ -1175,18 +1175,44 @@ in_use() {
 		}'
 }
 
+x_rule_paths() {
+	path_form=$1
+	shift
+	WARN_TAG=$warn_tag LC_ALL=C awk -v form="$path_form" '
+		BEGIN { RS = ORS = "\0"; path_max = 4096 }
+		{
+			path = $0
+			if (length(path) >= path_max) {
+				# The terminating NUL needs one byte of Linux PATH_MAX.
+				path = substr(path, 1, path_max)
+				sub(/\/[^/]*$/, "", path)
+			}
+			for (;;) {
+				# tmpfiles has already decoded C escapes and %% when it checks PATH_MAX.
+				# Glob escapes still count, and only apply if this candidate is a glob.
+				pattern = path
+				if (pattern ~ /[[*?]/) gsub(/[][*?\\]/, "\\\\&", pattern)
+				if (length(pattern) < path_max) break
+				sub(/\/[^/]*$/, "", path)
+			}
+			if (path != $0 && !warned[path]++) {
+				shown = path
+				gsub(/[\001-\037\177]/, "?", shown)
+				printf "%stmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor %s\n", ENVIRON["WARN_TAG"], shown > "/dev/stderr"
+			}
+			print (form == "literal" ? path : pattern)
+		}' "$@"
+}
+
 escape_x_rules() {
-	LC_ALL=C sed -z -e '/[[*?]/s/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' \
-		-e "$control_escapes" -e 's/%/%%/g' -e 's/.*/x "&"/' "$@"
+	x_rule_paths glob "$@" > "$scratch/globs" || return 1
+	# Even four bytes per pattern byte keep the quoted rule within the 1 MiB line limit.
+	LC_ALL=C sed -z -e 's/[\\"]/\\&/g' -e "$control_escapes" -e 's/%/%%/g' -e 's/.*/x "&"/' "$scratch/globs"
 }
 
 build_excl() {
-	LC_ALL=C sort -zu -T "$scratch" "$scratch/inuse" "$scratch/markers" "$1" > "$2" || return 1
-	# Keep deep paths through an ancestor; 1000 raw bytes fit even after C/glob escaping.
-	LC_ALL=C awk '
-		BEGIN { RS = "\0" }
-		{ while (length($0) > 1000) sub(/\/[^/]*$/, ""); printf "%s%c", $0, 0 }
-	' "$2" > "$scratch/ancestors" || return 1
+	# Sort the effective paths so a shared ancestor produces just one rule.
+	x_rule_paths literal "$scratch/inuse" "$scratch/markers" "$1" > "$scratch/ancestors" || return 1
 	LC_ALL=C sort -zu -T "$scratch" "$scratch/ancestors" > "$2" || return 1
 	# Without pipefail a pipe would report only tr's status and hide a failed sed.
 	escape_x_rules "$2" > "$3.z" || return 1

@@ -6551,27 +6551,47 @@ kill "$list_pid"; wait "$list_pid" 2>/dev/null || :
 forget_pid "$list_pid"
 rm -rf "$list_root"
 
-# A cwd beyond PATH_MAX protects its subtree through a parseable ancestor.
+# A representable file keeps its own rule, even one byte past the former cutoff.
 deep_root=$dir/deep-cwd
-mkdir "$deep_root"
 deep_part=$(printf '%0200d' 0)
-deep_cwd=$deep_root
+literal_dir=$deep_root/literal/$deep_part/$deep_part/$deep_part/$deep_part
+mkdir -p "$literal_dir"
+literal_file=$literal_dir/$(printf '%0*d' "$((1001 - ${#literal_dir} - 1))" 0)
+touch "$literal_file" "$literal_dir/old"
+old "$literal_file" "$literal_dir/old"
+
+# The trailing * makes every ] need a glob escape. Its parent fits once the
+# * is dropped, even though doubling % makes the printed rule exceed PATH_MAX.
+escaped_part=$(printf '%0200d' 0 | sed 's/00/%]/g')
+escaped_tree=$deep_root/escaped
 deep_level=0
-while [ "$deep_level" -lt 22 ]; do
-	deep_cwd=$deep_cwd/$deep_part
+while [ "$deep_level" -lt 14 ]; do
+	escaped_tree=$escaped_tree/$escaped_part
 	deep_level=$((deep_level + 1))
 done
+escaped_parent=$escaped_tree/line${nl}break
+escaped_child="$escaped_parent/held*"
+mkdir -p "$escaped_child"
+touch "$escaped_child/kept" "$escaped_parent/old" "$escaped_tree/old"
+old "$escaped_child/kept" "$escaped_parent/old" "$escaped_tree/old"
+escaped_rule_path=$(printf '%s' "$escaped_tree" | sed 's/%/%%/g')'/line\x0abreak'
+
+# Build an ancestor of exactly PATH_MAX-1 bytes, then enter its child by relative lookup.
+deep_path_max=$(getconf PATH_MAX "$deep_root")
+deep_ancestor=$deep_root
+while [ "$((deep_path_max - ${#deep_ancestor}))" -gt 255 ]; do
+	deep_ancestor=$deep_ancestor/$deep_part
+done
+deep_ancestor=$deep_ancestor/$(printf '%0*d' "$((deep_path_max - 2 - ${#deep_ancestor}))" 0)
+mkdir -p "$deep_ancestor"
 (
-	cd "$deep_root"
-	deep_level=0
-	while [ "$deep_level" -lt 22 ]; do
-		mkdir "$deep_part"
-		cd "$deep_part"
-		deep_level=$((deep_level + 1))
-	done
+	cd "$deep_ancestor"
+	mkdir child
+	cd -P ./child
 	touch kept
 	old kept
-	exec sleep infinity
+	# shellcheck disable=SC2217 # sleep holds the literal file and the glob-named directory open
+	exec sleep infinity < "$literal_file" 3< "$escaped_child"
 ) & deep_pid=$!
 pids="$pids $deep_pid"
 tries=0
@@ -6581,23 +6601,40 @@ until [ -f "/proc/$deep_pid/cwd/kept" ] &&
 	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: deep cwd holder did not start'; exit 1; }
 	sleep 0.01
 done
-deep_ancestor=$deep_cwd
-while [ "${#deep_ancestor}" -gt 1000 ]; do
-	deep_ancestor=${deep_ancestor%/*}
-done
-touch "$deep_root/unprotected"
-old "$deep_root/unprotected"
+deep_sibling=${deep_ancestor%/*}/unprotected
+touch "$deep_sibling"
+old "$deep_sibling"
 printf 'd %s - - - amM:12h\n' "$deep_root" > "$cfg/deep.conf"
 status=0
 TMPCLEANER_CONF=$cfg/deep.conf sh "$here/tmpcleaner" --print-rules > "$cfg/deep.rules" 2> "$cfg/deep.err" || status=$?
-if [ "$status" -ne 0 ] || [ "${#deep_cwd}" -le 4096 ] ||
-	[ "$(grep -Fxc "x \"$deep_ancestor\"" "$cfg/deep.rules")" -ne 1 ]; then
-	echo 'FAIL: a cwd beyond PATH_MAX must produce one exclusion for its deepest ancestor within 1000 bytes'
+ancestor_warning='tmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor'
+if [ "$status" -ne 0 ] || [ "${#literal_file}" -ne 1001 ] ||
+	! grep -Fxq "x \"$literal_file\"" "$cfg/deep.rules"; then
+	echo 'FAIL: a 1001-byte literal file must have an exact exclusion'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || [ "${#deep_ancestor}" -ne "$((deep_path_max - 1))" ] ||
+	[ "$(grep -Fxc "x \"$deep_ancestor\"" "$cfg/deep.rules")" -ne 1 ] ||
+	! grep -Fxq "$ancestor_warning $deep_ancestor" "$cfg/deep.err"; then
+	echo 'FAIL: a cwd beyond PATH_MAX must use and name its deepest representable ancestor'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || ! grep -Fxq "x \"$escaped_rule_path\"" "$cfg/deep.rules"; then
+	echo 'FAIL: an over-limit glob must produce an exact rule for its deepest representable ancestor'
 	fail=1
 fi
 status=0
 TMPCLEANER_CONF=$cfg/deep.conf sh "$here/tmpcleaner" > /dev/null 2> "$cfg/deep.err" || status=$?
-if [ "$status" -ne 0 ] || [ ! -f "/proc/$deep_pid/cwd/kept" ] || [ -e "$deep_root/unprotected" ]; then
+if [ "$status" -ne 0 ] || [ ! -f "$literal_file" ] || [ -e "$literal_dir/old" ]; then
+	echo 'FAIL: a held 1001-byte literal file must survive while its aged sibling is removed'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || [ ! -f "$escaped_child/kept" ] || [ ! -f "$escaped_parent/old" ] ||
+	[ -e "$escaped_tree/old" ] || ! grep -Fxq "$ancestor_warning $escaped_tree/line?break" "$cfg/deep.err"; then
+	echo 'FAIL: cleanup must protect the substituted subtree, remove its aged sibling and name the ancestor safely'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || [ ! -f "/proc/$deep_pid/cwd/kept" ] || [ -e "$deep_sibling" ]; then
 	echo 'FAIL: a cwd beyond PATH_MAX must keep its aged file while unrelated aged files are removed'
 	fail=1
 fi
