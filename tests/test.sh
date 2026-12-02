@@ -3756,13 +3756,25 @@ if printf '%s\n' "$filter_rules" | grep -Eq '^[DevqQCRf] ' ||
 	echo "FAIL: explicit exclusions must suppress direct cleanup and preserve recursive x rules"
 	fail=1
 fi
+brace_root="$filter_root/{keep,other}"
+mkdir "$brace_root" "$filter_root/keep"
+old "$brace_root/old" "$filter_root/keep/old"
+printf 'd "%s" - - - mM:12h\n' "$brace_root" > "$cfg/root-filter.conf"
+if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
+	[ -e "$brace_root/old" ] || [ ! -f "$filter_root/keep/old" ]; then
+	echo 'FAIL: a d rule must clean only the literal directory containing braces'
+	fail=1
+fi
 # Outside fixtures are never passed to a real cleanup backend, even if validation regresses.
 scope_outside=$(outside_tmpdir tmpcleaner-scope)
 printf 'untouched\n' > "$scope_outside/sentinel"
 ln -s "$scope_outside" "$filter_root/outside"
-for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/glob*" \
-	"$scope_outside" "/tmp/..$scope_outside" "$filter_root/outside"; do
-	printf 'e "%s" - - - amM:12h\n' "$bad_root" > "$cfg/root-filter.conf"
+for bad_rule in "e $filter_root/encoded\\x20root" "e $filter_root/%T" "e $filter_root/glob*" \
+	"e $scope_outside" "e /tmp/..$scope_outside" "e $filter_root/outside" \
+	"e $brace_root" "r $brace_root" "R $brace_root"; do
+	rule_type=${bad_rule%% *}
+	bad_root=${bad_rule#* }
+	printf '%s "%s" - - - amM:12h\n' "$rule_type" "$bad_root" > "$cfg/root-filter.conf"
 	for filter_mode in real dry check rules unfiltered export prefix; do
 		case "$filter_mode" in
 			real) set -- ;;
@@ -3781,7 +3793,7 @@ for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/
 		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
 			! grep -Fq 'cannot safely interpret rule' "$cfg/filter.err" ||
 			[ "$(cat "$scope_outside/sentinel")" != untouched ]; then
-			echo "FAIL: $filter_mode must refuse unsafe rule paths before cleaning ($bad_root)"
+			echo "FAIL: $filter_mode must refuse unsafe $rule_type paths before cleaning ($bad_root)"
 			fail=1
 		fi
 	done

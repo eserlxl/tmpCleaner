@@ -1820,7 +1820,7 @@ filter_rules() {
 				for (i = 1; i <= ntargets; i++) emit($1 " " quoted_target(targets[i], type " glob match") rest)
 				next
 			}
-			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?]/) refuse()
+			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?{}]/) refuse()
 			allowed = allowed_root(path, selected)
 			if (!selected) next
 			if (!allowed) {

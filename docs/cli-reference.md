@@ -101,7 +101,7 @@ when a rule starts cleanup at or below the protected path. This includes `X`
 with an explicit or inherited age. Cleanup rule paths must be absolute and may
 be unquoted or simply single- or double-quoted. `%%` denotes a literal percent.
 Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may contain literal glob
-characters. Recursive `x` exclusions retain their tmpfiles syntax.
+characters, including braces. Recursive `x` exclusions retain their tmpfiles syntax.
 
 Uppercase `X` accepts `*`, `?` and bracket patterns, plus the `%T` and `%b`
 specifiers. A final-component glob can stay in the printed rules when its
@@ -117,8 +117,9 @@ cleanup stops.
 
 Backslash-encoded cleanup roots, unsupported specifiers and ambiguous globs
 stop the run before cleaning (exit 1, or 2 with `--check`/`--check0`). This
-includes brace expansion in `X` and matches that cannot be emitted as literal
-roots. Other glob-capable cleanup types require literal paths.
+includes brace expansion in `X` and aged `x`, and matches that cannot be emitted
+as literal roots. Other glob-capable cleanup types, including `e`, `r`, and `R`,
+require literal paths and reject `*`, `?`, `[`, `{`, and `}`.
 LF and CRLF record endings and ordinary spaces/tabs are accepted. Any remaining
 raw CR, FF or VT byte stops every mode, including in comments or `x`/`X` records;
 generated exclusions use encoded paths and remain supported.
