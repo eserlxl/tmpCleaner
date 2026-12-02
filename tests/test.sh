@@ -6445,38 +6445,44 @@ setdf ' 50%     -'
 preview_root=$(mktemp -d /tmp/tmpcleaner-preview.XXXXXX)
 preview_work=$preview_root/work
 preview_target=$preview_root/target
+preview_report=$preview_work/preview.txt
 mkdir -p "$preview_work" "$preview_target"
 cp "$here/Makefile" "$here/tmpcleaner" "$preview_work/"
 printf 'd %s - - - amM:12h\n' "$preview_target" > "$preview_work/tmpcleaner.conf"
 printf 'stale\n' > "$preview_target/old.txt"
 old "$preview_target/old.txt"
+make_preview() (
+	umask 000
+	CAT_SHIM_OUT=/dev/null make -s -C "$preview_work" preview
+)
+private_preview_report() {
+	[ ! -L "$preview_report" ] && [ -f "$preview_report" ] &&
+		[ "$(stat -c %a "$preview_report")" = 600 ]
+}
+cp "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf"
+ln -s "$preview_root/linked.conf" "$preview_report"
+for preview_status in 0 73; do
+	status=0
+	CLEAN_SHIM_POST_STATUS=$preview_status make_preview > "$preview_root/out" 2> "$preview_root/err" || status=$?
+	if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err" ] ||
+		! cmp -s "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf" ||
+		! grep -Fq "Would remove \"$preview_target/old.txt\"" "$preview_report" ||
+		! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out" ||
+		[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
+		echo "FAIL: make preview (rc=$preview_status) must preserve the link target, publish a private report and print the summary"
+		fail=1
+	fi
+	rm -f "$preview_report"
+done
+ln -s "$preview_target" "$preview_report"
 status=0
-CAT_SHIM_OUT=/dev/null make -s -C "$preview_work" preview \
-	> "$preview_root/out.0" 2> "$preview_root/err.0" || status=$?
-if [ "$status" -ne 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/err.0" ] ||
-	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out.0" ||
-	[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
-	echo "FAIL: make preview (rc=0) must write preview.txt in workdir and print summary line"
-	fail=1
-fi
-rm -f "$preview_work/preview.txt"
-status=0
-CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=73 make -s -C "$preview_work" preview \
-	> "$preview_root/out.73" 2> "$preview_root/err.73" || status=$?
-if [ "$status" -ne 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/err.73" ] ||
-	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out.73" ||
-	[ ! -e "$preview_target/old.txt" ] || [ -e "$here/preview.txt" ]; then
-	echo "FAIL: make preview (rc=73) must succeed, write preview.txt, and print summary line"
-	fail=1
-fi
-rm -f "$preview_work/preview.txt"
-status=0
-CAT_SHIM_OUT=/dev/null CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
-	make -s -C "$preview_work" preview > "$preview_root/out.fail" 2> "$preview_root/err.fail" || status=$?
-if [ "$status" -eq 0 ] || [ ! -f "$preview_work/preview.txt" ] || [ -s "$preview_root/out.fail" ] ||
+CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
+	make_preview > "$preview_root/out.fail" 2> "$preview_root/err.fail" || status=$?
+if [ "$status" -eq 0 ] || ! private_preview_report || [ -s "$preview_root/out.fail" ] ||
+	! grep -Fq 'fatal preview backend error' "$preview_report" ||
 	! grep -Fq 'fatal preview backend error' "$preview_root/err.fail" ||
 	grep -Fq '; see preview.txt' "$preview_root/err.fail" || [ -e "$here/preview.txt" ]; then
-	echo "FAIL: make preview must fail and dump preview.txt to stderr on non-73 backend error"
+	echo "FAIL: make preview must publish a private report and dump it to stderr on non-73 backend error"
 	fail=1
 fi
 rm -rf "$preview_root"

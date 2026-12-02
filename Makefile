@@ -100,10 +100,17 @@ check-package:
 	sh tests/check-package.sh
 
 # 73 is systemd-tmpfiles' status when an unprivileged preview cannot open root-only dirs.
+# Keep the report open across the rename so concurrent previews print their own output.
 preview:
-	@TMPCLEANER_CONF=./tmpcleaner.conf sh ./tmpcleaner --dry-run > preview.txt 2>&1; rc=$$?; \
-	if [ $$rc -ne 0 ] && [ $$rc -ne 73 ]; then cat preview.txt >&2; exit $$rc; fi; \
-	echo "$$(grep '^tmpcleaner: would remove' preview.txt); see preview.txt"
+	@tmp=$$(umask 077; mktemp ./.preview.txt.XXXXXX) || exit 1; \
+	trap 'rm -f -- "$$tmp"' EXIT; \
+	trap 'exit 1' HUP INT TERM; \
+	rc=0; TMPCLEANER_CONF=./tmpcleaner.conf sh ./tmpcleaner --dry-run > "$$tmp" 2>&1 || rc=$$?; \
+	exec < "$$tmp" || exit 1; \
+	mv -fT -- "$$tmp" preview.txt || exit 1; \
+	trap - EXIT; \
+	if [ $$rc -ne 0 ] && [ $$rc -ne 73 ]; then cat >&2; exit $$rc; fi; \
+	echo "$$(grep '^tmpcleaner: would remove'); see preview.txt"
 
 # Warning level and above; notes and style hints stay advisory.
 lint:
