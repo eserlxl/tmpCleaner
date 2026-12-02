@@ -6556,27 +6556,25 @@ grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
 # All internal markdown links and heading anchors in README.md and docs/*.md
 # resolve relative to the containing file's directory, and no doc carries a
 # local-environment path prefix.
-if ! LC_ALL=C awk '
+check_doc_links() {
+	LC_ALL=C awk '
 function slug(s,    out) {
 	out = tolower(s)
 	gsub(/[^a-z0-9_ -]/, "", out)
 	gsub(/ /, "-", out)
 	return out
 }
-function check_file(path,    cmd, line) {
+function check_file(path,    line, status) {
 	if (path in file_exists) return file_exists[path]
-	cmd = "test -e \"" path "\""
-	file_exists[path] = (system(cmd) == 0)
-	if (file_exists[path]) {
-		while ((getline line < path) > 0) {
-			if (match(line, /^#{1,6}[ \t]+/)) {
-				sub(/^#{1,6}[ \t]+/, "", line)
-				sub(/[ \t]+#*[ \t]*$/, "", line)
-				headings[path, slug(line)] = 1
-			}
+	while ((status = (getline line < path)) > 0) {
+		if (match(line, /^#{1,6}[ \t]+/)) {
+			sub(/^#{1,6}[ \t]+/, "", line)
+			sub(/[ \t]+#*[ \t]*$/, "", line)
+			headings[path, slug(line)] = 1
 		}
-		close(path)
 	}
+	close(path)
+	file_exists[path] = (status == 0)
 	return file_exists[path]
 }
 {
@@ -6618,9 +6616,25 @@ END {
 	}
 	exit bad ? 1 : 0
 }
-' "$here/README.md" "$here"/docs/*.md; then
+	' "$@"
+}
+check_doc_links "$here/README.md" "$here"/docs/*.md || fail=1
+
+doc_dir="$cfg/reader's \$HOME checkout"
+doc_target='guide "$draft".md'
+doc_readme=$doc_dir/README.md
+mkdir "$doc_dir"
+printf '# First heading\n' > "$doc_dir/$doc_target"
+printf '[guide](%s#first-heading)\n[empty](empty.md)\n' "$doc_target" > "$doc_readme"
+
+# Check the same link before and after its empty target exists.
+if doc_out=$(check_doc_links "$doc_readme") ||
+	[ "$doc_out" != "FAIL: broken markdown link in $doc_readme:2: empty.md -> $doc_dir/empty.md" ]; then
+	echo 'FAIL: documentation check must report the missing target'
 	fail=1
 fi
+: > "$doc_dir/empty.md"
+check_doc_links "$doc_readme" || fail=1
 
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"
