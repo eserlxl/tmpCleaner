@@ -6078,6 +6078,35 @@ cmp -s "$nodiff_path/tmpcleaner.conf.new" "$here/tmpcleaner.conf" || {
 	echo "FAIL: edited reinstall without diffutils should create tmpcleaner.conf.new matching shipped file"
 	fail=1
 }
+
+# A failed checksum must leave the edited config, saved default and pending merge intact.
+cat > "$nodiff_shims/sha256sum" <<SHIM
+#!/bin/sh
+case "\$SHA256SUM_SHIM_FAIL" in
+	all) exit 1 ;;
+	empty) exit 0 ;;
+esac
+# The selected input reports failure even though it produced a digest.
+"$(command -v sha256sum)" "\$@" || exit 1
+[ ! /dev/stdin -ef "\$SHA256SUM_SHIM_FAIL" ]
+SHIM
+chmod +x "$nodiff_shims/sha256sum"
+checksum_expected=$confdir/checksum-expected
+cp -R "$nodiff_path" "$checksum_expected"
+printf '# Previous default\n' > "$checksum_expected/tmpcleaner.conf.default"
+printf '# Pending merge\n' > "$checksum_expected/tmpcleaner.conf.new"
+for checksum_fail in "$nodiff_path/tmpcleaner.conf" "$nodiff_path/tmpcleaner.conf.default" \
+	"$confsource/tmpcleaner.conf" all empty; do
+	cp -R "$checksum_expected/." "$nodiff_path"
+	status=0
+	conf_log=$(SHA256SUM_SHIM_FAIL="$checksum_fail" PATH="$nodiff_shims:$PATH" make -s -C "$confsource" install-conf \
+		DESTDIR="$nodiff_dest" CONFDIR='/target [safe]' 2>&1) || status=$?
+	if [ "$status" -eq 0 ] || ! printf '%s\n' "$conf_log" | grep -Fq 'cannot compute checksum' ||
+		! diff -r "$checksum_expected" "$nodiff_path" >/dev/null; then
+		echo "FAIL: checksum failure ($checksum_fail) should abort the upgrade and preserve the config files"
+		fail=1
+	fi
+done
 [ -z "$(find "$confsource" -mindepth 1 ! -name Makefile ! -name tmpcleaner.conf -print -quit)" ] || {
 	echo "FAIL: config install should not create files in the source directory"
 	fail=1

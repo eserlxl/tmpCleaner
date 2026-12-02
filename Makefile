@@ -88,16 +88,30 @@ endif
 
 install-conf:
 	$(call check_install_paths,$(local_config_paths) $(if $(filter install,$(parent_goal) $(MAKECMDGOALS)),$(program_paths)))
-	@install -dm755 -- $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.d)
-	@c=$(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf); \
-	if [ ! -e "$$c" ] || { [ -e "$$c.default" ] && [ "$$(sha256sum < "$$c")" = "$$(sha256sum < "$$c.default")" ]; } || [ "$$(sha256sum < tmpcleaner.conf)" = "$$(sha256sum < "$$c")" ]; then \
-		$(install_file) -m644 -- tmpcleaner.conf "$$c" && \
-		$(install_file) -m644 -- tmpcleaner.conf "$$c.default"; \
-	else \
-		$(install_file) -m644 -- tmpcleaner.conf "$$c.new" && \
-		$(install_file) -m644 -- tmpcleaner.conf "$$c.default" && \
-		echo "Notice: $$c has local changes; new defaults installed as $$c.new (please merge)" && \
-		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$c.new" || true; }; \
+	@c=$(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf); dest=$$c; \
+	checksum() { \
+		sum=$$(sha256sum < "$$1") && [ -n "$$sum" ] || { \
+			printf 'make: cannot compute checksum for %s\n' "$$1" >&2; return 1; \
+		}; \
+		printf '%s\n' "$$sum"; \
+	}; \
+	if [ -e "$$c" ]; then \
+		live_sum=$$(checksum "$$c") || exit 1; \
+		default_sum=; \
+		if [ -e "$$c.default" ]; then \
+			default_sum=$$(checksum "$$c.default") || exit 1; \
+		fi; \
+		if [ "$$live_sum" != "$$default_sum" ]; then \
+			shipped_sum=$$(checksum tmpcleaner.conf) || exit 1; \
+			if [ "$$live_sum" != "$$shipped_sum" ]; then dest=$$c.new; fi; \
+		fi; \
+	fi; \
+	install -dm755 -- "$$c.d" && \
+	$(install_file) -m644 -- tmpcleaner.conf "$$dest" && \
+	$(install_file) -m644 -- tmpcleaner.conf "$$c.default" && \
+	if [ "$$dest" != "$$c" ]; then \
+		echo "Notice: $$c has local changes; new defaults installed as $$dest (please merge)" && \
+		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$dest" || true; }; \
 	fi
 
 uninstall:
