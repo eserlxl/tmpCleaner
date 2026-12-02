@@ -46,7 +46,7 @@ change it; see [configuration.md](configuration.md).
 | A 3-day-old file a running process holds open | Kept | It is in use |
 | A 3-day-old file in `/tmp/build` while a running shell works there | Kept | Everything under a process's current directory is in use (a process working in `/tmp` itself does not count) |
 | An idle 3-day-old file in `/tmp/job` while a live process declares `TMPDIR=/tmp/job` | Kept with `TMPCLEANER_PROTECT_TMPDIR=1` if the directory owner matches the process's real UID | The opt-in treats the directory like an in-use working directory; unset keeps the usual age behavior |
-| A 3-day-old socket a running server listens on | Kept | It is listed in `/proc/net/unix` |
+| A 3-day-old socket a running server listens on | Kept | The server still holds the listener, even if it has changed network namespaces |
 | `/tmp/.X11-unix/X0` | Kept | Excluded by `tmpcleaner.conf` |
 
 ## Never deleted
@@ -58,7 +58,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 | Files in use | Executables of running processes, files a running process holds open, memory-mapped files such as loaded libraries | Each one gets its own exclusion, read from `/proc` just before the run |
 | Directories in use | Everything inside a directory a running process works in (its current directory) or uses as its root directory (chrooted or containerized processes), including files and directories reached through bind mounts | Same scan; a process working in `/tmp` itself does not keep all of `/tmp` |
 | Live processes' TMPDIR directories (opt-in) | A directory strictly below `/tmp` named by a live process's absolute `TMPDIR`, owned by that process's real UID, and everything below it | With `TMPCLEANER_PROTECT_TMPDIR=1`, readable process environments are scanned and directories resolved inside each process's root; directories owned by another UID, bare `/tmp`, relative paths, paths escaping `/tmp` and non-directories add no protection ([configuration](configuration.md#protect-live-jobs-tmpdir-directories)) |
-| Unix sockets that are still in use | Sockets listed in `/proc/net/unix` of any network namespace | A server may sit idle on its socket longer than the age limit |
+| Unix sockets that are still in use | Filesystem sockets where a service listens, including services in other network namespaces | A server may sit idle on its socket longer than the age limit |
 | Marked job directories | `/tmp/<a>` or `/tmp/<a>/<b>` holding a regular `.tmpcleaner-keep` file | Scanned before each run; kept until the marker is removed or its modification age reaches the opt-in `TMPCLEANER_MARKER_AGE` (symlinks are ignored; a regular marker directly in `/tmp` or at depth 4–6 keeps nothing and warns `tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: PATH` on stderr for up to 5 paths, then `tmpcleaner: ... and N more`) |
 | X11/ICE socket dirs and X lock files | `/tmp/.X11-unix`, `/tmp/.ICE-unix`, `/tmp/.XIM-unix`, `/tmp/.font-unix`, `/tmp/.Test-unix`, `/tmp/.X0-lock`, ... | `x` rules in `tmpcleaner.conf` |
 | Private service `/tmp` dirs | systemd `PrivateTmp` dirs (`/tmp/systemd-private-*`), `/tmp/snap-private-tmp` | `x` rules in `tmpcleaner.conf` |
@@ -66,6 +66,13 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 | Package and local `tmpfiles.d` exclusions | Any other `/tmp` exclusion (`x` or `X` rule, except a bare `/tmp`) shipped by installed packages or local overrides in `tmpfiles.d` | Read from `systemd-tmpfiles --cat-config` at every run |
 | Your exclusions | `x` lines you add to `/etc/tmpcleaner/tmpcleaner.conf` | See [How to keep something](#how-to-keep-something) |
 | Other mounts | Anything on a different mount below `/tmp` | Cleaning stays on the `/tmp` filesystem |
+
+tmpcleaner reads the Unix socket table through a process in each visible network
+namespace. A server can keep its listening descriptor after the last process
+leaves the namespace where it bound the socket. If an open descriptor could
+belong to a Unix socket missing from those tables, tmpcleaner keeps every
+socket pathname it finds on the `/tmp` filesystem for that run. This can also
+keep stale socket files until a later run.
 
 ### Limits
 

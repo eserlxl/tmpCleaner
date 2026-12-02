@@ -917,8 +917,9 @@ in_use() {
 			close(file)
 			RS = saved
 			for (k = 1; k <= n; k++) {
-				if (substr(name[k], 1, 1) != "/") continue
 				real = (inode[k] in holders)
+				if (real) listed_socket[inode[k]] = 1
+				if (substr(name[k], 1, 1) != "/") continue
 				count = split(real ? holders[inode[k]] : task, who, " ")
 				for (h = 1; h <= count; h++) {
 					path = who[h] "/root" name[k]
@@ -945,6 +946,24 @@ in_use() {
 			}
 			if (queued) verify(args, "socket")
 			return got == 0
+		}
+		# Unix sockets report scm_fds in fdinfo on kernels that expose it.
+		# A descriptor can be closed and reused between stat and this read.
+		function unix_fdinfo(inode, file, info, got) {
+			file = socket_fd[inode]
+			sub(/\/fd\//, "/fdinfo/", file)
+			got = (getline info < file)
+			close(file)
+			if (got <= 0 || !index(info, "\nino:\t" inode "\n")) return -1
+			return index(info, "\nscm_fds:") != 0
+		}
+		function unlisted_unix_socket(inode) {
+			for (inode in socket_fd)
+				if (!(inode in listed_socket) && unix_fdinfo(inode) != 0) return 1
+			# Trust a missing scm_fds field only if a known Unix socket has it.
+			for (inode in listed_socket)
+				if (unix_fdinfo(inode) == 1) return 0
+			return 1
 		}
 		# A shell word for s: single quotes, with each quote as '\''.
 		function quote(s, parts, n, i, word) {
@@ -1007,6 +1026,7 @@ in_use() {
 			if (parts[6] == "root" && parts[5] != pid) workers[pid]++
 			if (id[1] == tmpdev) want(id[2], pid)
 			else if ($0 ~ / socket$/ && parts[6] == "fd") {
+				socket_fd[id[2]] = id[3]
 				task = id[3]
 				sub(/\/fd\/[0-9]+$/, "", task)
 				view = namespace[task] SUBSEP rootlink[task]
@@ -1062,15 +1082,27 @@ in_use() {
 			}
 			check_visibility()
 			if (failed) exit 1
-			if (!nwanted) exit
+			# A socket fd can outlive the last member of its network namespace.
+			# Without its table the fd inode cannot identify the filesystem node.
+			for (inode in socket_fd)
+				if (!(inode in listed_socket)) { unlisted = 1; break }
+			if (!nwanted && !unlisted) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = "find /tmp -ignore_readdir_race -xdev -printf \"%i %p\\0\" 2>/dev/null"
+			if (unlisted) sub(/%i/, "%y%i", cmd)
+			inode_start = unlisted ? 2 : 1
+			keep_sockets = -1
 			while ((cmd | getline line) > 0) {
 				n = index(line, " ")
-				inode = substr(line, 1, n - 1)
+				inode = substr(line, inode_start, n - inode_start)
 				path = substr(line, n + 1)
 				if (path == "/tmp") walked = 1
 				if (inode in wanted) emit(path, inode)
+				else if (substr(line, 1, 1) == "s") {
+					# Inspect fdinfo once, only if a socket pathname needs the fallback.
+					if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
+					if (keep_sockets) emit(path, inode)
+				}
 			}
 			status = close(cmd)
 			# Preserve partial-walk evidence across the pipeline and strict exits.

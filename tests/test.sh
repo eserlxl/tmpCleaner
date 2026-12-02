@@ -3992,6 +3992,38 @@ if [ "$chrootsock_running" = 1 ] || [ "$sockbatch_running" = 1 ]; then
 		fail=1
 	}
 fi
+# The sole member leaves the namespace where it bound the listener. Run the
+# cleaner and a new client in its new namespace, with the same view of /tmp.
+if command -v python3 >/dev/null && unshare -rn true 2>/dev/null; then
+	sock_root=$(mktemp -d "$dir/netns.XXXXXX")
+	printf 'd %s - - - amM:12h\n' "$sock_root" > "$cfg/netns.conf"
+	touch "$sock_root/old"
+	old "$sock_root/old"
+	if ! TMPCLEANER_CONF=$cfg/netns.conf FIND_SHIM_ROOT=$sock_root unshare -rn python3 - "$here/tmpcleaner" "$sock_root/listener" <<'PY'
+import os, socket, subprocess, sys
+cleaner, path = sys.argv[1:]
+os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(path)
+    listener.listen()
+    os.utime(path, (1, 1))
+    os.unshare(os.CLONE_NEWNET)
+    subprocess.run(["sh", cleaner], check=True)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(path)
+PY
+	then
+		echo 'FAIL: a new client must reach the aged listener after its last namespace member leaves'
+		fail=1
+	fi
+	if [ -e "$sock_root/old" ]; then
+		echo 'FAIL: protecting a listener after a namespace change must still clean old files'
+		fail=1
+	fi
+	rm -rf "$sock_root"
+else
+	echo 'SKIP: listener after network namespace change (python3 or unshare -rn is unavailable)'
+fi
 for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
 	shim_rules=$(shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
