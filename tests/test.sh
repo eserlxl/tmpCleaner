@@ -6766,9 +6766,10 @@ printf 'x %s/e/kept\n' "$count_root" >> "$cfg/count.conf"
 count_nested=$count_root/overlap/nested
 mkdir -p "$count_nested"
 ln -s . "$count_root/alias"
+count_held=$count_nested/'o*d'
 printf '12345' > "$count_nested/old"
 ln "$count_nested/old" "$count_nested/hard"
-old "$count_nested/old"
+old "$count_nested/old" "$count_held"
 printf 'd %s/overlap/ - - - amM:12h\nD %s/overlap//nested/ - - - amM:12h\n' "$count_root" "$count_root" >> "$cfg/count.conf"
 printf 'd %s/alias/overlap/nested - - - amM:12h\n' "$count_root" >> "$cfg/count.conf"
 # The shim unlinks this one-byte symlink, reached only as a rule's final component.
@@ -6776,9 +6777,9 @@ ln -s e "$count_root/link"
 printf 'r %s/alias/link\n' "$count_root" >> "$cfg/count.conf"
 printf 'tmpcleaner: removed: %s\n' "$count_nested/old" "$count_nested/hard" "$count_root/link" >> "$cfg/count.expected"
 if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run "--prefix=$count_root/alias/overlap" \
-	>/dev/null 2> "$cfg/count.log" ||
+	3< "$count_held" >/dev/null 2> "$cfg/count.log" ||
 	! grep -Fxq 'tmpcleaner: would remove 2 files and 0 directories (about 10 bytes)' "$cfg/count.log"; then
-	echo 'FAIL: preview sizes must match the paths reported through a symlinked parent'
+	echo 'FAIL: the aliased preview must count only the two eligible siblings of the held file'
 	fail=1
 fi
 count_files=10 count_dirs=0
@@ -6814,7 +6815,7 @@ fi
 printf 'tmpcleaner: %s files and %s directories disappeared during the run\n' "$count_files" "$count_dirs" >> "$cfg/count.expected"
 status=0
 TMPDIR=$count_root/d- TMPCLEANER_CONF=$cfg/count.conf TMPCLEANER_LIST=1 TMPCLEANER_METRICS=$cfg/count.prom \
-	CLEAN_SHIM_POST_UNLINK=$count_root/link sh "$here/tmpcleaner" > "$cfg/count.out" 2> "$cfg/count.log" || status=$?
+	CLEAN_SHIM_POST_UNLINK=$count_root/link sh "$here/tmpcleaner" 3< "$count_held" > "$cfg/count.out" 2> "$cfg/count.log" || status=$?
 LC_ALL=C sort "$cfg/count.expected" > "$cfg/count.expected-sorted"
 LC_ALL=C sort "$cfg/count.log" > "$cfg/count.actual-sorted"
 if [ "$status" -ne 0 ] || [ -s "$cfg/count.out" ] ||
@@ -6822,8 +6823,8 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/count.out" ] ||
 	! grep -Fxq "tmpcleaner_removed_files $count_files" "$cfg/count.prom" ||
 	! grep -Fxq "tmpcleaner_removed_directories $count_dirs" "$cfg/count.prom" ||
 	! grep -Fxq 'tmpcleaner_removed_bytes 11' "$cfg/count.prom" ||
-	[ ! -e "$count_root/d!/old" ] || [ ! -e "$count_root/e/kept" ]; then
-	echo 'FAIL: age-cleanup types must have exact deduplicated counts, listings and metrics'
+	[ ! -f "$count_held" ] || [ ! -e "$count_root/d!/old" ] || [ ! -e "$count_root/e/kept" ]; then
+	echo 'FAIL: overlapping cleanup roots must keep the held child and report exact deduplicated removals'
 	fail=1
 fi
 while IFS= read -r count_line; do
@@ -6836,8 +6837,9 @@ while IFS= read -r count_line; do
 done < "$cfg/count.expected"
 rm -rf "$count_root" "$cfg/count-source"
 
-# Scratch paths are literal even with glob and control bytes inside the cleaned tree.
+# TMPDIR reaches scratch through a symlink. Its physical name can contain glob and control bytes.
 # The single-quoted root also exercises the removal-count parser.
+ln -s "$dir" "$cfg/scratch-alias"
 for scratch_name in . 'scratch[ab]' 'scratch*?' "$(printf 'scratch\001\t\nend')"; do
 	dir3=$(mktemp -d "$dir/scratch.XXXXXX")
 	scratch_dir=$dir3/$scratch_name
@@ -6845,14 +6847,18 @@ for scratch_name in . 'scratch[ab]' 'scratch*?' "$(printf 'scratch\001\t\nend')"
 	printf "d '%s' - - - amM:0\\n" "$dir3" > "$cfg/conf3"
 	touch "$dir3/f"
 	status=0
-	scratch_log=$(TMPDIR=$scratch_dir TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 sh "$here/tmpcleaner" 2>&1) || status=$?
+	scratch_log=$(TMPDIR=$cfg/scratch-alias/${dir3##*/}/$scratch_name TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 \
+		TMPCLEANER_METRICS=$cfg/scratch.prom sh "$here/tmpcleaner" 2>&1) || status=$?
 	if [ "$status" -ne 0 ] || [ "$scratch_log" != 'tmpcleaner: 1 files and 0 directories disappeared during the run' ] ||
-		[ -e "$dir3/f" ] || [ -n "$(find "$scratch_dir" -mindepth 1 -print -quit)" ]; then
-		echo "FAIL: the run must preserve scratch state, count the removed file, and leave no scratch files"
+		! grep -Fxq 'tmpcleaner_counts_available 1' "$cfg/scratch.prom" ||
+		! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/scratch.prom" ||
+		[ -e "$dir3/f" ] || [ ! -d "$scratch_dir" ] || [ -n "$(find "$scratch_dir" -mindepth 1 -print -quit)" ]; then
+		echo 'FAIL: a zero-age run with a symlinked TMPDIR must publish complete counts and leave no scratch files'
 		fail=1
 	fi
-	rm -rf "$dir3" "$cfg/conf3"
+	rm -rf "$dir3" "$cfg/conf3" "$cfg/scratch.prom"
 done
+rm -f "$cfg/scratch-alias"
 
 # NUL removal listings preserve hostile bytes, directories and overlapping roots.
 list_root=$(mktemp -d "$dir/list-nul.XXXXXX")

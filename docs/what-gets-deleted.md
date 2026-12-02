@@ -112,7 +112,11 @@ keep stale socket files until a later run.
 
 - Only `/tmp` is touched; `/var/tmp` keeps the distribution's defaults.
 - Anything on a different mount below `/tmp` is skipped.
-- Symlinks are never followed, so nothing outside `/tmp` is reached through one.
+- Cleanup walks skip symlink targets they encounter. A configured cleanup root
+  can have a symlinked parent if the root resolves inside `/tmp`. In that case,
+  tmpCleaner generates exclusions for the same children under both spellings.
+  An open file stays while an eligible sibling can be cleaned. The cleaner's
+  own scratch directory is also protected when `TMPDIR` uses a symlink.
 - The distribution's own `systemd-tmpfiles-clean.timer` applies its own `/tmp`
   age (10 days on Arch) and ignores tmpCleaner's exclusions and in-use
   protection, so a kept path lasts at most that long. `tmpcleaner.conf` is not
