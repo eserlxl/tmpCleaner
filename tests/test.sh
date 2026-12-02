@@ -159,9 +159,6 @@ if [ "\$1" = /proc ]; then
 	exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
 fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
-	walk:"/tmp -ignore_readdir_race -xdev -printf"*|walk:"/tmp -xdev -printf"*) exit 1 ;;
-	walk-partial:"/tmp -ignore_readdir_race -xdev -printf"*|walk-partial:"/tmp -xdev -printf"*) "$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0'; exit 1 ;;
-	walk-killed:"/tmp -ignore_readdir_race -xdev -printf"*|walk-killed:"/tmp -xdev -printf"*) "$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0'; kill -KILL \$\$ ;;
 	snapshot-before-partial:*"-fprintf"*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
 	snapshot-after-partial:*"-samefile"*)
 		case "\$*" in
@@ -169,8 +166,8 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 			*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
-	markers-partial:*"-mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
-	markers-warn-fail:*"-maxdepth 6 -name .tmpcleaner-keep"*) exit 2 ;;
+	markers-partial:*"-maxdepth 3 "*"-name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
+	markers-warn-fail:*"-maxdepth 6 "*"-name .tmpcleaner-keep"*) exit 2 ;;
 	killed:/proc/self/ns/mnt*) "$(command -v find)" /proc/self/ns/mnt -maxdepth 0 -type l -printf '%p\0%l\0'; kill -KILL \$\$ ;;
 	netns-fallback:/proc/self/ns/mnt*)
 		for arg do
@@ -190,19 +187,29 @@ if [ "\$1" = /tmp ]; then
 	shift
 	walk_root=/tmp
 	case "\$*" in
-		*"-xdev -printf"*)
+		*"-printf %D:%i %y %p\0")
+			case "\${FIND_SHIM_FAIL:-}" in
+				walk) exit 1 ;;
+				walk-partial|walk-killed)
+					"$(command -v find)" /tmp -maxdepth 0 -printf '%D:%i %y %p\0'
+					[ "\$FIND_SHIM_FAIL" != walk-killed ] || kill -KILL \$\$
+					exit 1 ;;
+			esac
 			walk_root=\${FIND_SHIM_ROOT:-/tmp}
 			if [ "\$walk_root" != /tmp ]; then
-				"$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0' || exit \$?
+				"$(command -v find)" /tmp -maxdepth 0 -printf '%D:%i %y %p\0' || exit \$?
+			fi
+			if [ -n "\${FIND_SHIM_FOREIGN_PATH:-}" ]; then
+				# Keep the held inode number, but report it on a different device.
+				device=\$($(command -v stat) -c %d /tmp)
+				set -- -nowarn -path "\$FIND_SHIM_FOREIGN_PATH" -printf "\$((device + 1)):%i %y %p\0" -o "\$@"
 			fi ;;
-		*"-xdev -mindepth 2 -maxdepth 3 -name .tmpcleaner-keep"*)
+		*"-maxdepth 3 "*"-name .tmpcleaner-keep"*)
 			walk_root=\${FIND_SHIM_ROOT:-/tmp}
-			# Start at depth one so the host marker can be pruned. A fixture
-			# root is already one level below /tmp, so its maximum is two.
+			# A fixture root is already one level below /tmp.
 			previous=
 			for arg do
 				case "\$previous" in
-					-mindepth) arg=1 ;;
 					-maxdepth) [ "\$walk_root" = /tmp ] || arg=2 ;;
 				esac
 				previous=\$arg
@@ -1181,6 +1188,7 @@ raw_cwd=$raw_root/cwd
 raw_tmp="$raw_root/tmp${nl}"
 mkdir -p "$raw_cwd" "$raw_tmp"
 printf 'unchanged\n' > "$raw_open"
+ln "$raw_open" "$raw_root/other-device"
 printf 'unchanged\n' > "$raw_root/closed"
 printf 'unchanged\n' > "$raw_root/static"
 printf 'd %s - - - 12h\nx %s/static\n' "$raw_root" "$raw_root" > "$cfg/raw.conf"
@@ -1193,7 +1201,7 @@ until [ "$(readlink "/proc/$raw_pid/cwd")" = "$raw_cwd" ] && [ "/proc/$raw_pid/f
 	sleep 0.01
 done
 status=0
-TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
+FIND_SHIM_FOREIGN_PATH=$raw_root/other-device TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
 	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-in-use0 > "$cfg/raw.out" 2> "$cfg/raw.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/raw.err" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
 	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root LC_ALL=C awk '
@@ -1209,7 +1217,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/raw.err" ] || [ -e "$cfg/raw.prom" ] || [ -
 	fail=1
 fi
 status=0
-TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
+FIND_SHIM_FOREIGN_PATH=$raw_root/other-device TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
 	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-holders0 > "$cfg/holders.out" 2> "$cfg/holders.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/holders.err" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
 	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root RAW_PID=$raw_pid LC_ALL=C awk '
@@ -1232,6 +1240,10 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/holders.err" ] || [ -e "$cfg/raw.prom" ] ||
 	' "$cfg/holders.out" ||
 	[ "$(tail -c 1 "$cfg/holders.out" | od -An -tu1 | tr -d ' ')" != 0 ]; then
 	echo 'FAIL: --print-holders0 must emit byte-sorted PATH\0PIDS\0 pairs with holder PID and no scratch paths'
+	fail=1
+fi
+if grep -Fzxq -- "$raw_root/other-device" "$cfg/raw.out" "$cfg/holders.out"; then
+	echo 'FAIL: a matching inode on another device must not acquire the held path or PID'
 	fail=1
 fi
 for raw_file in "$raw_open" "$raw_root/closed" "$raw_root/static"; do
@@ -3567,22 +3579,23 @@ here=$1 dir=$2 cfg=$3
 # user namespace. All holders for the mount checks are in this shell's tree.
 export FIND_SHIM_TEST_PID=$$
 root=$dir/mount-roots
-mkdir -p "$root/tmpfs" "$root/source" "$root/bind-dir"
+bind_dir="$dir/bind.[ab]"
+mkdir -p "$root/tmpfs" "$root/source" "$bind_dir" "$dir/bind.a"
 touch "$root/source/file" "$root/bind-file"
 mount --make-rprivate /
-# A mount at /tmp itself is allowed; only nested mountpoints are boundaries.
-mount --bind /tmp /tmp
+# Keep any existing submounts, including locked ones, when mounting /tmp itself.
+mount --rbind /tmp /tmp
 mount -t tmpfs tmpfs "$root/tmpfs"
 printf 'held\n' > "$root/tmpfs/held"
 touch -d '13 hours ago' "$root/tmpfs/held"
 exec 3< "$root/tmpfs/held"
-mount --bind "$root/source" "$root/bind-dir"
+mount --bind "$root/source" "$bind_dir"
 mount --bind "$root/source/file" "$root/bind-file"
 escaped="$root/space $(printf '\t\nx')\040"
 mkdir "$escaped"
 mount -t tmpfs tmpfs "$escaped"
 ln -s "$escaped" "$root/escaped-alias"
-for path in "$root/tmpfs" "$root/tmpfs/missing/deeper" "$root/bind-dir" "$root/bind-file" "$root/escaped-alias"; do
+for path in "$root/tmpfs" "$root/tmpfs/missing/deeper" "$bind_dir" "$root/bind-file" "$root/escaped-alias"; do
 	printf 'd %s - - - amM:12h\n' "$path" > "$cfg/mount.conf"
 	for mode in real dry check rules raw; do
 		case "$mode" in
@@ -3606,8 +3619,22 @@ printf 'd /tmp - - - 12h\nx %s/tmpfs\n' "$root" > "$cfg/mount.conf"
 TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out"
 grep -Fxq "x $root/tmpfs" "$cfg/mount.out"
 [ "$(cat "$root/tmpfs/held")" = held ]
+exec 4< "$bind_dir/file"
+TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/mount.out"
+if ! grep -Fzxq "$root/source/file" "$cfg/mount.out" ||
+	grep -Fzxq -e "$bind_dir/file" -e "$root/bind-file" "$cfg/mount.out"; then
+	echo 'FAIL: only the backing path of a held bind-mounted file belongs in the inode inventory'; exit 1
+fi
+mkdir "$root/source/deep"
+touch "$root/source/.tmpcleaner-keep" "$root/source/deep/.tmpcleaner-keep" "$dir/bind.a/.tmpcleaner-keep"
+TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-markers0 > "$cfg/mount.out" 2> "$cfg/mount.err"
+if ! grep -Fzxq "$dir/bind.a" "$cfg/mount.out" || grep -Fzxq "$bind_dir" "$cfg/mount.out" ||
+	grep -Fq "$bind_dir/deep/.tmpcleaner-keep" "$cfg/mount.err"; then
+	echo 'FAIL: both marker walks must prune the literal bind mount and scan its sibling'; exit 1
+fi
+rm -f "$root/source/.tmpcleaner-keep" "$root/source/deep/.tmpcleaner-keep" "$dir/bind.a/.tmpcleaner-keep"
 mkdir -p "$root/parent/submount"
-mount -t tmpfs tmpfs "$root/parent/submount"
+mount --bind "$root/source" "$root/parent/submount"
 bad_nested="$root/parent/submount/$(printf 'bad\nname')"
 touch -d '13 hours ago' "$bad_nested" "$root/parent/submount" "$root/parent"
 printf 'd %s - - - amM:12h\n' "$root/parent" > "$cfg/mount.conf"
@@ -3636,12 +3663,54 @@ printf 'kept\0%s\0kept\0%s\0' "$root/parent" "$root/parent/submount" > "$cfg/mou
 [ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
 	cat "$cfg/mount.err"; echo "FAIL: --check0 must keep nested mountpoints without walking their foreign entries"; exit 1
 }
+touch "$root/source/disappears"
+CLEAN_SHIM_POST_UNLINK=$root/source/disappears TMPCLEANER_LIST=nul TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" > "$cfg/mount.out" 2> "$cfg/mount.err"
+if [ -e "$root/source/disappears" ] || [ -s "$cfg/mount.out" ]; then
+	echo 'FAIL: removing a file behind a bind mount must not produce a removal record'; exit 1
+fi
 MOUNT_TEST
 if unshare -rm true 2>/dev/null; then
 	if ! unshare -rm sh "$cfg/mount-roots.sh" "$here" "$dir" "$cfg"; then fail=1; fi
 else
 	echo 'SKIP: nested mount roots (unshare -rm is not permitted or unavailable)'
 fi
+rm -rf "$dir/bind.[ab]" "$dir/bind.a"
+# Exercise both marker depths and literal mount names without a mount namespace.
+marker_mount="$dir/scan.[ab]"
+marker_sibling=$dir/scan.a
+escaped_mount="$dir/scan' \\040$tab$nl"
+mkdir -p "$marker_mount/deep" "$marker_sibling" "$escaped_mount"
+touch "$marker_mount/.tmpcleaner-keep" "$marker_mount/deep/.tmpcleaner-keep" \
+	"$marker_sibling/.tmpcleaner-keep" "$escaped_mount/.tmpcleaner-keep"
+ln "$dir/open a%b.txt" "$marker_mount/held"
+ln "$dir/open a%b.txt" "$marker_sibling/held"
+printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
+	"2 1 0:1 /source $marker_mount rw - tmpfs tmpfs rw" \
+	"3 1 0:1 /file $dir/scan'\040\134040\011\012/.tmpcleaner-keep rw - tmpfs tmpfs rw" > "$cfg/mount.walks"
+printf 'd /tmp - - - 12h\n' > "$cfg/mount.conf"
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" --print-in-use0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
+	! grep -Fzxq "$marker_sibling/held" "$cfg/mount.out" || grep -Fzxq "$marker_mount/held" "$cfg/mount.out"; then
+	echo 'FAIL: the inode walk must prune a same-device mount and retain its literal sibling'
+	fail=1
+fi
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
+	! grep -Fzxq "$marker_sibling" "$cfg/mount.out" || grep -Fzxq "$marker_mount" "$cfg/mount.out" ||
+	! ESCAPED=$escaped_mount LC_ALL=C awk 'BEGIN { RS = "\0" } $0 == ENVIRON["ESCAPED"] { exit 1 }' "$cfg/mount.out" ||
+	grep -Fq "$marker_mount/deep/.tmpcleaner-keep" "$cfg/mount.err"; then
+	echo 'FAIL: marker walks must skip literal nested directories and file mountpoints'
+	fail=1
+fi
+printf '4 1 0:1 /source %s rw - tmpfs tmpfs rw\n' "$dir" >> "$cfg/mount.walks"
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
+	grep -Fzxq "$marker_sibling" "$cfg/mount.out"; then
+	echo 'FAIL: the active marker walk must prune a mount immediately below /tmp'
+	fail=1
+fi
+rm -rf "$marker_mount" "$marker_sibling" "$escaped_mount" "$cfg/mount.walks"
 # Every check_entries() find walk passes -xdev on checked directories.
 xdev_root=$(mktemp -d "$dir/check-xdev.XXXXXX")
 xdev_dir=$xdev_root/target
@@ -3664,16 +3733,27 @@ if [ "$status" -ne 0 ] || [ "$xdev0_out" != "removed $xdev_dir " ] || [ -s "$cfg
 	fail=1
 fi
 rm -rf "$xdev_root" "$cfg/xdev.conf" "$cfg/xdev.err"
-# Checking a path at or below a nested /tmp mountpoint must skip foreign find walks and answer kept.
-nested_sim=$(mktemp -d "$dir/nested-check.XXXXXX")
+# Simulate a mount on the same filesystem even when mount namespaces are unavailable.
+nested_tree=$(mktemp -d "$dir/nested-check.XXXXXX")
+nested_sim=$nested_tree/parent
 mkdir -p "$nested_sim/submount/priv" "$nested_sim/submount/dir" "$nested_sim/submount/locked"
 touch "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/priv/child"
 old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/dir" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv" "$nested_sim/submount/locked" "$nested_sim/submount" "$nested_sim"
 chmod 111 "$nested_sim/submount/priv"
 chmod 000 "$nested_sim/submount/locked"
-printf 'd %s - - - amM:12h\n' "$nested_sim" > "$cfg/nested-check.conf"
+printf 'd %s - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
 awk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; next } { print }' \
 	/proc/self/mountinfo > "$cfg/mount.nested"
+touch "$nested_tree/.tmpcleaner-keep"
+printf '999 1 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$nested_tree" >> "$cfg/mount.nested"
+status=0
+check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check "$nested_sim/plain" 2> "$cfg/nested.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $nested_sim/plain" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/nested.err"; then
+	echo 'FAIL: a mounted marker file must neither protect its parent nor be reported as expired'
+	fail=1
+fi
 for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child"; do
 	status=0
 	check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
@@ -3685,10 +3765,17 @@ for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_s
 	fi
 done
 status=0
-printf '%s\0%s\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" |
+check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check "$nested_sim" 2> "$cfg/nested.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $nested_sim" ]; then
+	echo 'FAIL: checking the mount parent must keep it without reading foreign entries'
+	fail=1
+fi
+status=0
+printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim" |
 	MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
 	sh "$here/tmpcleaner" --check0 > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
-printf 'removed\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" > "$cfg/nested.expected"
+printf 'removed\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim" > "$cfg/nested.expected"
 if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
 	echo "FAIL: --check0 must keep paths on a nested /tmp mount without descending into foreign entries"
 	fail=1
@@ -3723,7 +3810,46 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [
 	fail=1
 fi
 chmod 700 "$nested_sim/submount/priv" "$nested_sim/submount/locked"
-rm -rf "$nested_sim" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
+printf '%s\0' "$nested_sim/plain" > "$cfg/nested.expected"
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --print-removable0 > "$cfg/nested.out" 2> "$cfg/nested.err" ||
+	! cmp -s "$cfg/nested.expected" "$cfg/nested.out"; then
+	echo 'FAIL: the removable inventory must omit a mount, its descendants and its blocked parent'
+	fail=1
+fi
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --dry-run >/dev/null 2> "$cfg/nested.err" ||
+	! grep -Fxq 'tmpcleaner: would remove 1 files and 0 directories (about 0 bytes)' "$cfg/nested.err"; then
+	echo 'FAIL: the preview summary must count only the removable sibling of a mount'
+	fail=1
+fi
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions > "$cfg/nested.out" 2> "$cfg/nested.err" ||
+	! grep -Fxq "# 1 entries would be removed under $nested_sim" "$cfg/nested.out"; then
+	echo 'FAIL: suggestions must omit a mount and its descendants from the parent count'
+	fail=1
+fi
+for summary in '' json; do
+	touch "$nested_sim/submount/disappears" "$nested_sim/plain"
+	old "$nested_sim/plain"
+	if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=$summary CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears \
+		sh "$here/tmpcleaner" "--exclude-prefix=$nested_sim/submount" > "$cfg/nested.out" 2> "$cfg/nested.err" ||
+		[ -e "$nested_sim/submount/disappears" ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out"; then
+		echo 'FAIL: a disappearance behind a mount must not enter either snapshot removal list'
+		fail=1
+	fi
+done
+ln -s . "$nested_tree/alias"
+printf 'd %s/alias/parent - - - 12h\n' "$nested_tree" > "$cfg/nested-check.conf"
+touch "$nested_sim/submount/disappears"
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf TMPCLEANER_LIST=nul \
+	CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears sh "$here/tmpcleaner" "--prefix=$nested_tree/unused" \
+	> "$cfg/nested.out" 2> "$cfg/nested.err" || [ -e "$nested_sim/submount/disappears" ] || [ -s "$cfg/nested.out" ]; then
+	echo 'FAIL: a snapshot reached through a symlinked parent must prune the same mount'
+	fail=1
+fi
+rm -rf "$nested_tree" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - 12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
@@ -3741,7 +3867,7 @@ for mount_info in "$cfg/mount.missing" "$cfg/mount.empty" "$cfg/mount.truncated"
 			raw) set -- --print-in-use0 ;;
 		esac
 		status=0
-		MOUNTINFO_SHIM_FILE=$mount_info CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean \
+		MOUNTINFO_SHIM_FILE=$mount_info STAT_SHIM_FAIL=tmp CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean \
 			TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" "$@" > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
 		expected=1; [ "$mode" != check ] || expected=2
 		expected_err=mountinfo; [ "$mount_info" != "$cfg/mount.invalid" ] || expected_err='invalid mountinfo path'

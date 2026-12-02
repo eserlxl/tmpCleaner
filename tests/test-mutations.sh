@@ -8,20 +8,23 @@ tab=$(printf '\t')
 
 cases() {
 	cat <<'EOF'
-in-use-open-file	"$task"/fd/*	"${task%/task/*}"/fd/*	FAIL: worker fd must report the process PID once (live leader)
-in-use-cwd	"$task/cwd"	"${task%/task/*}/cwd"	FAIL: worker cwd must report the process PID once (live leader)
+in-use-open-file	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "fd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker fd must report the process PID once (live leader)
+in-use-cwd	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "cwd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker cwd must report the process PID once (live leader)
 marker-protection	-name .tmpcleaner-keep -type f "$@" -printf '%h\0'	-name .tmpcleaner-keep -type f "$@" -printf ''	FAIL: protection walk cleanup status or partial marker protection
 x-rule-import	$1 ~ /^[xX][!-]*$/ {	$1 ~ /^$/ {	FAIL: --print-rules should import /tmp X rules from --cat-config
 strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 stale-snapshot-refusal	if (scan_age > ENVIRON["LIMIT"] * 100) exit 1	if (0 && scan_age > ENVIRON["LIMIT"] * 100) exit 1	FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend
 tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path_uid)	FAIL: TMPDIR must not add protection for a directory owned by another UID
-in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev -printf \"%i %p\\0\" 2>/dev/null"	cmd = "find /tmp -xdev -printf \"%i %p\\0\" 2>/dev/null"	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
+in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
+in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 long-path-ancestor	while (length($0) > 1000) sub(/\/[^/]*$/, ""); printf "%s%c", $0, 0	printf "%s%c", $0, 0	FAIL: a cwd beyond PATH_MAX must produce one exclusion for its deepest ancestor within 1000 bytes
 dot-root-refusal	if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")	if (0) refuse("cleanup root has a . or .. component")	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
 root-suppression	if (under(lexical, prefixes[i]) || under(canonical, prefixes[i])) next	if (0) next	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 exclusion-parse-refusal	if [ "$keep_status" -ne 0 ]; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
-nested-mount-refusal	if (under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
+nested-mount-refusal	if (under(lexical, mounts[i]) || under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
+mount-parent	-regex "$mount_re" -prune -printf M	-false -prune -printf M	FAIL: checking the mount parent must keep it without reading foreign entries
+snapshot-mount	-regex "$snapshot_re" -prune	-false -prune	FAIL: a disappearance behind a mount must not enter either snapshot removal list
 after-walk-failure	if [ -e "$scratch/walk-failed" ]; then	if false; then	FAIL: an incomplete after-walk must withhold removal records
 removable0-forged-skip	$0 in forged { skipped++; next }	0 { skipped++; next }	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
 removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
