@@ -160,16 +160,14 @@ if [ "\$1" = /proc ]; then
 	exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
 fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
-	snapshot-before-partial:*"-fprintf"*|snapshot-both-partial:*"-fprintf"*)
-		walk_root=\$1; shift
-		"$(command -v find)" "\$walk_root" -maxdepth 1 "\$@"
-		exit 1 ;;
-	snapshot-after-partial:*"-samefile"*|snapshot-both-partial:*"-samefile"*)
-		case "\$*" in
-			*-fprintf*) ;;
-			*)
+	snapshot-*-partial:*"-samefile"*)
+		# The backend marker separates the walks even when both use the same find arguments.
+		phase=before depth=1
+		if [ -s "\$CLEAN_SHIM_MARKER" ]; then phase=after depth=0; fi
+		case "\$FIND_SHIM_FAIL" in
+			snapshot-"\$phase"-partial|snapshot-both-partial)
 				walk_root=\$1; shift
-				"$(command -v find)" "\$walk_root" -maxdepth 0 "\$@"
+				"$(command -v find)" "\$walk_root" -maxdepth "\$depth" "\$@"
 				exit 1 ;;
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
@@ -335,6 +333,14 @@ cat > "$shimdir/awk" <<SHIM
 if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
+fi
+if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
+	# Pass the scratch directory where the parser expects its second snapshot.
+	for arg do
+		shift
+		case "\$arg" in */after-preview) arg=\${arg%/*} ;; esac
+		set -- "\$@" "\$arg"
+	done
 fi
 case "\$1" in
 	*'getline line < "/proc/self/mountinfo"'*)
@@ -1912,6 +1918,26 @@ if [ "$status" -ne 73 ] || ! DIR=$dir LC_ALL=C awk '
 	fail=1
 fi
 rm -f "$cfg/removable-arg.out" "$cfg/removable-arg.err" "$cfg/removable-73.out" "$cfg/removable-73.err"
+for phase in before after; do
+	: > "$cfg/removable.called"
+	status=0
+	FIND_SHIM_FAIL=snapshot-$phase-partial CLEAN_SHIM_MARKER=$cfg/removable.called \
+		CLEAN_SHIM_STDOUT=backend-output CLEAN_SHIM_STDERR="Would remove \"$dir/old.txt\"" CLEAN_SHIM_STATUS=73 \
+		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-partial.out" 2> "$cfg/removable-partial.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ] ||
+		! grep -Fq "snapshot $phase the preview is incomplete" "$cfg/removable-partial.err"; then
+		echo "FAIL: --print-removable0 must withhold all records when the walk $phase the preview is incomplete"
+		fail=1
+	fi
+done
+status=0
+AWK_SHIM_UNREADABLE_SNAPSHOT=1 CLEAN_SHIM_STDERR="Would remove \"$dir/old.txt\"" CLEAN_SHIM_STATUS=0 \
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-partial.out" 2> "$cfg/removable-partial.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ]; then
+	echo 'FAIL: --print-removable0 must withhold all records when a snapshot cannot be read'
+	fail=1
+fi
+rm -f "$cfg/removable.called" "$cfg/removable-partial.out" "$cfg/removable-partial.err"
 # A path holding a newline prints a second preview line naming new.txt, which
 # is too young to remove: that forged line must never reach the list.
 forge_top="$dir/forge${nl}Would remove \""
@@ -1930,6 +1956,20 @@ if [ "$status" -ne 0 ] || [ ! -e "$dir/new.txt" ] ||
 	echo 'FAIL: --print-removable0 must skip preview lines a name with a newline could forge'
 	fail=1
 fi
+# The backend creates the CR name during the preview. Only the second snapshot
+# can tell that its first fragment matches the removal line for a fresh sibling.
+cr_name="$dir/cr-sibling\"${cr}tail"
+touch "$dir/cr-sibling"
+removable_lines=$(printf 'Would remove "%s"\n' "$dir/cr-sibling" "$dir/old.txt")
+status=0
+CLEAN_SHIM_MARKER=$cr_name CLEAN_SHIM_STDERR=$removable_lines CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-forge.out" 2> "$cfg/removable-forge.err" || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\0' "$dir/old.txt" | cmp -s - "$cfg/removable-forge.out" ||
+	! grep -Eq 'tmpcleaner: --print-removable0 skipped .*carriage return' "$cfg/removable-forge.err"; then
+	echo 'FAIL: --print-removable0 must skip a CR fragment and still export an unambiguous path'
+	fail=1
+fi
+rm -f "$dir/cr-sibling" "$cr_name"
 # The suite's rules drop ctime and birth time from the age, the case where a name
 # created and removed during the preview can still forge an entry: warn there only.
 status=0
@@ -4897,7 +4937,8 @@ for walk_case in after:0 after:42 before:0 both:0; do
 			fi
 			: > "$cfg/summary.prom"
 			status=0
-			shim env FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_POST_STATUS=$backend_status \
+			: > "$cfg/partial-walk.called"
+			shim env FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_MARKER=$cfg/partial-walk.called CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_LIST="$list_setting" TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -4933,6 +4974,7 @@ for walk_case in after:0 after:42 before:0 both:0; do
 		done
 	done
 done
+rm -f "$cfg/partial-walk.called"
 # Deletion races during find walks must not count as incomplete walks or unreadable directories.
 mkdir "$summary_root/racedir"
 printf 'race bytes\n' > "$summary_root/racedir/old"
