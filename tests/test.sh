@@ -6199,39 +6199,79 @@ SHIM
 	rm -rf "$uninstall_root"
 done
 
-# A symlinked CONFDIR is preserved on uninstall while its tmpCleaner files are purged.
-uninstall_symlink_root=$(mktemp -d "$cfg/uninstall-symlink.XXXXXX")
-uninstall_symlink_dest=$uninstall_symlink_root/stage
-uninstall_symlink_target=$uninstall_symlink_root/target
-uninstall_symlink_conf=/etc/tmpcleaner
-uninstall_symlink_units=/units
-uninstall_symlink_bin=/bin
-mkdir -p "$uninstall_symlink_target/tmpcleaner.conf.d" "$uninstall_symlink_dest/etc" \
-	"$uninstall_symlink_dest$uninstall_symlink_units" "$uninstall_symlink_dest$uninstall_symlink_bin"
-ln -s "$uninstall_symlink_target" "$uninstall_symlink_dest$uninstall_symlink_conf"
-touch "$uninstall_symlink_target/tmpcleaner.conf" "$uninstall_symlink_target/tmpcleaner.conf.default" \
-	"$uninstall_symlink_target/tmpcleaner.conf.d/x.conf" "$uninstall_symlink_target/unrelated.conf" \
-	"$uninstall_symlink_dest$uninstall_symlink_units/tmpcleaner.service" \
-	"$uninstall_symlink_dest$uninstall_symlink_units/tmpcleaner.timer" \
-	"$uninstall_symlink_dest$uninstall_symlink_bin/tmpcleaner"
-status=0
-PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall KEEP_CONFIG=0 DESTDIR="$uninstall_symlink_dest" \
-	CONFDIR="$uninstall_symlink_conf" UNITDIR="$uninstall_symlink_units" \
-	BINDIR="$uninstall_symlink_bin" > "$uninstall_symlink_root/log" 2>&1 || status=$?
-if [ "$status" -ne 0 ] || [ ! -L "$uninstall_symlink_dest$uninstall_symlink_conf" ] ||
-	[ ! -f "$uninstall_symlink_target/unrelated.conf" ] ||
-	[ ! -f "$uninstall_symlink_dest$uninstall_symlink_conf/unrelated.conf" ] ||
-	[ -e "$uninstall_symlink_target/tmpcleaner.conf" ] ||
-	[ -e "$uninstall_symlink_target/tmpcleaner.conf.default" ] ||
-	[ -e "$uninstall_symlink_target/tmpcleaner.conf.d" ] ||
-	[ -e "$uninstall_symlink_dest$uninstall_symlink_units/tmpcleaner.service" ] ||
-	[ -e "$uninstall_symlink_dest$uninstall_symlink_units/tmpcleaner.timer" ] ||
-	[ -e "$uninstall_symlink_dest$uninstall_symlink_bin/tmpcleaner" ] ||
-	[ -e "$staged/systemctl.log" ]; then
-	echo "FAIL: staged uninstall with symlinked CONFDIR must remove files and preserve link"
+# A sibling sharing DESTDIR's name prefix is outside it. Check the whole fixture
+# so a late refusal cannot hide an earlier config write or unit removal.
+for link_operation in install-conf install uninstall purge; do
+	link_goal=$link_operation
+	link_keep=1
+	if [ "$link_operation" = purge ]; then link_goal=uninstall; link_keep=0; fi
+	link_paths='conf conf/tmpcleaner.conf.default'
+	if [ "$link_operation" != uninstall ]; then
+		link_paths="$link_paths conf/tmpcleaner.conf conf/tmpcleaner.conf.new conf/tmpcleaner.conf.d"
+	fi
+	if [ "$link_goal" != install-conf ]; then
+		link_paths="$link_paths bin bin/tmpcleaner units units/tmpcleaner.service units/tmpcleaner.timer"
+	fi
+	for link_path in $link_paths; do
+		link_root=$(mktemp -d "$staged/escape.XXXXXX")
+		link_dest=$link_root/stage
+		link_outside=$link_root/stage-other
+		mkdir -p "$link_dest/conf/tmpcleaner.conf.d" "$link_dest/units" "$link_dest/bin" "$link_outside"
+		chmod 700 "$link_dest/conf/tmpcleaner.conf.d"
+		printf 'local config\n' > "$link_dest/conf/tmpcleaner.conf"
+		touch "$link_dest/conf/tmpcleaner.conf.default" "$link_dest/conf/unrelated.conf" \
+			"$link_dest/conf/tmpcleaner.conf.new" "$link_dest/conf/tmpcleaner.conf.d/local.conf" \
+			"$link_dest/units/tmpcleaner.service" "$link_dest/units/tmpcleaner.timer" "$link_dest/bin/tmpcleaner"
+		mv "$link_dest/$link_path" "$link_outside/target"
+		ln -s "$link_outside/target" "$link_dest/$link_path"
+		if [ "$link_path" = bin ]; then
+			# The outside directory entry can itself point back into the stage.
+			mv "$link_outside/target/tmpcleaner" "$link_dest/original"
+			ln -s "$link_dest/original" "$link_outside/target/tmpcleaner"
+		fi
+		cp -a "$link_root" "$link_root.expected"
+		status=0
+		PATH="$staged/fakes:$PATH" make -s -C "$here" "$link_goal" DESTDIR="$link_dest" \
+			BINDIR=/bin CONFDIR=/conf UNITDIR=/units KEEP_CONFIG="$link_keep" >/dev/null 2>&1 || status=$?
+		if [ "$status" -eq 0 ] || ! diff -r --no-dereference "$link_root.expected" "$link_root" >/dev/null ||
+			[ "$(stat -Lc %a "$link_dest/conf/tmpcleaner.conf.d")" != 700 ] ||
+			[ -e "$staged/systemctl.log" ]; then
+			echo "FAIL: staged $link_operation must refuse escaping $link_path before changing files"
+			fail=1
+		fi
+		rm -rf "$link_root" "$link_root.expected"
+	done
+done
+
+# Install and purge through internal links, including a symlink naming DESTDIR.
+link_root=$(mktemp -d "$staged/internal.XXXXXX")
+link_dest=$link_root/stage
+mkdir -p "$link_root/real/config" "$link_root/real/programs" "$link_root/real/services"
+ln -s real "$link_dest"
+ln -s config "$link_dest/conf"
+ln -s "$link_root/real/programs" "$link_dest/bin"
+ln -s services "$link_dest/units"
+touch "$link_dest/config/unrelated.conf"
+cp -a "$link_root/real" "$link_root/expected"
+PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$link_dest" \
+	BINDIR=/bin CONFDIR=/conf UNITDIR=/units ENABLE_TIMER=1 >/dev/null
+if [ ! -x "$link_dest/programs/tmpcleaner" ] || [ ! -f "$link_dest/services/tmpcleaner.service" ] ||
+	! cmp -s "$here/tmpcleaner.timer" "$link_dest/services/tmpcleaner.timer" ||
+	! cmp -s "$here/tmpcleaner.conf" "$link_dest/config/tmpcleaner.conf" ||
+	! cmp -s "$here/tmpcleaner.conf" "$link_dest/config/tmpcleaner.conf.default" ||
+	[ ! -d "$link_dest/config/tmpcleaner.conf.d" ] || [ -e "$staged/systemctl.log" ]; then
+	echo 'FAIL: staged install must install through internal directory links and skip systemctl'
 	fail=1
 fi
-rm -rf "$uninstall_symlink_root"
+touch "$link_dest/config/tmpcleaner.conf.new" "$link_dest/config/tmpcleaner.conf.d/local.conf"
+PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall DESTDIR="$link_dest" KEEP_CONFIG=0 \
+	BINDIR=/bin CONFDIR=/conf UNITDIR=/units >/dev/null
+if [ ! -L "$link_dest" ] || ! diff -r --no-dereference "$link_root/expected" "$link_root/real" >/dev/null ||
+	[ -e "$staged/systemctl.log" ]; then
+	echo 'FAIL: staged purge must preserve internal directory links and unrelated files and skip systemctl'
+	fail=1
+fi
+rm -rf "$link_root"
 
 for staged_timer in 0 1; do
 	PATH="$staged/fakes:$PATH" make -s -C "$here" install "ENABLE_TIMER=$staged_timer" \

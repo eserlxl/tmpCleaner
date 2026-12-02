@@ -21,8 +21,37 @@ define newline
 endef
 shell_quote = $(if $(findstring $(newline),$(1)),$(error source-install paths cannot contain newlines),'$(subst ','"'"',$(1))')
 
+program_paths = $(call shell_quote,$(BINDIR)/tmpcleaner) \
+	$(foreach file,tmpcleaner.service tmpcleaner.timer,$(call shell_quote,$(UNITDIR)/$(file)))
+local_config_paths = $(foreach file,tmpcleaner.conf tmpcleaner.conf.new tmpcleaner.conf.d,$(call shell_quote,$(CONFDIR)/$(file)))
+
+# realpath --relative-base prints an absolute path for anything outside the
+# canonical stage. Check parents too, since install -D can create them.
+define check_install_paths
+@case $(call shell_quote,$(BINDIR)) in /*) ;; *) echo "make: BINDIR must be absolute" >&2; exit 1 ;; esac
+@case $(call shell_quote,$(CONFDIR)) in /*) ;; *) echo "make: CONFDIR must be absolute" >&2; exit 1 ;; esac
+@case $(call shell_quote,$(UNITDIR)) in /*) ;; *) echo "make: UNITDIR must be absolute" >&2; exit 1 ;; esac
+@stage=$(call shell_quote,$(DESTDIR)); [ -n "$$stage" ] || exit 0; \
+for path in $(call shell_quote,$(CONFDIR)/tmpcleaner.conf.default) $(1); do \
+	while [ -n "$$path" ]; do \
+		relative=$$(realpath -m --relative-base="$$stage" -- "$$stage$$path") || exit 1; \
+		case "$$relative" in /*) printf 'make: destination escapes DESTDIR: %s\n' "$$stage$$path" >&2; exit 1 ;; esac; \
+		path=$${path%/*}; \
+	done; \
+done
+endef
+
+# A staged file operand must name the exact destination checked above.
+install_file = install -D $(if $(DESTDIR),-T)
+
+# Check program paths before install-conf writes, including when both goals are named.
+install: parent_goal = install
 # The wrapper reads /etc/tmpcleaner by default, so the unit names any other CONFDIR.
 install: install-conf
+# An enclosing makefile may already have run install-conf as a separate prerequisite.
+ifeq ($(filter install,$(or $(MAKECMDGOALS),$(.DEFAULT_GOAL))),)
+	$(call check_install_paths,$(program_paths))
+endif
 	@unit=$$(TMPCLEANER_EXEC=$(call shell_quote,$(BINDIR)/tmpcleaner) TMPCLEANER_CONFDIR=$(call shell_quote,$(CONFDIR)) LC_ALL=C awk '\
 		BEGIN { \
 			path = ENVIRON["TMPCLEANER_EXEC"]; \
@@ -47,9 +76,9 @@ install: install-conf
 			} \
 		} \
 		{ print } END { if (!found) exit 1 }' tmpcleaner.service && printf x) && \
-		install -Dm755 -- tmpcleaner $(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner) && \
-		printf '%s' "$${unit%x}" | install -Dm644 -- /dev/stdin $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.service)
-	install -Dm644 -- tmpcleaner.timer $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.timer)
+		$(install_file) -m755 -- tmpcleaner $(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner) && \
+		printf '%s' "$${unit%x}" | $(install_file) -m644 -- /dev/stdin $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.service)
+	$(install_file) -m644 -- tmpcleaner.timer $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.timer)
 ifeq ($(DESTDIR),)
 	systemctl daemon-reload
 ifeq ($(ENABLE_TIMER),1)
@@ -58,25 +87,21 @@ endif
 endif
 
 install-conf:
-	@case $(call shell_quote,$(BINDIR)) in /*) ;; *) echo "make: BINDIR must be absolute" >&2; exit 1 ;; esac
-	@case $(call shell_quote,$(CONFDIR)) in /*) ;; *) echo "make: CONFDIR must be absolute" >&2; exit 1 ;; esac
-	@case $(call shell_quote,$(UNITDIR)) in /*) ;; *) echo "make: UNITDIR must be absolute" >&2; exit 1 ;; esac
-	@install -dm755 $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.d)
+	$(call check_install_paths,$(local_config_paths) $(if $(filter install,$(parent_goal) $(MAKECMDGOALS)),$(program_paths)))
+	@install -dm755 -- $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.d)
 	@c=$(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf); \
 	if [ ! -e "$$c" ] || { [ -e "$$c.default" ] && [ "$$(sha256sum < "$$c")" = "$$(sha256sum < "$$c.default")" ]; } || [ "$$(sha256sum < tmpcleaner.conf)" = "$$(sha256sum < "$$c")" ]; then \
-		install -Dm644 tmpcleaner.conf "$$c" && \
-		install -Dm644 tmpcleaner.conf "$$c.default"; \
+		$(install_file) -m644 -- tmpcleaner.conf "$$c" && \
+		$(install_file) -m644 -- tmpcleaner.conf "$$c.default"; \
 	else \
-		install -Dm644 tmpcleaner.conf "$$c.new" && \
-		install -Dm644 tmpcleaner.conf "$$c.default" && \
+		$(install_file) -m644 -- tmpcleaner.conf "$$c.new" && \
+		$(install_file) -m644 -- tmpcleaner.conf "$$c.default" && \
 		echo "Notice: $$c has local changes; new defaults installed as $$c.new (please merge)" && \
-		{ ! command -v diff >/dev/null || diff -u "$$c" "$$c.new" || true; }; \
+		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$c.new" || true; }; \
 	fi
 
 uninstall:
-	@case $(call shell_quote,$(BINDIR)) in /*) ;; *) echo "make: BINDIR must be absolute" >&2; exit 1 ;; esac
-	@case $(call shell_quote,$(CONFDIR)) in /*) ;; *) echo "make: CONFDIR must be absolute" >&2; exit 1 ;; esac
-	@case $(call shell_quote,$(UNITDIR)) in /*) ;; *) echo "make: UNITDIR must be absolute" >&2; exit 1 ;; esac
+	$(call check_install_paths,$(program_paths) $(if $(filter 0,$(KEEP_CONFIG)),$(local_config_paths)))
 ifeq ($(DESTDIR),)
 	-systemctl disable --now tmpcleaner.timer
 endif
