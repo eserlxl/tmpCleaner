@@ -2650,26 +2650,6 @@ for arg do
 		if [ "$arg" = --print-removable0 ]; then
 			# The backend splits names at CR and LF. Skip every line that could
 			# come from such a name seen before or after the preview.
-			# A name created and removed between the two snapshots escapes that skip
-			# list. It can only be announced if its own age is old, which a fresh
-			# name's ctime and birth time never are: warn when a rule ignores both.
-			LC_ALL=C awk -v tag="$warn_tag" '
-				$1 ~ /^[dDevqQCrR][-=~^+$]*$/ {
-					# A quoted path counts as one field, as in the --check note.
-					fields = $0
-					gsub(/"[^"]*"|\047[^\047]*\047/, "p", fields)
-					if (split(fields, f) < 6 || !match(f[6], /^~?[abcmABCM]+:/)) next
-					sel = substr(f[6], 1, RLENGTH)
-					# Lowercase letters age files and uppercase letters directories, and a
-					# forged entry can be either: each part needs a ctime or birth-time letter.
-					files = sel; gsub(/[^abcm]/, "", files)
-					dirs = sel; gsub(/[^ABCM]/, "", dirs)
-					if (files !~ /[bc]/ || dirs !~ /[BC]/) {
-						print tag "tmpcleaner: warning: --print-removable0 is advisory: a rule whose age ignores ctime and birth time (" f[6] ") lets a local user forge an entry; never use the list as deletion input" > "/dev/stderr"
-						exit
-					}
-				}
-			' "$scratch/rules" || :
 			removable_snapshot "$scratch/after-preview" after
 			WARN_TAG=$warn_tag LC_ALL=C awk -v mode="$arg" "$removable_preview_awk"'
 			END {
@@ -2681,6 +2661,7 @@ for arg do
 				exit "$errstatus"
 			}
 			LC_ALL=C sort -zu -T "$scratch" -o "$scratch/removable" "$scratch/removable" || exit "$errstatus"
+			echo "${warn_tag}tmpcleaner: warning: --print-removable0 is advisory. Because concurrent changes can affect which paths appear, never use the list as deletion input" >&2
 			cat "$scratch/removable"
 			exit "$status"
 		fi

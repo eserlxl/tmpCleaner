@@ -1909,12 +1909,13 @@ for extra in --dry-run extra; do
 done
 status=0
 CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-73.out" 2> "$cfg/removable-73.err" || status=$?
-if [ "$status" -ne 73 ] || ! DIR=$dir LC_ALL=C awk '
+if [ "$status" -ne 73 ] || ! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-73.err" ||
+	! DIR=$dir LC_ALL=C awk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		END { exit !(old_file == 1) }
 	' "$cfg/removable-73.out"; then
-	echo 'FAIL: --print-removable0 must keep its records and exit 73 when the preview reports status 73'
+	echo 'FAIL: --print-removable0 must warn, keep its records and exit 73 when the preview reports status 73'
 	fail=1
 fi
 rm -f "$cfg/removable-arg.out" "$cfg/removable-arg.err" "$cfg/removable-73.out" "$cfg/removable-73.err"
@@ -1970,31 +1971,24 @@ if [ "$status" -ne 0 ] || ! printf '%s\0' "$dir/old.txt" | cmp -s - "$cfg/remova
 	fail=1
 fi
 rm -f "$dir/cr-sibling" "$cr_name"
-# The suite's rules drop ctime and birth time from the age, the case where a name
-# created and removed during the preview can still forge an entry: warn there only.
-status=0
-TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-adv.err" || status=$?
-sed "s#/tmp#$dir#" "$here/tmpcleaner.conf" > "$cfg/removable-full.conf"
-status_full=0
-TMPCLEANER_CONF=$cfg/removable-full.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-full.err" || status_full=$?
-# Directories are aged by the uppercase letters, so a file-safe abcmM: still warns.
-awk '$1 == "d" { gsub(/[BC]/, "", $6) } { print }' "$cfg/removable-full.conf" > "$cfg/removable-dirs.conf"
-status_dirs=0
-TMPCLEANER_CONF=$cfg/removable-dirs.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-dirs.err" || status_dirs=$?
-# A quoted root holding a space must not shift the age out of the sixth field.
-{ sed "s#/tmp#$dir#" "$here/tmpcleaner.conf"; printf 'd "%s/my dir" - - - amM:12h\n' "$dir"; } > "$cfg/removable-quoted.conf"
-status_quoted=0
-TMPCLEANER_CONF=$cfg/removable-quoted.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-quoted.err" || status_quoted=$?
-if [ "$status" -ne 0 ] || [ "$status_full" -ne 0 ] || [ "$status_dirs" -ne 0 ] || [ "$status_quoted" -ne 0 ] ||
-	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-adv.err" ||
-	! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-dirs.err" ||
-	! grep -Fq 'is advisory: a rule whose age ignores ctime and birth time (amM:12h)' "$cfg/removable-quoted.err" ||
-	grep -Fq 'is advisory' "$cfg/removable-full.err"; then
-	echo 'FAIL: --print-removable0 must warn only when a rule age ignores ctime and birth time'
-	fail=1
-fi
-rm -f "$cfg/removable-adv.err" "$cfg/removable-full.conf" "$cfg/removable-full.err" "$cfg/removable-dirs.conf" "$cfg/removable-dirs.err" \
-	"$cfg/removable-quoted.conf" "$cfg/removable-quoted.err"
+# olddir/f has an old mtime and a recent ctime. Even the shipped rule's empty export must warn.
+for removable_age in abcmBCM:12h abcmBCM:0 mM:12h; do
+	printf 'd %s/olddir - - - %s\n' "$dir" "$removable_age" > "$cfg/removable-adv.conf"
+	case "$removable_age" in
+		abcmBCM:12h) : > "$cfg/removable-adv.expected" ;;
+		*) printf '%s\0' "$dir/olddir/f" > "$cfg/removable-adv.expected" ;;
+	esac
+	status=0
+	TMPCLEANER_CONF=$cfg/removable-adv.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/removable.out" 2> "$cfg/removable.err" || status=$?
+	if [ "$status" -ne 0 ] || ! cmp -s "$cfg/removable-adv.expected" "$cfg/removable.out" ||
+		[ "$(grep -Fc 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable.err")" -ne 1 ] ||
+		! grep -q 'is advisory.*concurrent changes.*never use the list as deletion input' "$cfg/removable.err"; then
+		echo "FAIL: --print-removable0 with $removable_age must export the expected NUL records and warn once against using the list as deletion input"
+		fail=1
+	fi
+done
+rm -f "$cfg/removable-adv.conf" "$cfg/removable-adv.expected"
 rm -rf "$forge_top" "$cfg/removable-forge.out" "$cfg/removable-forge.err"
 rm -f "$cfg/removable.out" "$cfg/removable.err" "$cfg/removable-excl.out" "$cfg/removable-excl.err" "$cfg/removable-fail.out" "$cfg/removable-fail.err" "$cfg/removable.prom"
 # The byte estimate counts only removable non-directory entries.
