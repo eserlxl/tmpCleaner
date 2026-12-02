@@ -77,8 +77,14 @@ tmpcleaner reads the Unix socket table through a process in each visible network
 namespace. A server can keep its listening descriptor after the last process
 leaves the namespace where it bound the socket. If an open descriptor could
 belong to a Unix socket missing from those tables, tmpcleaner keeps every
-socket pathname it finds on the `/tmp` filesystem for that run. This can also
-keep stale socket files until a later run.
+socket pathname it finds on the `/tmp` filesystem for that run. A held socket
+listed with a relative name gets the same protection because its server may
+have changed directory after binding it. This can also keep stale socket files
+until a later run.
+
+A name starting with `@` in the table can represent either an abstract address
+or a relative pathname. For these entries, tmpcleaner keeps sockets under
+`/tmp` whose filename matches the last component of the listed name.
 
 ### Limits
 
@@ -103,9 +109,8 @@ keep stale socket files until a later run.
   behavior; previews do not refuse. A small limit can prevent cleanup on busy
   hosts, and the bound does not close the race for files opened after the scan
   or limit how long cleanup itself takes.
-- Socket protection does not recognize a socket bound by a relative name in
-  another network namespace, one whose own name forges a line of
-  `/proc/net/unix`, and one whose name no process can reach any more (bound,
+- Socket protection can miss a socket whose own name forges a line of
+  `/proc/net/unix` or whose absolute name no process can reach any more (bound,
   then chrooted away, by the last process of a private mount namespace).
 
 ## Scope

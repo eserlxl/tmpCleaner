@@ -988,9 +988,9 @@ in_use() {
 		# systemd-tmpfiles keeps only the sockets of its own network namespace;
 		# a socket bound in another one is reached through /tmp all the same.
 		# Names are printed raw, so a line that starts no record continues the
-		# name before it; each name is resolved as every task holding the
-		# socket sees it (one per mount namespace and root), and only a real
-		# socket on /tmp is kept, so a forged record can keep no other file.
+		# name before it. Resolve absolute names as each holder sees them
+		# (one view per mount namespace and root). A forged record can only
+		# keep a real socket on /tmp.
 		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real, got) {
 			file = task "/net/unix"
 			saved = RS
@@ -1014,7 +1014,18 @@ in_use() {
 			for (k = 1; k <= n; k++) {
 				real = (inode[k] in holders)
 				if (real) listed_socket[inode[k]] = 1
-				if (substr(name[k], 1, 1) != "/") continue
+				if (substr(name[k], 1, 1) != "/") {
+					if (!real || name[k] == "") continue
+					# The holder may have left the directory where it bound this name.
+					if (name[k] ~ /^@/) {
+						# Abstract addresses also start with @ in the table. Keep
+						# possible filesystem matches by their final component.
+						path = name[k]
+						sub(/^.*\//, "", path)
+						ambiguous_basename[path] = 1
+					} else keep_sockets = 1
+					continue
+				}
 				count = split(real ? holders[inode[k]] : task, who, " ")
 				for (h = 1; h <= count; h++) {
 					path = who[h] "/root" name[k]
@@ -1179,24 +1190,25 @@ in_use() {
 			if (failed) exit 1
 			# A socket fd can outlive the last member of its network namespace.
 			# Without its table the fd inode cannot identify the filesystem node.
-			for (inode in socket_fd)
-				if (!(inode in listed_socket)) { unlisted = 1; break }
-			if (!nwanted && !unlisted) exit
+			if (!keep_sockets)
+				for (inode in socket_fd)
+					if (!(inode in listed_socket)) { keep_sockets = -1; break }
+			if (!nwanted && !keep_sockets && !length(ambiguous_basename)) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = "find /tmp -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""
 			if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" " cmd
-			keep_sockets = -1
 			while ((cmd | getline line) > 0) {
 				n = index(line, " ")
 				key = substr(line, 1, n - 1)
+				kind = substr(line, n + 1, 1)
 				path = substr(line, n + 3)
 				if (path == "/tmp") walked = 1
-				if (substr(line, n + 1, 1) == "l") printf "%s%c", path, 0 > link_file
+				if (kind == "l") printf "%s%c", path, 0 > link_file
 				if (key in wanted) emit(path, key)
-				else if (unlisted && substr(line, n + 1, 1) == "s" && index(key, tmpdev ":") == 1) {
+				else if (kind == "s" && index(key, tmpdev ":") == 1) {
 					# Inspect fdinfo once, only if a socket pathname needs the fallback.
 					if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
-					if (keep_sockets) emit(path, key)
+					if (keep_sockets || substr(path, match(path, /[^/]+$/)) in ambiguous_basename) emit(path, key)
 				}
 			}
 			status = close(cmd)

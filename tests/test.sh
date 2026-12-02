@@ -627,6 +627,41 @@ fi
 # plus remainder even when unshare -rmn is refused.
 sockbatch_running=0
 if command -v python3 >/dev/null; then
+	# Scope the process and /tmp walks so other listeners cannot keep the stale socket.
+	rel_root=$(mktemp -d "$dir/relative.XXXXXX")
+	# Connecting to the listener can refresh its access time.
+	printf 'd %s - - - mM:12h\n' "$rel_root" > "$cfg/relative.conf"
+	old "$rel_root/old"
+	TMPCLEANER_CONF=$cfg/relative.conf FIND_SHIM_ROOT=$rel_root python3 - "$here/tmpcleaner" "$rel_root" <<'PY'
+import os, socket, subprocess, sys
+cleaner, root = sys.argv[1:]
+os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+# Keep an abstract socket open across both runs. Its table entry also starts with @.
+with socket.socket(socket.AF_UNIX) as abstract:
+    abstract.bind(b"\0" + os.fsencode(root))
+    abstract.listen()
+    for name in ("listener", "@listener"):
+        path = root + "/" + name
+        os.chdir(root)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(name)
+            listener.listen()
+            os.chdir("/")
+            os.utime(path, (1, 1))
+            subprocess.run(["sh", cleaner], check=True)
+            with socket.socket(socket.AF_UNIX) as client:
+                try:
+                    client.connect(path)
+                except OSError as err:
+                    sys.exit(f"FAIL: cannot reach the relative listener at {path} after cleanup: {err}")
+            if os.path.exists(root + "/old"):
+                sys.exit("FAIL: an old regular file beside the relative listener should be removed")
+        subprocess.run(["sh", cleaner], check=True)
+        if os.path.exists(path):
+            sys.exit(f"FAIL: the next run should remove the closed listener at {path}")
+PY
+	rmdir "$rel_root"
+
 	python3 -c '
 import signal, socket, sys
 root = sys.argv[1]
@@ -653,7 +688,7 @@ signal.pause()
 	touch -h -d '13 hours ago' "$dir/s'1" "$dir"/b[0-9]*
 	sockbatch_running=1
 else
-	echo "SKIP: host socket batch (python3 is unavailable)"
+	echo "SKIP: host socket tests (python3 is unavailable)"
 fi
 
 # A name holding an invalid UTF-8 byte and a space, held open: under a UTF-8
