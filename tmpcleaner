@@ -1593,8 +1593,11 @@ filter_rules() {
 			return 0
 		}
 		function quoted_target(path, pos) {
-			# Quote for glob(3), then for the tmpfiles field and specifier parsers.
-			gsub(/[][\\*?{}]/, "\\\\&", path)
+			# tmpfiles decodes field escapes and %% before comparing owner paths.
+			# Leave ] literal since [ is escaped. Input patterns reject backslashes
+			# and braces, so only wildcard components checked by ambiguous_owner()
+			# can need the remaining glob escapes.
+			gsub(/[[\\*?{}]/, "\\\\&", path)
 			if (length(path) >= 4096) refuse(type " glob match exceeds the tmpfiles path limit")
 			gsub(/["\\]/, "\\\\&", path); gsub(/%/, "%%", path)
 			while (match(path, /[\001-\037\177]/)) {
@@ -1813,8 +1816,11 @@ filter_rules() {
 				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				next
 			}
-			# Conservatively include nonstandard spellings of the action letter.
-			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/) owners[lexical] = 1
+			# Conservatively include quoted or escaped action letters and ages.
+			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/) {
+				split_rule_fields(f)
+				if (6 in f && f[6] != "-") owners[lexical] = 1
+			}
 			# The preview names lexical paths. Pair each retained age root with its rule for diagnostics.
 			if (suggest_roots != "" && type ~ /^[dDevqQCrR]$/ && $1 !~ /!/ && split(rest, args) >= 4 && args[4] != "-")
 				printf "%s%c%s%c", lexical, 0, $0, 0 > suggest_roots

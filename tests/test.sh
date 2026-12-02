@@ -3843,20 +3843,25 @@ for rule in 'x mM:0' 'X mM:1h' 'X -'; do
 	[ "$age" != - ] || [ "$backend_major" -ge 262 ] || continue
 	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$special_job/cache/old" \
 		"$marker_top/job-kept/literal/old" "$marker_top/job-free/literal/old"
+	touch "$marker_top/job-free/cache/recent"
 	{
 		printf 'd "%s" - - - mM:1h\nx "%s/job-*"\n' "$marker_top" "$marker_top"
+		# This directory has no age of its own for the narrowed X to inherit.
+		printf 'd "%s/job-free" 0755 - - -\n' "$marker_top"
 		printf '%s "%s/job-kept/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
 		printf '%s "%s/job-free/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
 		printf '%s "%s/job-*/cache" - - - %s\n' "$rule_type" "$marker_top" "$age"
 	} > "$cfg/root-filter.conf"
 	if ! FIND_SHIM_RACE=1 TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
 		[ ! -f "$marker_top/job-kept/cache/old" ] || [ ! -f "$marker_top/job-kept/literal/old" ] ||
+		{ [ "$rule_type" = X ] && [ ! -f "$marker_top/job-free/cache/recent" ]; } ||
 		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$marker_top/job-free/literal/old" ] ||
 		[ -e "$special_job/cache/old" ] || [ ! -d "$marker_top/job-free/cache" ]; then
 		echo "FAIL: $rule_type must clean only the unmarked jobs (age $age)"
 		fail=1
 	fi
 done
+rm -f "$marker_top/job-free/cache/recent"
 old "$marker_top/job-free/cache/old"
 if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$marker_top/job-free/cache" ||
 	[ ! -f "$marker_top/job-free/cache/old" ]; then
@@ -3898,15 +3903,34 @@ if [ "$status" -ne 1 ] || ! grep -Fxq "kept: $marker_top/job-free/cache" "$cfg/f
 	echo 'FAIL: --check must identify the original X glob and its source after protected matches are suppressed'
 	fail=1
 fi
-printf 'd "%s/job-free" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf"
 printf 'X "%s/job-*/cache"\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
-status=0
-CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
-	sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
-if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
-	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
-	echo 'FAIL: narrowing an X glob must not give it a new inherited age'
-	fail=1
+# Quoted and escaped ages conservatively count as set.
+for owner_age in mM:1h '"-"' '\x2d'; do
+	printf 'd "%s/job-free" - - - %s\n' "$marker_top" "$owner_age" > "$cfg/root-filter.conf"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+		sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
+		! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+		echo "FAIL: narrowing an X glob must not cross a directory with age $owner_age"
+		fail=1
+	fi
+done
+if [ "$backend_major" -ge 262 ]; then
+	# The literal ] and the decoded tab, quote and percent all belong to the owner.
+	bracket_owner=$(printf '%s/work]1\t"50%%' "$marker_top")
+	bracket_cache=$bracket_owner/job/cache
+	mkdir -p "$bracket_cache"
+	old "$bracket_cache/old"
+	touch -d '8 days ago' "$bracket_cache/older"
+	# Double the trailing percent in the tmpfiles fields.
+	printf "d '%s' - - - mM:7d\nd '%s' - - - mM:1h\n" "$bracket_owner%" "$marker_top" > "$cfg/root-filter.conf"
+	printf "X '%s/*/cache'\n" "$bracket_owner%" > "$cfg/root-filter.conf.d/50-cache.conf"
+	if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
+		[ ! -f "$bracket_cache/old" ] || [ -e "$bracket_cache/older" ]; then
+		echo 'FAIL: a narrowed X under a literal ] must inherit the longer directory age'
+		fail=1
+	fi
 fi
 rm -rf "$marker_top" "$cfg/root-filter.conf" "$cfg/root-filter.conf.d" "$cfg/filter.out" "$cfg/filter.err" "$cfg/filter.clean"
 marker_top=
