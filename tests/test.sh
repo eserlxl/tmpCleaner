@@ -6984,6 +6984,17 @@ grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
 	fail=1
 }
 
+timer_triggers=$(awk '
+	/^\[Timer\]$/ { timer = 1; next }
+	timer && (/^```$/ || /^\[/) { exit }
+	timer && /^On/ { print }
+' "$here/docs/status-and-logs.md")
+timer_expected=$(printf '%s\n' 'OnUnitActiveSec=' 'OnBootSec=5min' 'OnUnitActiveSec=1h')
+if [ "$timer_triggers" != "$timer_expected" ]; then
+	echo 'FAIL: hourly timer example must reset the triggers, restore the boot trigger and set the hourly interval in order'
+	fail=1
+fi
+
 # All internal markdown links and heading anchors in README.md and docs/*.md
 # resolve relative to the containing file's directory, and no doc carries a
 # local-environment path prefix.

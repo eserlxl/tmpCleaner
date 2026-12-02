@@ -247,12 +247,14 @@ For manual runs where `TMPDIR` is unset, `tmpcleaner` falls back to a private
 scratch directory under `/dev/shm` when `/tmp` is full.
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
-in a drop-in add to the shipped ones, so clear the 15-minute value with an
-empty line before setting a new one:
+in a drop-in add to the shipped ones. An empty `OnUnitActiveSec=` clears both
+the boot trigger and the 15-minute interval. Restore the five-minute boot
+trigger before setting the hourly interval.
 
 ```ini
 [Timer]
 OnUnitActiveSec=
+OnBootSec=5min
 OnUnitActiveSec=1h
 ```
 
