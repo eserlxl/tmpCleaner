@@ -167,7 +167,10 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 	snapshot-after-partial:*"-samefile"*|snapshot-both-partial:*"-samefile"*)
 		case "\$*" in
 			*-fprintf*) ;;
-			*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
+			*)
+				walk_root=\$1; shift
+				"$(command -v find)" "\$walk_root" -maxdepth 0 "\$@"
+				exit 1 ;;
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
 	markers-partial:*"-maxdepth 3 "*"-name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
@@ -312,7 +315,10 @@ fi
 if [ -n "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
 	shim_rc=0
 	"$(command -v systemd-tmpfiles)" "\$@" || shim_rc=\$?
-	rm -f -- "\$CLEAN_SHIM_POST_UNLINK"
+	rm -f -- "\$CLEAN_SHIM_POST_UNLINK" || exit 1
+	if [ "\${CLEAN_SHIM_POST_RECREATE:-}" = 1 ]; then
+		: > "\$CLEAN_SHIM_POST_UNLINK"
+	fi
 	exit "\$shim_rc"
 fi
 exec "$(command -v systemd-tmpfiles)" "\$@"
@@ -4738,6 +4744,21 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0
 	echo 'FAIL: JSON and metrics must distinguish a successful empty run from unavailable counts'
 	fail=1
 fi
+# The backend removes the control file and replaces its symlink with a regular file.
+printf 'gone' > "$summary_root/control"
+old "$summary_root/control"
+ln -s control "$summary_root/replaced"
+status=0
+CLEAN_SHIM_POST_UNLINK=$summary_root/replaced CLEAN_SHIM_POST_RECREATE=1 TMPCLEANER_LIST=nul \
+	TMPCLEANER_CONF=$cfg/summary.conf TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$summary_root/control" ] || [ ! -f "$summary_root/replaced" ] || [ -L "$summary_root/replaced" ] ||
+	! printf '%s\0' "$summary_root/control" | cmp -s - "$cfg/summary.out" ||
+	! summary_ok 0 null 1 0 4 true || ! summary_metrics_ok 1 0 4 1; then
+	echo 'FAIL: only the missing pathname must contribute to the NUL listing, removal counts and bytes'
+	fail=1
+fi
+rm -f "$summary_root/replaced"
 # The backend removes two files. The shim unlinks a third under a sibling rule.
 prefix_root=$(mktemp -d "$dir/prefix.XXXXXX")
 mkdir -p "$prefix_root/a" "$prefix_root/ab" "$prefix_root/b %/nested"

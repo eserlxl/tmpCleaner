@@ -2370,7 +2370,14 @@ snapshot_roots() {
 	}' "$@" < "$scratch/rules" > "$scratch/roots"
 }
 snapshot() {
-	snapshot_out=$1 snapshot_sizes=${2:-}
+	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-}
+	snapshot_format='%y %p\0' snapshot_key=1
+	if [ -n "$snapshot_paths" ]; then
+		# Keep one before record per pathname, in the same order as comm.
+		snapshot_key=2
+	elif [ "$previewing" = 0 ]; then
+		snapshot_format='%p\0'
+	fi
 	# A fresh status line distinguishes a partial walk from a producer that never finished.
 	printf '' > "$scratch/snapshot-status" || return 1
 	{
@@ -2398,7 +2405,7 @@ snapshot() {
 					fi
 				fi
 			fi
-			set -- -o -samefile "$scratch" -prune -o -printf '%y %p\0'
+			set -- -o -samefile "$scratch" -prune -o -printf "$snapshot_format"
 			if [ -n "$snapshot_sizes" ]; then
 				: > "$scratch/root-sizes" || exit 1
 				set -- "$@" -fprintf "$scratch/root-sizes" '%s %y %p\0'
@@ -2413,7 +2420,10 @@ snapshot() {
 			fi
 		done < "$scratch/roots" || exit 1
 		printf '%s\n' "$walk_state" > "$scratch/snapshot-status"
-	} | LC_ALL=C sort -zu -T "$scratch" > "$snapshot_out" || return 1
+	} | LC_ALL=C sort -zu -T "$scratch" -t ' ' -k"$snapshot_key" > "$snapshot_out" || return 1
+	if [ -n "$snapshot_paths" ]; then
+		LC_ALL=C cut -z -b3- "$snapshot_out" > "$snapshot_paths" || return 1
+	fi
 	IFS= read -r walk_state < "$scratch/snapshot-status"
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
@@ -2737,7 +2747,7 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
 	sizes_file=$scratch/sizes
 fi
 before_walk=failed
-if snapshot_roots "$@" && snapshot "$scratch/before" "$sizes_file"; then
+if snapshot_roots "$@" && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths"; then
 	before_walk=$walk_state
 fi
 
@@ -2774,7 +2784,7 @@ accounting_failed() {
 }
 [ "$before_walk" != failed ] || accounting_failed 'the pre-cleanup snapshot failed'
 snapshot "$scratch/after" || accounting_failed 'the post-cleanup snapshot failed'
-LC_ALL=C comm -z -23 "$scratch/before" "$scratch/after" > "$scratch/disappeared" ||
+LC_ALL=C comm -z -23 "$scratch/before-paths" "$scratch/after" > "$scratch/disappeared" ||
 	accounting_failed 'the snapshot comparison failed'
 walk_failure='' counts_note=''
 if [ "$before_walk" = partial ] && [ "$walk_state" = partial ]; then
@@ -2795,12 +2805,13 @@ if [ -n "$walk_failure" ]; then
 	list_mode=''
 fi
 # Stage both output streams until the formatter has written the counts and closed its files.
-REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note SIZES=$sizes_file \
+REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$scratch/before SIZES=$sizes_file \
 	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} LC_ALL=C awk -v list="$list_mode" "$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
 		bytes = 0
 		report = ENVIRON["REPORT"]
+		before = ENVIRON["BEFORE"]
 		printf "" > report
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") {
@@ -2822,14 +2833,19 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note SIZES=$si
 		return result
 	}
 	{
-		directory = (substr($0, 1, 1) == "d")
+		path = $0
+		# Disappearances follow pathname order, so read the before records only once.
+		do {
+			if ((getline record < before) != 1) exit 1
+		} while (substr(record, 3) != path)
+		directory = (substr(record, 1, 1) == "d")
+		size = directory ? 0 : sizes[record]
 		if (directory) directories++
 		else {
 			files++
-			bytes += sizes[$0]
+			bytes += size
 		}
-		path = substr($0, 3)
-		track(path, directory ? 0 : sizes[$0])
+		track(path, size)
 		if (list == 1) printf "tmpcleaner: removed%s: %s\n", directory ? " directory" : "", escaped(path) > report
 		if (list == "nul") printf "%s%c", path, 0
 	}
