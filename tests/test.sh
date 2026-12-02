@@ -2315,14 +2315,17 @@ fi
 printf 'log' > "$cache/run-1/logs/old"
 old "$cache/run-1/logs/old"
 printf 'X "%s/run-*" - - - amM:12h\n' "$cache" > "$cfg/suggest-x.conf"
+: > "$cfg/suggest-x.preview"
 status=0
-suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/suggest-x.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-nested.err") || status=$?
+suggest_out=$(CLEAN_SHIM_MARKER=$cfg/suggest-x.preview TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/suggest-x.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-nested.err") || status=$?
 if [ "$status" -ne 0 ] || [ ! -f "$cache/run-1/logs/old" ] ||
+	[ "$(wc -l < "$cfg/suggest-x.preview")" -ne 1 ] ||
 	[ "$suggest_out" != "$(printf '# 1 entries (3 bytes) would be removed under %s\nx "%s"' "$cache/run-1/logs" "$cache/run-1/logs")" ]; then
-	echo 'FAIL: suggestions must count bytes beneath an independently aged X glob without cleaning it'
+	echo 'FAIL: suggestions must count bytes beneath an independently aged X glob in one preview'
 	fail=1
 fi
-rm -rf "$suggest_root" "$cfg/suggest-nested.conf" "$cfg/suggest-nested.conf.d" "$cfg/suggest-nested.err" "$cfg/suggest-x.conf"
+rm -rf "$suggest_root" "$cfg/suggest-nested.conf" "$cfg/suggest-nested.conf.d" "$cfg/suggest-nested.err" "$cfg/suggest-x.conf" "$cfg/suggest-x.preview"
 ctrl_top=$(mktemp -d "$(printf '/tmp/tmpcleaner-ctrl-\001\t\177-XXXXXX')")
 touch "$ctrl_top/a" "$ctrl_top/b"
 old "$ctrl_top/a" "$ctrl_top/b" "$ctrl_top"
@@ -5385,6 +5388,43 @@ if [ "$status" -ne 0 ] || [ -e "$summary_root/control" ] || [ ! -f "$summary_roo
 	fail=1
 fi
 rm -f "$summary_root/replaced"
+# An X glob can clean a child outside every directory rule, including when a second X walks it too.
+x_root=$(mktemp -d "$dir/snapshot-X.XXXXXX")
+x_job=$x_root/'job-1 [cache]\new'
+mkdir -p "$x_job/cache"
+printf 'X "%s/job-*" - - - mM:1h\n' "$x_root" > "$cfg/snapshot-X.conf"
+for x_case in independent overlapping; do
+	if [ "$x_case" = overlapping ]; then
+		printf 'X "%s/job-*/cache" - - - mM:1h\n' "$x_root" >> "$cfg/snapshot-X.conf"
+	fi
+	printf 'aged child' > "$x_job/cache/old"
+	old "$x_job/cache/old"
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-X.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ ! -f "$x_job/cache/old" ] ||
+		! printf '%s\0' "$x_job/cache/old" | cmp -s - "$cfg/summary.out"; then
+		echo "FAIL: the $x_case X preview must export the old child once and leave it in place"
+		fail=1
+	fi
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-X.conf TMPCLEANER_LIST=nul \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom sh "$here/tmpcleaner" \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -e "$x_job/cache/old" ] ||
+		! printf '%s\0' "$x_job/cache/old" | cmp -s - "$cfg/summary.out" ||
+		! summary_ok 0 null 1 0 10 true || ! summary_metrics_ok 1 0 10 1; then
+		echo "FAIL: the $x_case X cleanup must list the old child once and report its 10 bytes in JSON and metrics"
+		fail=1
+	fi
+done
+# A trailing newline in the matched directory belongs to the listed pathname.
+x_job="$x_root/job-ending-in-$nl"
+mkdir "$x_job"
+old "$x_job/old"
+if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-X.conf TMPCLEANER_LIST=nul sh "$here/tmpcleaner" \
+	> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -e "$x_job/old" ] ||
+	! printf '%s\0' "$x_job/old" | cmp -s - "$cfg/summary.out"; then
+	echo 'FAIL: the real NUL listing must preserve a trailing newline in an X cleanup root'
+	fail=1
+fi
+rm -rf "$x_root" "$cfg/snapshot-X.conf"
 # The backend removes two files. The shim unlinks a third under a sibling rule.
 prefix_root=$(mktemp -d "$dir/prefix.XXXXXX")
 mkdir -p "$prefix_root/a" "$prefix_root/ab" "$prefix_root/b %/nested"

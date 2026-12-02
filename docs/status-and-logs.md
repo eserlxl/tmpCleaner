@@ -30,10 +30,16 @@ tmpcleaner: 3 files and 2 directories disappeared during the run
 
 The counts compare listings of the cleaned trees taken just before and just
 after the run, including roots selected by `d`, `D`, `e`, `v`, `q`, `Q`, `C`,
-`r`, and `R` rules and their modifiers. When a real run or preview has one or
-more `--prefix=PATH` arguments, the accounting walks start only at rule paths
-equal to or below any of those prefixes. For example, `--prefix=/tmp/a`
-selects rules for `/tmp/a` and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`.
+`r`, and `R` rules and their modifiers. They also cover directories matched by
+an `X` rule with an explicit or inherited age, or an `x` rule with an explicit
+age. For example, `X /tmp/job-* - - - mM:1h` accounts for removals under each
+matching job directory even when it is the only rule. Previews and exclusion
+suggestions use the same directories.
+
+When a real run or preview has one or more `--prefix=PATH` arguments, it
+selects configured rule paths equal to or below any of those prefixes before
+expanding globs. For example, `--prefix=/tmp/a` selects rules for `/tmp/a`
+and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`.
 Removed roots themselves count too. Overlapping roots count each path once,
 and scratch paths are skipped.
 The backend decides which rules apply, including boot-only rules and `r`/`R`
@@ -52,9 +58,11 @@ with the reason and withholds the prose counts and all removal records.
 A failed pre-cleanup snapshot still allows cleanup to run. The process returns
 the backend's exit status, including `0` when cleanup succeeds.
 
-Cleanup roots must follow the
-[literal path grammar](cli-reference.md); unsupported encoded or ambiguous
-roots stop the run before cleaning. When `JOURNAL_STREAM` matches stderr,
+Cleanup roots must follow the supported path grammar for their rule type.
+Unsupported encoded or ambiguous roots stop the run before cleaning. See the
+[CLI reference](cli-reference.md).
+
+When `JOURNAL_STREAM` matches stderr,
 `tmpcleaner` prefixes its own warnings with `<4>` and errors with `<3>` so
 `journalctl -p warning -u tmpcleaner.service` shows only warnings and errors;
 `systemd-tmpfiles` itself logs to the journal as usual, so warnings keep their

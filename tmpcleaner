@@ -1576,7 +1576,7 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks SUGGEST_ROOTS=${4:-} \
+	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
 	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
@@ -1660,6 +1660,18 @@ filter_rules() {
 			print line
 			if (keep_index != "" && line ~ /^[ \t]*[xX]/) print ($1 ~ /^[xX]/ ? original : 0) > keep_index
 		}
+		# Pair each lexical root with its rule for suggestions. An empty rule requests only a snapshot.
+		function record_root(root, rule) {
+			printf "%s%c%s%c", root, 0, rule, 0 > walk_roots
+		}
+		function record_x_root(root, pattern, kind) {
+			# tmpfiles walks directories and skips final symlinks.
+			if (kind == "") {
+				if (system("test -d " quote(root) " && test ! -L " quote(root)) != 0) return
+			} else if (kind != "d") return
+			if (has_age) record_root(root, $0)
+			else inherited[pattern][root] = 1
+		}
 		function allowed_root(path, retain, known_canonical, must_exist, i, prefix, alias) {
 			if (known_canonical) lexical = canonical = path
 			else {
@@ -1686,7 +1698,7 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
@@ -1700,8 +1712,8 @@ filter_rules() {
 				for (prefix in prefixes) if (possible_child(prefix, base, part)) literal_targets = 1
 				for (i = 1; i <= mount_count; i++) if (possible_child(mounts[i], base, part)) literal_targets = 1
 				if (system("test -d " quote(base)) != 0) { literal_targets = 1; return }
-				# Reuse the inode walk for ordinary children of a canonical base.
-				if (!literal_targets && !possible_symlink(base, part)) return
+				# Validation alone can reuse the inode walk. Accounting needs the matching names.
+				if (!collect_x && !literal_targets && !possible_symlink(base, part)) return
 				cmd = "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
 				if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")
 				if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" env " cmd
@@ -1709,9 +1721,10 @@ filter_rules() {
 				saved = RS; RS = "\0"
 				while ((got = (cmd | getline entry)) > 0) {
 					child = substr(entry, 2)
-					known_canonical = canonical_base && substr(entry, 1, 1) ~ /^[dfbcps]$/
+					kind = substr(entry, 1, 1)
+					known_canonical = canonical_base && kind ~ /^[dfbcps]$/
 					if (tail != "" && !allowed_root(child, 0, known_canonical)) continue
-					x_targets(child, tail, known_canonical)
+					x_targets(child, tail, known_canonical, kind)
 				}
 				RS = saved
 				status = close(cmd)
@@ -1722,6 +1735,7 @@ filter_rules() {
 			}
 			if (!allowed_root(base, selected, known_canonical, literal_suffix)) { literal_targets = 1; return }
 			targets[++ntargets] = base
+			if (collect_x) record_x_root(base, path, literal_suffix ? "" : kind)
 		}
 		# Narrowing a glob must not give an X a different directory rule from
 		# which to inherit an age, including rules later in the configuration.
@@ -1761,8 +1775,8 @@ filter_rules() {
 			canonical_tmp = normalize("/tmp", "-ez")
 			if (failed) refuse()
 			if (canonical_tmp != "/tmp") refuse("/tmp must not be a symlink")
-			suggest_roots = ENVIRON["SUGGEST_ROOTS"]
-			if (suggest_roots != "") printf "" > suggest_roots
+			walk_roots = ENVIRON["WALK_ROOTS"]
+			if (walk_roots != "") printf "" > walk_roots
 			keep_index = ENVIRON["KEEP_INDEX"]
 			if (keep_index != "") printf "" > keep_index
 		}
@@ -1784,12 +1798,11 @@ filter_rules() {
 			else if ($1 ~ /^["\047]*(x|\\(170|x78|u0078|U00000078))/) type = "x"
 			# With an age, lowercase x can start its own cleanup walk.
 			boot_only = $1 ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/
-			if (type == "x" || boot_only) {
-				split_rule_fields(f)
-				if (boot_only || rule_age(f[6]) == "") {
-					if (keep_included(f[2])) emit($0)
-					next
-				}
+			split_rule_fields(f)
+			has_age = (6 in f) && rule_age(f[6]) != ""
+			if (boot_only || (type == "x" && !has_age)) {
+				if (keep_included(f[2])) emit($0)
+				next
 			}
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
 			mark = substr(rest, 1, 1)
@@ -1815,6 +1828,7 @@ filter_rules() {
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
 			# Select the original path. All cleanup roots still need scope checks.
 			selected = included(path)
+			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && $1 !~ /!/
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 				gsub(/\/+/, "/", path); sub(/\/$/, "", path)
@@ -1839,14 +1853,12 @@ filter_rules() {
 				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				next
 			}
-			# Conservatively include quoted or escaped action letters and ages.
-			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/) {
-				split_rule_fields(f)
-				if (6 in f && f[6] != "-") owners[lexical] = 1
-			}
-			# The preview names lexical paths. Pair each retained age root with its rule for diagnostics.
-			if (suggest_roots != "" && type ~ /^[dDevqQCrR]$/ && $1 !~ /!/ && split(rest, args) >= 4 && args[4] != "-")
-				printf "%s%c%s%c", lexical, 0, $0, 0 > suggest_roots
+			# The narrowing check includes possible owners with a quoted or escaped dash.
+			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/ && (6 in f) && f[6] != "-")
+				owners[lexical] = has_age || owners[lexical]
+			if (collect_x) record_x_root(lexical, lexical)
+			if (walk_roots != "" && type ~ /^[dDevqQCrR]$/)
+				record_root(lexical, ($1 !~ /!/ && has_age) ? $0 : "")
 			emit($0)
 		}
 		ENDFILE {
@@ -1858,19 +1870,29 @@ filter_rules() {
 			}
 		}
 		END {
-			if (!refused) for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root)) {
+			if (refused) exit 1
+			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root)) {
 				$0 = narrowed[pattern]
 				refuse("cannot narrow X glob across a directory age rule")
+			}
+			# An X without an explicit age can inherit from a later directory rule.
+			for (pattern in inherited) {
+				p = pattern
+				do {
+					if ((p in owners) && owners[p]) {
+						for (root in inherited[pattern]) record_root(root, "X")
+						break
+					}
+				} while (sub(/\/[^/]*$/, "", p))
 			}
 		}' "$scratch/rules-raw" "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
 }
 
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
 # line prefixes, colors or hyperlinks would hide or reshape the lines the parsers read.
-tmpfiles_log_level=info
 tmpfiles_log_target=console
 parsed_tmpfiles() {
-	walk_command env LC_ALL=C SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
+	walk_command env LC_ALL=C SYSTEMD_LOG_LEVEL=info SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
@@ -2671,7 +2693,6 @@ FILENAME == ARGV[1] || FILENAME == ARGV[2] {
 	next
 }
 # Each line of a removal message has info priority, including lines inside a name.
-# Debug messages may mention names outside the cleanup roots.
 suggesting && match($0, /^<([0-9]+)>/, priority) {
 	if (priority[1] % 8 != 6) next
 	$0 = substr($0, RLENGTH + 1)
@@ -2730,14 +2751,16 @@ function print_top(output, i, best, g, shown, by_bytes) {
 }'
 snapshot_roots() {
 	LC_ALL=C awk '
-	substr($1, 1, 1) ~ /^[dDevqQCrR]$/ {
-		# A quoted root may hold spaces, so take everything between its quotes.
-		if ($2 ~ /^"/ && match($0, /"[^"]*"/)) root = substr($0, RSTART + 1, RLENGTH - 2)
-		else if ($2 ~ /^\047/ && match($0, /\047[^\047]*\047/)) root = substr($0, RSTART + 1, RLENGTH - 2)
-		else root = $2
-		gsub(/%%/, "%", root)
+	BEGIN { RS = "\0" }
+	{
+		root = $0
+		if ((getline rule) != 1 || RT != "\0") exit 1
+		if (seen[root]++) next
+		# The shell reads one line per root. Escape backslashes and embedded newlines for printf %b.
+		gsub(/\\/, "\\\\&", root)
+		gsub(/\n/, "\\n", root)
 		print root
-	}' < "$scratch/rules" > "$scratch/roots"
+	}' < "$scratch/walk-roots" > "$scratch/roots"
 }
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-}
@@ -2753,9 +2776,9 @@ snapshot() {
 	{
 		[ -z "$snapshot_sizes" ] || : > "$snapshot_sizes" || exit 1
 		walk_state=complete
-		while IFS= read -r root; do
-			# Normalize slashes before separating the final directory entry.
-			root=$(realpath -ms -- "$root" 2>/dev/null) || { walk_state=partial; continue; }
+		while IFS= read -r encoded_root; do
+			root=$(printf '%b.' "$encoded_root") || exit 1
+			root=${root%.}
 			snapshot_re=$mount_re
 			if [ "$root" != /tmp ] && { [ "$previewing" = 0 ] || [ -n "$mount_re" ]; }; then
 				parent=${root%/*}
@@ -2803,7 +2826,7 @@ removable_snapshot() {
 	fi
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
-	generate_rules "$scratch/suggest-roots"
+	generate_rules "$scratch/walk-roots"
 	tmp_age_rule "$scratch/cat" | WARN_TAG=$warn_tag LC_ALL=C awk '
 		{
 			warn_tag = ENVIRON["WARN_TAG"]
@@ -2816,54 +2839,22 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	snapshot_roots
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
-	# X rules can inherit an age and start a separate walk at each glob match.
-	# Let tmpfiles expand those rules and report the directory of each walk.
-	if LC_ALL=C awk '$1 ~ /^["\047]*(X|\\(130|x58|u0058|U00000058))/ { found = 1; exit } END { exit !found }' "$scratch/rules"; then
-		tmpfiles_log_level=debug
+	snapshot "$scratch/before" "$sizes_file"
+	# Stream the preview to scratch and check its write independently of the backend status.
+	if ! {
+		status=0
+		tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
+		printf '%s\n' "$status" > "$scratch/preview-status"
+	} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
+		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
+		exit "$errstatus"
 	fi
-	tmpfiles_log_target=console-prefixed
-	while :; do
-		snapshot "$scratch/before" "$sizes_file"
-		# Stream the preview to scratch and check its write independently of the backend status.
-		if ! {
-			status=0
-			parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
-			printf '%s\n' "$status" > "$scratch/preview-status"
-		} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
-			echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
-			exit "$errstatus"
-		fi
-		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-			LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
-			exit "$errstatus"
-		fi
-		[ "$tmpfiles_log_level" = debug ] || break
-		# If an X walked outside the snapshot roots, rerun the preview with a
-		# wider pre-preview snapshot. Only the final preview supplies suggestions.
-		extra_root=$(SUGGEST_ROOTS=$scratch/suggest-roots LC_ALL=C awk '
-			FILENAME == ARGV[1] { gsub(/\/+/, "/"); sub(/\/$/, ""); walked[$0] = 1; next }
-			match($0, /^<([0-9]+)>/, priority) {
-				if (priority[1] % 8 != 7) next
-				$0 = substr($0, RLENGTH + 1)
-			}
-			/^Cleanup threshold for directory "/ {
-				root = $0
-				sub(/^Cleanup threshold for directory "/, "", root)
-				if (!sub(/" is [^"]*$/, "", root) || (root != "/tmp" && index(root, "/tmp/") != 1)) next
-				roots[root] = 1
-				while (!(root in walked) && sub(/\/[^/]*$/, "", root)) {}
-				if (!(root in walked)) extra = 1
-			}
-			END {
-				if (extra) print "/tmp"
-				else for (root in roots) printf "%s%c%c", root, 0, 0 >> ENVIRON["SUGGEST_ROOTS"]
-			}
-		' "$scratch/roots" "$scratch/preview") || exit "$errstatus"
-		[ -n "$extra_root" ] || break
-		printf '%s\n' "$extra_root" >> "$scratch/roots"
-	done
+	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+		LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
+		exit "$errstatus"
+	fi
 	snapshot "$scratch/after-preview"
-	ROOTS=$scratch/suggest-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
+	ROOTS=$scratch/walk-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
 		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk -v mode=--suggest-exclusions "$removable_preview_awk"'
 	function suggest(path, size, parent, child, rule) {
 		if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) return
@@ -2888,6 +2879,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		roots_file = ENVIRON["ROOTS"]
 		while ((got = (getline root < roots_file)) > 0) {
 			if ((getline rule < roots_file) != 1) exit 1
+			if (rule == "") continue
 			roots[root] = 1
 			if (rule ~ /^[[:space:]]*[rR]/ && !(root in direct)) direct[root] = rule
 		}
@@ -2952,7 +2944,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 fi
 for arg do
 	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
-		generate_rules
+		generate_rules "$scratch/walk-roots"
 		snapshot_roots
 		status=0
 		if [ "$arg" = --print-removable0 ]; then
@@ -3045,7 +3037,7 @@ done
 # natively to the journal. Deletions by other processes in the selected trees
 # count too. Scratch files sit in one private directory (mode 0700, random
 # name) that the rules exclude and the snapshots skip.
-generate_rules
+generate_rules "$scratch/walk-roots"
 if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C awk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/export-sorted" 2>/dev/null); then
 	metric_protected=$protected
 fi
