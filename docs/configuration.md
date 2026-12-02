@@ -26,27 +26,31 @@ unreadable or non-regular `*.conf` entry stops the run before cleaning. An
 `x`/`X` line that `systemd-tmpfiles` cannot parse stops every mode before
 cleaning.
 
-An exclusion applies while a parent cleanup rule traverses the tree. A
-separately configured cleanup root at or below the excluded directory can still
-clean its contents; remove the conflicting cleanup rule. See [how to keep something](what-gets-deleted.md#how-to-keep-something).
+Use `x` to keep a directory and its contents during a parent cleanup walk.
+A separate cleanup rule rooted at or below that directory can still clean its
+contents. See [how to keep something](what-gets-deleted.md#how-to-keep-something).
 
-Cleanup roots must remain under `/tmp`: both the normalized literal path and
-its resolved target must stay in that tree. Outside roots, `..` escapes and
-symlinks leading outside `/tmp` stop every mode before cleanup; custom configs
-cannot extend the process scanner's `/tmp` protection to other directories.
-Existing `x`/`X` exclusion lines are preserved.
+Uppercase `X` keeps the matching directory entry. Its children are eligible for
+cleanup using the rule's age or an age inherited from a directory rule. This
+also applies when the age field is omitted or set to `-`. An `X` at or below
+an in-use directory, a marked directory or a CLI exclusion is suppressed for that
+match. Other matches can still clean their children. See [systemd's definition of X](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#X).
+
+Every cleanup root, including an active `X`, must remain under `/tmp`. Both
+the normalized path and its resolved target must stay in that tree. Outside
+roots, `..` escapes and symlinks leading outside `/tmp` stop every mode before
+cleanup.
 `/tmp` itself must not be a symlink, matching the scanner's literal `/tmp` scope.
 Separately configured roots at or below nested `/tmp` mounts are also refused,
 including bind mounts and missing descendants. Keep cleanup on the parent
 tree, whose traversal skips nested mounts; a mount at `/tmp` itself is supported.
 Unreadable or malformed mount information stops the run before cleaning.
 
-Cleanup rule paths must be literal absolute paths, plain or simply quoted;
-cleanup roots must not contain `.` or `..` path components.
-`%%` represents a literal percent. Backslash encodings, other `%` specifiers,
-and ambiguous glob-capable roots stop every run before cleaning, including
-runs without CLI exclusions. See the [supported path grammar](cli-reference.md)
-and literal directory-root exceptions.
+Cleanup rules take absolute paths, plain or simply quoted, without `.` or `..`
+components. `%%` represents a literal percent. Uppercase `X` also accepts
+shell-style globs under `/tmp`, `%T` for the temporary directory and `%b` for
+the boot ID used in systemd's private-directory rules. An ambiguous pattern
+stops cleanup. See the [supported path grammar](cli-reference.md).
 Records may use LF or CRLF endings, with spaces or tabs between fields.
 Any other raw carriage return (CR), form feed (FF) or vertical tab (VT) is
 rejected, including in comments and `x`/`X` records, before rules are forwarded.

@@ -331,9 +331,9 @@ case "\$*" in
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
-# A keep-only probe that regressed to --clean must reach the real backend, so
-# the aged X tests see what it would delete.
-if [ "\$*" = "--clean -" ]; then
+# The aged X tests exercise real keep-only probes unless the caller explicitly
+# substitutes a cleanup status (as for fixtures outside /tmp).
+if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
@@ -3742,15 +3742,16 @@ for control_override in age pressure; do
 	fi
 done
 rm -rf "$filter_root"
-# Types other than d must not bypass a prefix, while x/X remain unchanged.
+# Every rule that can clean a protected root is suppressed, including X.
 filter_root=$(mktemp -d "$dir/root-filter.XXXXXX")
 printf 'd %s - - - amM:12h\nx %s/keep/guard\nX %s/keep/other - - - amM:12h\n' "$filter_root" "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
 for rule_type in D e v q Q C R f; do printf '%s %s/keep/%s - - - amM:12h\n' "$rule_type" "$filter_root" "$rule_type" >> "$cfg/root-filter.conf"; done
 filter_rules=$(TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$filter_root/keep")
 if printf '%s\n' "$filter_rules" | grep -Eq '^[DevqQCRf] ' ||
-	! printf '%s\n' "$filter_rules" | grep -Fxq "x $filter_root/keep/guard" ||
-	! printf '%s\n' "$filter_rules" | grep -Fxq "X $filter_root/keep/other - - - amM:12h"; then
-	echo "FAIL: explicit exclusions must filter every non-x/X root type"
+	printf '%s\n' "$filter_rules" | grep -Fxq "X $filter_root/keep/other - - - amM:12h" ||
+	! printf '%s\n' "$filter_rules" | grep -Fxq "x $filter_root/keep/other" ||
+	! printf '%s\n' "$filter_rules" | grep -Fxq "x $filter_root/keep/guard"; then
+	echo "FAIL: explicit exclusions must suppress direct cleanup and preserve recursive x rules"
 	fail=1
 fi
 # Outside fixtures are never passed to a real cleanup backend, even if validation regresses.
@@ -3785,15 +3786,92 @@ for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/
 done
 mkdir "$filter_root/inside"
 ln -s "$filter_root/inside" "$filter_root/alias"
-printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\nX %s/*\n' \
-	"$filter_root" "$filter_root" "$scope_outside" "$scope_outside" > "$cfg/root-filter.conf"
-if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules > "$cfg/filter.out" ||
-	! grep -Fxq "x $scope_outside" "$cfg/filter.out" || ! grep -Fxq "X $scope_outside/*" "$cfg/filter.out"; then
-	echo 'FAIL: valid /tmp roots and outside x/X exclusions must remain accepted'
+mkdir "$scope_outside/d"
+old "$scope_outside/d/old"
+for bad_root in "$scope_outside/d" "$scope_outside/*" "$filter_root/outside/d" "$filter_root/out*" "$filter_root/out*/d"; do
+	printf 'X "%s" - - - mM:1h\n' "$bad_root" > "$cfg/root-filter.conf"
+	for mode in real rules; do
+		set --
+		[ "$mode" = real ] || set -- --print-rules
+		status=0
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+			[ ! -f "$scope_outside/d/old" ] || ! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err"; then
+			echo "FAIL: $mode must refuse an outside X before cleaning ($bad_root)"
+			fail=1
+		fi
+	done
+done
+printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\nX %s/* - - - mM:1h\n' \
+	"$filter_root" "$filter_root" "$scope_outside" "$filter_root/inside" > "$cfg/root-filter.conf"
+# An unrelated unreadable directory does not require listing a safe glob's parent again.
+mkdir "$filter_root/private"
+chmod 000 "$filter_root/private"
+if ! FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks TMPCLEANER_CONF=$cfg/root-filter.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/filter.out" ||
+	! grep -Fxq "x $scope_outside" "$cfg/filter.out" || ! grep -Fxq "X $filter_root/inside/* - - - mM:1h" "$cfg/filter.out"; then
+	echo 'FAIL: an outside recursive x and an in-scope X glob must remain accepted'
 	fail=1
 fi
-rm -rf "$scope_outside" "$filter_root" "$cfg/root-filter.conf" "$cfg/filter.err" "$cfg/filter.out" "$cfg/filter.clean"
+if [ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s' "$dir" "$dir")" ]; then
+	echo 'FAIL: validating a disjoint final X glob must reuse the protection walk'
+	fail=1
+fi
+chmod 700 "$filter_root/private"
+rm -rf "$scope_outside" "$filter_root" "$cfg/root-filter.conf" "$cfg/filter.err" "$cfg/filter.out" "$cfg/filter.clean" "$cfg/filter.walks"
 scope_outside=
+# A parent x keeps the jobs out of its walk. Only the independent X can clean
+# their cache directories, including when it inherits the parent's age.
+marker_top=$(mktemp -d /tmp/tmpcleaner-X.XXXXXX)
+special_job=$marker_top/'job-*?[ab]{x,y} "50%\done'
+mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$marker_top/job-kept/literal" "$special_job/cache"
+touch "$marker_top/job-kept/.tmpcleaner-keep"
+backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+for age in mM:1h -; do
+	# Older tmpfiles inherits the duration alone. Its default ctime cannot be backdated.
+	[ "$age" != - ] || [ "$backend_major" -ge 262 ] || continue
+	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$marker_top/job-kept/literal/old" "$special_job/cache/old"
+	printf 'd "%s" - - - mM:1h\nx "%s/job-*"\nX "%s/job-kept/literal" - - - %s\nX "%s/job-*/cache" - - - %s\n' \
+		"$marker_top" "$marker_top" "$marker_top" "$age" "$marker_top" "$age" > "$cfg/root-filter.conf"
+	if ! FIND_SHIM_RACE=1 TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
+		[ ! -f "$marker_top/job-kept/cache/old" ] || [ ! -f "$marker_top/job-kept/literal/old" ] ||
+		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$special_job/cache/old" ] || [ ! -d "$marker_top/job-free/cache" ]; then
+		echo "FAIL: X must clean only the unmarked job's cache (age $age)"
+		fail=1
+	fi
+done
+old "$marker_top/job-free/cache/old"
+if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$marker_top/job-free/cache" ||
+	[ ! -f "$marker_top/job-free/cache/old" ]; then
+	echo 'FAIL: narrowing an X glob must not make --prefix select a previously unselected rule'
+	fail=1
+fi
+mkdir "$cfg/root-filter.conf.d"
+printf 'd "%s" - - - mM:1h\nX "%s/job-kept/literal" - - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+printf 'X "%s/job-*/cache" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
+old "$marker_top/job-free/cache"
+status=0
+TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --check "$marker_top/job-free/cache" --with-sources \
+	> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 1 ] || ! grep -Fxq "kept: $marker_top/job-free/cache" "$cfg/filter.out" ||
+	! grep -Fxq "tmpcleaner: kept by configuration rule: X \"$marker_top/job-*/cache\" - - - mM:1h" "$cfg/filter.err" ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/root-filter.conf.d/50-cache.conf" "$cfg/filter.err"; then
+	echo 'FAIL: --check must identify the original X glob and its source after protected matches are suppressed'
+	fail=1
+fi
+printf 'd "%s/job-free" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf"
+printf 'X "%s/job-*/cache"\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+	sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+	echo 'FAIL: narrowing an X glob must not give it a new inherited age'
+	fail=1
+fi
+rm -rf "$marker_top" "$cfg/root-filter.conf" "$cfg/root-filter.conf.d" "$cfg/filter.out" "$cfg/filter.err" "$cfg/filter.clean"
+marker_top=
 # Drop-in files in $conf.d/*.conf apply in byte order after the main file, each
 # followed by a newline, go through the same validation and age override,
 # ignore non-.conf and non-regular entries, and abort on unreadable files.
@@ -4164,6 +4242,13 @@ fi
 rm -f "$root/source/.tmpcleaner-keep" "$root/source/deep/.tmpcleaner-keep" "$dir/bind.a/.tmpcleaner-keep"
 mkdir -p "$root/parent/submount"
 mount --bind "$root/source" "$root/parent/submount"
+printf 'X "%s/parent/sub*/deep" - - - mM:1h\n' "$root" > "$cfg/mount.conf"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/mount.clean" ] || ! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/mount.err"; then
+	echo 'FAIL: an X glob must refuse a directory below a bind mount before cleanup'; exit 1
+fi
 bad_nested="$root/parent/submount/$(printf 'bad\nname')"
 touch -d '13 hours ago' "$bad_nested" "$root/parent/submount" "$root/parent"
 printf 'd %s - - - amM:12h\n' "$root/parent" > "$cfg/mount.conf"
@@ -4217,6 +4302,21 @@ ln "$dir/open a%b.txt" "$marker_sibling/held"
 printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
 	"2 1 0:1 /source $marker_mount rw - tmpfs tmpfs rw" \
 	"3 1 0:1 /file $dir/scan'\040\134040\011\012/.tmpcleaner-keep rw - tmpfs tmpfs rw" > "$cfg/mount.walks"
+# The mounted directory has brackets in its name. An alias also exercises a literal X.
+ln -s "$marker_mount" "$dir/mount-alias"
+for mount_rule in "$dir/mount-alias/deep" "$dir/scan.*/deep" "$dir/mount-alias/deep/*"; do
+	age=mM:1h; [ "$backend_major" -lt 262 ] || age=-
+	printf 'd "%s" - - - mM:1h\nX "%s" - - - %s\n' "$dir" "$mount_rule" "$age" > "$cfg/mount.conf"
+	status=0
+	MOUNTINFO_SHIM_FILE=$cfg/mount.walks CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean TMPCLEANER_CONF=$cfg/mount.conf \
+		sh "$here/tmpcleaner" > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/mount.out" ] || [ -e "$cfg/mount.clean" ] ||
+		! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/mount.err"; then
+		echo "FAIL: X must refuse a same-device bind mount ($mount_rule, age $age)"
+		fail=1
+	fi
+done
+rm -f "$dir/mount-alias"
 printf 'd /tmp - - - amM:12h\n' > "$cfg/mount.conf"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-in-use0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
@@ -4233,7 +4333,14 @@ if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
 	fail=1
 fi
 printf '4 1 0:1 /source %s rw - tmpfs tmpfs rw\n' "$dir" >> "$cfg/mount.walks"
-if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
+status=0
+MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/mount.out" ] || ! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/mount.err"; then
+	echo 'FAIL: an imported X below the mounted test directory must be refused'
+	fail=1
+fi
+if ! CAT_SHIM_OUT=/dev/null MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-markers0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
 	grep -Fzxq "$marker_sibling" "$cfg/mount.out"; then
 	echo 'FAIL: the active marker walk must prune a mount immediately below /tmp'
@@ -6609,7 +6716,6 @@ if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run "--prefix=$
 	fail=1
 fi
 count_files=10 count_dirs=0
-backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
 	r_probe_status=0

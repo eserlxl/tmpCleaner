@@ -96,21 +96,34 @@ Exclusions use the same canonicalized, literal paths as other modes. Actual
 in-use protection keeps its own reason. Other trailing options, including
 `--prefix` and `--dry-run`, are rejected before configuration is read.
 
-In-use paths and explicit exclusions protect contents even when the configuration
-cleans the protected directory or a deeper root directly. Rule paths
-must be literal absolute paths, unquoted or simply single/double quoted;
-`%%` denotes a literal percent. Backslash encodings, other `%` specifiers and
-glob patterns in glob-capable rule types stop the run before cleaning (exit 1,
-or 2 with `--check`/`--check0`). Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may
-contain literal glob characters. Existing `x`/`X` rules are preserved.
+In-use paths, marker directories and explicit exclusions protect contents even
+when a rule starts cleanup at or below the protected path. This includes `X`
+with an explicit or inherited age. Cleanup rule paths must be absolute and may
+be unquoted or simply single- or double-quoted. `%%` denotes a literal percent.
+Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may contain literal glob
+characters. Recursive `x` exclusions retain their tmpfiles syntax.
+
+Uppercase `X` accepts `*`, `?` and bracket patterns, plus the `%T` and `%b`
+specifiers. A final-component glob can stay in the printed rules when its
+matches are clear of protection and mount boundaries. When a wildcard selects
+parent directories or could select a protected root, `--print-rules` shows
+an unaged `x` for the pattern and an `X` for each eligible target. The `x`
+keeps newly appearing matches until the next scan. `--prefix` selects the
+configured pattern before expansion. If narrowing would make the scope or
+inherited age ambiguous, cleanup stops.
+
+Backslash-encoded cleanup roots, unsupported specifiers and ambiguous globs
+stop the run before cleaning (exit 1, or 2 with `--check`/`--check0`). This
+includes brace expansion in `X` and matches that cannot be emitted as literal
+roots. Other glob-capable cleanup types require literal paths.
 LF and CRLF record endings and ordinary spaces/tabs are accepted. Any remaining
 raw CR, FF or VT byte stops every mode, including in comments or `x`/`X` records;
 generated exclusions use encoded paths and remain supported.
-Every non-`x`/`X` root must normalize under `/tmp` and resolve inside `/tmp`'s
+Every cleanup root must normalize under `/tmp` and resolve inside `/tmp`'s
 canonical tree. Outside roots and lexical or symlink escapes stop all modes
 before cleanup, including with `--prefix` (exit 1, or 2 with `--check`/`--check0`).
 `/tmp` itself must not be a symlink.
-Non-`x`/`X` roots at or below nested `/tmp` mountpoints are refused too, including
+Roots at or below nested `/tmp` mountpoints are refused too, including
 bind mounts and missing descendants. A parent root such as `/tmp` remains valid,
 including when `/tmp` itself is a mount. Unreadable or malformed mount information
 stops every mode before cleanup.
