@@ -1,24 +1,62 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+matches_source_install() {
+	case "$1" in
+		/usr/local/bin/tmpcleaner)
+			[ -x "$1" ] || return 1
+			packaged=/usr/bin/tmpcleaner
+			;;
+		*.timer) packaged=/usr/lib/systemd/system/tmpcleaner.timer ;;
+		*.service)
+			# Only the ExecStart path differs. Older source installs omitted the quotes.
+			LC_ALL=C gawk -v installed="$1" '
+				function exec_start(line, path) {
+					return line == "ExecStart=" path || line == "ExecStart=\"" path "\""
+				}
+				{
+					eol = RT
+					if ((getline line < installed) != 1 || RT != eol) exit 1
+				}
+				exec_start($0, "/usr/bin/tmpcleaner") {
+					if (!exec_start(line, "/usr/local/bin/tmpcleaner")) exit 1
+					source_exec = 1
+					next
+				}
+				line != $0 { exit 1 }
+				END { if (!source_exec || (getline line < installed) != 0) exit 1 }
+			' /usr/lib/systemd/system/tmpcleaner.service
+			return
+			;;
+	esac
+	packaged_sum=$(sha256sum < "$packaged") && installed_sum=$(sha256sum < "$1") &&
+		[ "$installed_sum" = "$packaged_sum" ]
+}
+
 warn_source_install() {
-	source_install_found=0
+	set --
 	for source_install_path in /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer; do
-		if [ -e "$source_install_path" ] || [ -L "$source_install_path" ]; then
-			if [ "$source_install_found" -eq 0 ]; then
-				printf '%s\n' 'WARNING: tmpcleaner source install left in place:'
-				source_install_found=1
-			fi
-			printf '  %s\n' "$source_install_path"
+		[ -e "$source_install_path" ] || [ -L "$source_install_path" ] || continue
+		case "$source_install_path" in
+			*.service|*.timer)
+				if { [ -L "$source_install_path" ] && [ "$(readlink -f -- "$source_install_path")" = /dev/null ]; } ||
+					{ [ -f "$source_install_path" ] && [ ! -s "$source_install_path" ]; }; then
+					printf 'Keeping systemd mask %s in place.\n' "$source_install_path"
+					continue
+				fi
+				;;
+		esac
+		if [ ! -L "$source_install_path" ] && [ -f "$source_install_path" ] && matches_source_install "$source_install_path"; then
+			set -- "$@" "$source_install_path"
+		else
+			printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$source_install_path"
 		fi
 	done
-	if [ "$source_install_found" -eq 1 ]; then
-		cat <<'SOURCE_INSTALL_WARNING'
-The source install's units override the packaged ones, and /usr/local/bin/tmpcleaner comes before
-/usr/bin/tmpcleaner on PATH, so the package version is not the one that runs.
-Run sudo make uninstall KEEP_CONFIG=1 from the source checkout (keeps your configuration), or:
-  sudo systemctl disable --now tmpcleaner.timer
-  Delete the listed files, then run sudo systemctl daemon-reload.
-Then run sudo systemctl enable --now tmpcleaner.timer if it was enabled.
-SOURCE_INSTALL_WARNING
+	if [ "$#" -gt 0 ]; then
+		printf '%s\n' 'WARNING: tmpcleaner source install left in place:' \
+			'These files match the default source install and take precedence over the package.' \
+			'To migrate, stop any active source timer and service. If replacing an enabled source timer, disable it first.' \
+			'Remove only copies you installed from source. Keep any wrapper still used by a local unit.'
+		printf '  sudo rm -- %s\n' "$@"
+		printf '%s\n' 'Then run sudo systemctl daemon-reload and restore the previous state of any timer you replaced.'
 	fi
 }
 

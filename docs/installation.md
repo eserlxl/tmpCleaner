@@ -43,18 +43,37 @@ sudo tmpcleaner --dry-run && (
 
 On a running system the first cleanup starts as soon as the timer is enabled (the 5-minute boot delay has already passed), so put your exclusions in place before enabling it.
 
-**Migrating from a source install:** run `sudo make uninstall KEEP_CONFIG=1` from your source checkout, then install the package. Older checkouts default to removing the configuration, so pass `KEEP_CONFIG=1` explicitly. Uninstall then keeps `/etc/tmpcleaner/tmpcleaner.conf`, its `.new` copy and the `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins, and removes the `.default` comparison copy. Pacman keeps the existing `tmpcleaner.conf` and writes new defaults as `.pacnew`. Removing the source units also prevents units left in `/etc/systemd/system` from shadowing the packaged ones in `/usr/lib/systemd/system`.
+#### Migrating from a source install
 
-Package installation and upgrades warn if `/usr/local/bin/tmpcleaner`,
-`/etc/systemd/system/tmpcleaner.service` or `/etc/systemd/system/tmpcleaner.timer`
-remain from a source install, listing each leftover path and how to remove it.
-The source units override the packaged ones, so package upgrades do not update the
-running copy. Run `sudo make uninstall KEEP_CONFIG=1` from the source checkout.
-For manual removal, run `sudo systemctl disable tmpcleaner.timer`,
-`sudo systemctl stop tmpcleaner.timer` and `sudo systemctl stop tmpcleaner.service`
-in order. Once both units have stopped, delete the listed files and run
-`sudo systemctl daemon-reload`. Then run `sudo systemctl enable --now tmpcleaner.timer`
-if it was enabled before migration.
+The default source install puts the wrapper at `/usr/local/bin/tmpcleaner`
+and both `tmpcleaner.service` and `tmpcleaner.timer` in `/etc/systemd/system`.
+Systemd loads those units ahead of the packaged ones. The local wrapper
+shadows `/usr/bin/tmpcleaner` when `/usr/local/bin` comes first on `PATH`.
+If all three paths are still the unmodified regular files you installed, you can
+run `sudo make uninstall KEEP_CONFIG=1` from that checkout before installing
+the package. The uninstall target removes all three paths. Passing
+`KEEP_CONFIG=1` explicitly keeps `/etc/tmpcleaner/tmpcleaner.conf`, its
+`.new` copy and the `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins even
+with older checkouts. Uninstall removes the `.default` comparison copy.
+Pacman keeps the existing configuration and supplies new defaults as `.pacnew`.
+
+If you have a mask or an administrator override, install the package with it
+in place. On install and upgrade, the hook prints a removal command for each
+regular file that matches the default source install. It compares the wrapper
+and timer with the packaged copies and checks the entire service unit,
+allowing for its source `ExecStart` path. A unit linked to `/dev/null` or an
+empty unit file keeps the unit masked. Other symlinks and locally edited
+files stay in place. For a different source version or a custom install,
+compare the files with your original checkout to establish their origin.
+
+Before using a removal command, confirm you want to retire that copy. Keep
+`/usr/local/bin/tmpcleaner` if a local unit still calls it. Record the timer's
+enabled and active states. If replacing an enabled source timer, run
+`sudo systemctl disable tmpcleaner.timer` to remove its old enablement link.
+Stop any active timer and service that use the source files, in that order.
+Once both have stopped, remove the confirmed copies and run
+`sudo systemctl daemon-reload`. Restore the previous enabled and active
+states of the timer you migrated.
 
 ### From source
 

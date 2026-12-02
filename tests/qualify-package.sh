@@ -200,28 +200,80 @@ else
 	fi
 fi
 
-# (6) Leaving a source install in place does not block package installation,
-# but the scriptlet warns about the binary and units that shadow the package,
-# on a fresh install (post_install) and on a reinstall (post_upgrade).
+# (6) Check migration advice on a fresh install and a same-version upgrade.
+source_bin=/usr/local/bin/tmpcleaner
+source_service=/etc/systemd/system/tmpcleaner.service
+source_timer=/etc/systemd/system/tmpcleaner.timer
+
+migration_files() {
+	for path in "$source_bin" "$source_service" "$source_timer"; do
+		if [ -L "$path" ]; then
+			printf '%s -> %s\n' "$path" "$(readlink "$path")"
+		elif [ -f "$path" ]; then
+			sha256sum "$path"
+		fi
+	done
+}
+
+check_migration() {
+	scenario=$1
+	shift
+	before=$(migration_files)
+	expected=$(
+		for path in "$source_service" "$source_timer"; do
+			if [ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]; then
+				printf 'Keeping systemd mask %s in place.\n' "$path"
+			fi
+		done
+		if [ "$#" -gt 0 ]; then
+			printf '%s\n' 'WARNING: tmpcleaner source install left in place:'
+			printf '  sudo rm -- %s\n' "$@"
+		fi
+	)
+	for transaction in install upgrade; do
+		if ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then
+			fail_check "$scenario ($transaction)" "$out"
+			exit 1
+		fi
+		advice=$(printf '%s\n' "$out" | grep -E \
+			'Keeping systemd mask |WARNING: tmpcleaner source install left in place|sudo rm |make uninstall|systemctl unmask|Delete the listed files' || :)
+		if [ "$advice" != "$expected" ]; then
+			fail_check "$scenario ($transaction)" "unexpected migration advice: $out"
+		elif [ "$(migration_files)" != "$before" ]; then
+			fail_check "$scenario ($transaction)" "local files or symlinks changed"
+		else
+			pass "$scenario ($transaction)"
+		fi
+	done
+	if ! out=$(pacman -R --noconfirm linux-tmpcleaner 2>&1); then
+		fail_check "$scenario" "package removal failed: $out"
+		exit 1
+	fi
+}
+
 if ! out=$(pacman -R --noconfirm linux-tmpcleaner 2>&1); then
 	fail_check "source install left in place" "package removal failed: $out"
 elif ! out=$(make install 2>&1); then
 	fail_check "source install left in place" "make install failed: $out"
-elif ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then
-	fail_check "source install left in place" "$out"
-elif ! printf '%s\n' "$out" | grep -Fq 'WARNING: tmpcleaner source install left in place' ||
-	! printf '%s\n' "$out" | grep -Fq '/etc/systemd/system/tmpcleaner.service' ||
-	! printf '%s\n' "$out" | grep -Fq '/etc/systemd/system/tmpcleaner.timer' ||
-	! printf '%s\n' "$out" | grep -Fq '/usr/local/bin/tmpcleaner'; then
-	fail_check "source install left in place" "missing source-install warning or leftover paths: $out"
-elif ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then
-	# A same-version reinstall over the installed package runs post_upgrade.
-	fail_check "source install left in place" "reinstall failed: $out"
-elif ! printf '%s\n' "$out" | grep -Fq 'WARNING: tmpcleaner source install left in place' ||
-	! printf '%s\n' "$out" | grep -Fq '/etc/systemd/system/tmpcleaner.service'; then
-	fail_check "source install left in place" "missing source-install warning on upgrade: $out"
 else
-	pass "source install left in place"
+	check_migration "source install left in place" "$source_bin" "$source_service" "$source_timer"
+
+	# The custom service still has the source ExecStart. Only the wrapper matches.
+	printf '\n[Service]\nNice=10\n' >> "$source_service"
+	rm "$source_timer"
+	ln -s /dev/null "$source_timer"
+	check_migration "source wrapper with custom service and masked timer" "$source_bin"
+
+	# A local symlink can even point to a byte-for-byte match.
+	rm "$source_bin" "$source_timer"
+	ln -s /usr/bin/tmpcleaner "$source_bin"
+	sed 's/^OnBootSec=5min$/OnBootSec=2h/' tmpcleaner.timer > "$source_timer"
+	check_migration "administrator units"
+
+	rm "$source_bin" "$source_service" "$source_timer"
+	ln -s /dev/null "$source_service"
+	ln -s /dev/null "$source_timer"
+	check_migration "masked units"
 fi
 
 exit "$fail"
