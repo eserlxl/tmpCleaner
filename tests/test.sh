@@ -1109,17 +1109,20 @@ expected=$(printf 'd %s/no-age - - - -\nd %s/omitted-age - - -\nd %s/aged - - - 
 	echo "FAIL: age override should leave rules without an age unchanged"
 	fail=1
 }
-# Tabs and trailing whitespace must not leave the old age behind as an extra field.
-# The override sets an existing age field and leaves a trailing argument alone.
-for rule in "d $dir|d $dir" "d $dir - - - amM:6h -|d $dir - - - amM:8h -" \
-	"d $dir - - - ~amM:6h|d $dir - - - ~amM:8h" "d- $dir - - - amM:12h|d- $dir - - - amM:8h"; do
+# Replace only the duration, including when a quoted age contains spaces.
+for rule in "d $dir|d $dir" "d $dir - - - amM:6h -|d $dir - - - amM:2h -" \
+	"d $dir - - - ~amM:6h|d $dir - - - ~amM:2h" "d- $dir - - - amM:12h|d- $dir - - - amM:2h" \
+	"d $dir - - - \"mM:15m\"|d $dir - - - mM:2h" \
+	"D? $dir - - - '~amM:1h 30m' -|D? $dir - - - ~amM:2h -" \
+	"d $dir - - - '-'|d $dir - - - '-'"; do
 	printf '%s\n' "${rule%%|*}" > "$cfg/short.conf"
-	got=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/short.conf sh "$here/tmpcleaner" --print-rules | grep '^d')
+	got=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF=$cfg/short.conf sh "$here/tmpcleaner" --print-rules | grep '^[dD]')
 	[ "$got" = "${rule#*|}" ] || {
 		echo "FAIL: age override should set field 6 of: ${rule%%|*}"
 		fail=1
 	}
 done
+# Tabs and trailing whitespace must not leave the old age behind as an extra field.
 printf 'd\t%s\t-\t-\t-\tamM:6h \n' "$dir" > "$cfg/ws.conf"
 ws_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/ws.conf sh "$here/tmpcleaner" --print-rules)
 if ! { [ "$(printf '%s\n' "$ws_rules" | grep -c '^d')" = 1 ] &&
