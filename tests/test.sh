@@ -1020,22 +1020,37 @@ if [ "$bind_running" = 1 ]; then
 	fi
 fi
 # With TMPDIR unset, a full /tmp still gets cleaned by falling back to /dev/shm.
+cat > "$shimdir/sort" <<SHIM
+#!/bin/sh
+previous=
+for arg do
+	case "\$previous:\$arg" in
+		-T:/dev/shm/*) [ -f "\$arg/excludes" ] && exec "$(command -v sort)" -S 1K "\$@" ;;
+	esac
+	previous=\$arg
+done
+# Some diagnostic sorts run in best-effort pipelines.
+printf 'sort %s\n' "\$*" >> "\$SORT_SHIM_ERRORS"
+exit 1
+SHIM
+chmod +x "$shimdir/sort"
 if [ "$bind_running" = 1 ]; then
 	status=0
 	shmdir=$(mktemp -d -p /dev/shm)
-	# shellcheck disable=SC2016 # $1 and $2 are expanded by the inner sh
-	# The script is copied first: the new tmpfs hides it when the tree lies in /tmp (a makepkg build dir).
+	# Stage both scripts before the mount hides anything under /tmp.
+	cp "$here/tmpcleaner" "$shimdir/sort" "$shmdir/"
+	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
 	(unset TMPDIR; unshare -rm sh -c '
-		cp "$1" "$2/tmpcleaner"
-		mount -t tmpfs -o size=64k,nr_inodes=16 tmpfs /tmp || exit 97
+		mount -t tmpfs -o size=64k,nr_inodes=128 tmpfs /tmp || exit 97
+		mkdir /tmp/bin && cp "$1/sort" /tmp/bin/ || exit 1
 		touch /tmp/stale
 		touch -d "13 hours ago" /tmp/stale
 		i=0
 		while touch "/tmp/f$i" 2>/dev/null; do i=$((i + 1)); done
-		printf "d /tmp - - - amM:6h\n" > "$2/full.conf"
-		unset TMPDIR
-		TMPCLEANER_CONF=$2/full.conf sh "$2/tmpcleaner" 2>/dev/null && [ ! -e /tmp/stale ]
-	' sh "$here/tmpcleaner" "$shmdir") || status=$?
+		printf "d /tmp - - - amM:6h\n" > "$1/full.conf"
+		PATH=/tmp/bin:$PATH SORT_SHIM_ERRORS=$1/sort-errors TMPCLEANER_CONF=$1/full.conf \
+			sh "$1/tmpcleaner" 2>/dev/null && [ ! -e /tmp/stale ] && [ ! -s "$1/sort-errors" ]
+	' sh "$shmdir") || status=$?
 	rm -rf "$shmdir"
 	shmdir=
 	if [ "$status" -eq 97 ]; then
@@ -1050,14 +1065,23 @@ fi
 # aborts when both scratch locations fail.
 for mkfail in primary readonly; do
 	fbdir=$(mktemp -d "$dir/fb.XXXXXX")
-	touch "$fbdir/old"
-	old "$fbdir/old"
-	sed "s#$dir#$fbdir#" "$conf" > "$cfg/fb.conf"
+	# Overlapping roots feed the snapshot sort duplicate records across spills.
+	mkdir "$fbdir/batch"
+	printf 'd %s - - - amM:12h\n' "$fbdir" "$fbdir/batch" > "$cfg/fb.conf"
+	awk -v dir="$fbdir/batch" 'BEGIN { for (i = 1; i <= 128; i++) printf "%s/%03d%c", dir, i, 0 }' > "$cfg/fb.expected"
+	xargs -0 touch -d '13 hours ago' -- < "$cfg/fb.expected"
 	rm -f "$cfg/partial"
-	status=0
-	shim env MKTEMP_SHIM_FAIL="$mkfail" MKTEMP_SHIM_PARTIAL="$cfg/partial" TMPCLEANER_CONF="$cfg/fb.conf" sh "$here/tmpcleaner" 2>/dev/null || status=$?
-	if [ "$status" -ne 0 ] || [ -e "$fbdir/old" ]; then
-		echo "FAIL: scratch fallback to /dev/shm should clean old files ($mkfail)"
+	if ! (
+		export MKTEMP_SHIM_FAIL="$mkfail" MKTEMP_SHIM_PARTIAL="$cfg/partial" SORT_SHIM_ERRORS="$cfg/fb.sort-errors"
+		export TMPCLEANER_CONF="$cfg/fb.conf" TMPCLEANER_LIST=nul TMPCLEANER_METRICS="$cfg/fb.prom"
+		sh "$here/tmpcleaner" --print-markers0 > /dev/null || exit 1
+		sh "$here/tmpcleaner" --print-removable0 > "$cfg/fb.out" || exit 1
+		cmp -s "$cfg/fb.expected" "$cfg/fb.out" || exit 1
+		sh "$here/tmpcleaner" > "$cfg/fb.out"
+	) 2>/dev/null || [ -e "$fbdir/batch/001" ] || [ -s "$cfg/fb.sort-errors" ] ||
+		! cmp -s "$cfg/fb.expected" "$cfg/fb.out"; then
+		echo "FAIL: scratch fallback should sort in /dev/shm and list each removed file once in byte order ($mkfail)"
+		[ ! -s "$cfg/fb.sort-errors" ] || cat "$cfg/fb.sort-errors"
 		fail=1
 	fi
 	if [ "$mkfail" = readonly ]; then
@@ -1068,8 +1092,9 @@ for mkfail in primary readonly; do
 			fail=1
 		fi
 	fi
-	rm -rf "$fbdir" "$cfg/fb.conf" "$cfg/partial"
+	rm -rf "$fbdir" "$cfg/fb.conf" "$cfg/partial" "$cfg/fb.sort-errors" "$cfg/fb.out" "$cfg/fb.expected" "$cfg/fb.prom"
 done
+rm -f "$shimdir/sort"
 noscratch=$(mktemp -d "$dir/noscratch.XXXXXX")
 touch "$noscratch/old"
 old "$noscratch/old"

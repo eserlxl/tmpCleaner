@@ -1125,13 +1125,13 @@ escape_x_rules() {
 }
 
 build_excl() {
-	LC_ALL=C sort -zu "$scratch/inuse" "$scratch/markers" "$1" > "$2" || return 1
+	LC_ALL=C sort -zu -T "$scratch" "$scratch/inuse" "$scratch/markers" "$1" > "$2" || return 1
 	# Keep deep paths through an ancestor; 1000 raw bytes fit even after C/glob escaping.
 	LC_ALL=C awk '
 		BEGIN { RS = "\0" }
 		{ while (length($0) > 1000) sub(/\/[^/]*$/, ""); printf "%s%c", $0, 0 }
 	' "$2" > "$scratch/ancestors" || return 1
-	LC_ALL=C sort -zu "$scratch/ancestors" > "$2" || return 1
+	LC_ALL=C sort -zu -T "$scratch" "$scratch/ancestors" > "$2" || return 1
 	# Without pipefail a pipe would report only tr's status and hide a failed sed.
 	escape_x_rules "$2" > "$3.z" || return 1
 	tr '\0' '\n' < "$3.z" > "$3" || return 1
@@ -1292,7 +1292,7 @@ rules() {
 		markers_warned=1
 		find /tmp -ignore_readdir_race -xdev -maxdepth 6 -name .tmpcleaner-keep -type f \
 			\( -path /tmp/.tmpcleaner-keep -o -path '/tmp/*/*/*/.tmpcleaner-keep' \) -print0 2>/dev/null |
-			LC_ALL=C sort -zu 2>/dev/null |
+			LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
 			WARN_TAG=$warn_tag LC_ALL=C awk '
 				BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
 				{
@@ -1488,7 +1488,7 @@ filter_in_use() {
 		$0 != lexical && index($0, lexical "/") != 1 &&
 		$0 != canonical && index($0, canonical "/") != 1 { printf "%s%c", $0, 0 }
 	' "$scratch/inuse" > "$scratch/export" &&
-		LC_ALL=C sort -zu "$scratch/export" > "$scratch/export-sorted" || {
+		LC_ALL=C sort -zu -T "$scratch" "$scratch/export" > "$scratch/export-sorted" || {
 		[ "$previewing" = 0 ] || echo "${err_tag}tmpcleaner: cannot export in-use paths" >&2
 		return 1
 	}
@@ -1503,7 +1503,7 @@ fi
 
 if [ "${1:-}" = --print-markers0 ]; then
 	generate_rules
-	LC_ALL=C sort -zu "$scratch/markers"
+	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers"
 	exit
 fi
 
@@ -2158,7 +2158,7 @@ snapshot() {
 				[ ! -e "$root" ] || : > "$scratch/walk-failed"
 			}
 		fi
-	done < "$scratch/roots" | LC_ALL=C sort -zu > "$1"
+	done < "$scratch/roots" | LC_ALL=C sort -zu -T "$scratch" > "$1"
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
 	generate_rules "$scratch/suggest-roots"
@@ -2411,7 +2411,7 @@ for arg do
 				if (skipped) printf "%stmpcleaner: --print-removable0 skipped %d preview line(s) that a name with a newline could have forged\n", ENVIRON["WARN_TAG"], skipped > "/dev/stderr"
 			}
 			' "$scratch/stderr" > "$scratch/removable" || exit "$errstatus"
-			LC_ALL=C sort -zu "$scratch/removable" || exit "$errstatus"
+			LC_ALL=C sort -zu -T "$scratch" "$scratch/removable" || exit "$errstatus"
 			exit "$status"
 		fi
 		# Preview lines are text a crafted name could inflate, so the count is an
@@ -2481,7 +2481,7 @@ generate_rules
 if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C awk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/export-sorted" 2>/dev/null); then
 	metric_protected=$protected
 fi
-if [ -n "${TMPCLEANER_METRICS:-}" ] && marked=$(LC_ALL=C sort -zu "$scratch/markers" 2>/dev/null | LC_ALL=C awk 'BEGIN { RS = "\0" } END { print NR + 0 }' 2>/dev/null); then
+if [ -n "${TMPCLEANER_METRICS:-}" ] && marked=$(LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" 2>/dev/null | LC_ALL=C awk 'BEGIN { RS = "\0" } END { print NR + 0 }' 2>/dev/null); then
 	metric_marked=$marked
 fi
 snapshot_roots
