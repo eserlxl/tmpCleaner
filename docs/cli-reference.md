@@ -104,7 +104,11 @@ Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may contain literal glob
 characters, including braces. Recursive `x` exclusions retain their tmpfiles syntax.
 
 Uppercase `X` accepts `*`, `?` and bracket patterns, plus the `%T` and `%b`
-specifiers. A final-component glob can stay in the printed rules when its
+specifiers. Expansion, suggestions, previews and cleanup match filename bytes
+in the C locale. `?` matches one byte, so `job-??` matches `job-é` when
+`é` is encoded in UTF-8. Bracket ranges use byte order.
+
+A final-component glob can stay in the printed rules when its
 matches are clear of protection and mount boundaries. When a wildcard selects
 parent directories or could select a protected root, `--print-rules` shows
 an unaged `x` for the pattern and an `X` for each eligible target. The `x`

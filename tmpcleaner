@@ -1564,9 +1564,8 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	glob_locale=${LC_ALL-}
 	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks SUGGEST_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk GLOB_LOCALE=$glob_locale ERR_TAG=$err_tag LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1582,7 +1581,7 @@ filter_rules() {
 		}
 		function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 		# Literal text on either side of a wildcard can prove names disjoint
-		# without duplicating the locale-dependent rules for bracket expressions.
+		# without interpreting bracket expressions.
 		function possible_component(name, part, suffix) {
 			if (!match(part, /[[*?]/)) return name == part
 			if (substr(name, 1, RSTART - 1) != substr(part, 1, RSTART - 1)) return 0
@@ -1673,8 +1672,8 @@ filter_rules() {
 			}
 			return 1
 		}
-		# Expand one component at a time. Check the directory before opening it,
-		# including when the rest of the pattern has no matches.
+		# Expand one component at a time in the same C locale as tmpfiles.
+		# Check the directory before opening it, even if the rest has no matches.
 		function x_targets(base, tail, known_canonical, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix) {
 			while (tail != "") {
 				slash = index(tail, "/")
@@ -1691,7 +1690,7 @@ filter_rules() {
 				if (system("test -d " quote(base)) != 0) { literal_targets = 1; return }
 				# Reuse the inode walk for ordinary children of a canonical base.
 				if (!literal_targets && !possible_symlink(base, part)) return
-				cmd = "LC_ALL=" quote(ENVIRON["GLOB_LOCALE"]) " find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
+				cmd = "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
 				if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")
 				if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" env " cmd
 				cmd = cmd " -printf " quote("%y%p\\0") " 2>/dev/null"
@@ -1859,7 +1858,7 @@ filter_rules() {
 tmpfiles_log_level=info
 tmpfiles_log_target=console
 parsed_tmpfiles() {
-	walk_command env SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
+	walk_command env LC_ALL=C SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
@@ -3063,9 +3062,9 @@ if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then
 	}
 fi
 if [ "${TMPCLEANER_LIST:-}" = nul ]; then
-	walk_command systemd-tmpfiles --clean "$@" - < "$scratch/rules" >&2 || backend_status=$?
+	walk_command env LC_ALL=C systemd-tmpfiles --clean "$@" - < "$scratch/rules" >&2 || backend_status=$?
 else
-	walk_command systemd-tmpfiles --clean "$@" - < "$scratch/rules" || backend_status=$?
+	walk_command env LC_ALL=C systemd-tmpfiles --clean "$@" - < "$scratch/rules" || backend_status=$?
 fi
 [ "$backend_status" -eq 0 ] || failure=backend
 

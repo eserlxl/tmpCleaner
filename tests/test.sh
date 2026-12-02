@@ -3902,6 +3902,46 @@ for suffix in '' /cache; do
 	fi
 done
 rm -rf "$prefix_root" "$cfg/prefix-glob.conf"
+# A literal parent retains the final globs. A wildcard for the same parent
+# forces narrowing, with the same old files eligible in both cases.
+glob_root=$(mktemp -d "$dir/glob-locale.XXXXXX")
+glob_jobs=$glob_root/jobs
+glob_utf8=$(printf '%s/job-\303\251' "$glob_jobs")
+glob_tab=$glob_jobs/job-$tab
+mkdir -p "$glob_utf8" "$glob_tab" "$glob_jobs/job-a" "$glob_jobs/HDF5" "$glob_jobs/hDF5"
+glob_locale=C.UTF-8
+# en_US also distinguishes the [A-g] range from C collation.
+if LC_ALL=en_US.UTF-8 locale charmap 2>/dev/null | grep -qx UTF-8; then
+	glob_locale=en_US.UTF-8
+fi
+run_glob_locale() {
+	LC_ALL=$glob_locale CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/glob-locale.conf \
+		sh "$here/tmpcleaner" "$@"
+}
+glob_suggestions=$(printf 'x "%s/old"\n' "$glob_jobs/HDF5" "$glob_jobs/job-\\x09" "$glob_jobs/job-a")
+glob_preview=$(printf 'Would remove "%s/old"\n' "$glob_jobs/HDF5" "$glob_tab" "$glob_jobs/job-a")
+for glob_parent in "$glob_jobs" "$glob_root/job[s]"; do
+	printf 'd "%s"\nX "%s/job-?" - - - mM:1h\nX "%s/[A-g]DF5" - - - mM:1h\n' \
+		"$glob_jobs" "$glob_parent" "$glob_parent" > "$cfg/glob-locale.conf"
+	for glob_job in "$glob_jobs"/*; do old "$glob_job/old"; done
+	if ! run_glob_locale --suggest-exclusions > "$cfg/glob-locale.out" ||
+		[ "$(sed -n '/^x /p' "$cfg/glob-locale.out")" != "$glob_suggestions" ]; then
+		echo "FAIL: X glob suggestions under $glob_parent must match filename bytes in $glob_locale"
+		fail=1
+	fi
+	if ! run_glob_locale --dry-run > /dev/null 2> "$cfg/glob-locale.out" ||
+		[ "$(grep '^Would remove ' "$cfg/glob-locale.out" | LC_ALL=C sort)" != "$glob_preview" ]; then
+		echo "FAIL: X glob preview under $glob_parent must match filename bytes in $glob_locale"
+		fail=1
+	fi
+	if ! SYSTEMD_LOG_LEVEL=debug run_glob_locale > /dev/null 2> "$cfg/glob-locale.out" ||
+		[ -e "$glob_tab/old" ] || [ -e "$glob_jobs/job-a/old" ] || [ -e "$glob_jobs/HDF5/old" ] ||
+		[ ! -f "$glob_utf8/old" ] || [ ! -f "$glob_jobs/hDF5/old" ]; then
+		echo "FAIL: X glob cleanup under $glob_parent must match filename bytes in $glob_locale"
+		fail=1
+	fi
+done
+rm -rf "$glob_root" "$cfg/glob-locale.conf" "$cfg/glob-locale.out"
 mkdir "$cfg/root-filter.conf.d"
 printf 'd "%s" - - - mM:1h\nX "%s/job-kept/literal" - - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
 printf 'X "%s/job-*/cache" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
