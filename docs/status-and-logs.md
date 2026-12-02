@@ -159,14 +159,16 @@ count; expired markers no longer protect their directories. Jobs can renew
 protection by touching the marker; see
 [marker expiry](configuration.md#expire-abandoned-markers).
 
-`tmpcleaner_partial_protection_walk` is `1` when the `/tmp` inode walk or
-`.tmpcleaner-keep` marker walk returned a partial result (status `1` after
-visiting the inode-walk root, or status `1` from the marker walk). This includes
-both tolerated partial walks and refusals with `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`.
-It is `0` when both protection walks complete, and `NaN` when completeness is
-unavailable, including failures before the walks run. A partial result remains
-`1` even if a later step fails. Alert on partial walks to identify runs where
-enabling strict mode may be useful:
+`tmpcleaner_partial_protection_walk` is `1` when access to a live process is
+incomplete, the `/tmp` inode walk returns status `1` after visiting its root,
+or the `.tmpcleaner-keep` marker walk returns status `1`. The process warning
+`incomplete visibility into live processes` includes an affected `/proc` path.
+A worker exiting or closing a descriptor during the scan leaves the gauge
+at `0` if the other protections complete.
+
+Both tolerated partial scans and strict refusals set the gauge to `1`, even if
+a later step fails. It is `0` when the scans complete and `NaN` when
+completeness is unknown. The following alert identifies partial scans.
 
 ```yaml
 groups:

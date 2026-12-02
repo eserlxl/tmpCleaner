@@ -68,12 +68,42 @@ case "\${STAT_SHIM_FAIL:-}:\$*" in
 	# Only the socket check in verify(): the in-use batch prints %n as well.
 	verify:*"%d %i %F"*) exit 1 ;;
 	verify-killed:*"%d %i %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /; kill -KILL \$\$ ;;
+	# A sentinel alone cannot explain a silent nonzero exit.
+	silent:*"%n %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %n %F\0' -- /; exit 1 ;;
 	# A batch cut after its sentinel, as an OOM kill would leave it.
 	killed:*"%n %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %n %F\0' -- /; kill -KILL \$\$ ;;
 esac
 case "\$*" in
 	*"%n %F"*) [ -z "\${STAT_SHIM_INUSE_DELAY:-}" ] || sleep "\$STAT_SHIM_INUSE_DELAY" ;;
 esac
+if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
+	worker_task=/proc/\$STAT_SHIM_WORKER/task/\$STAT_SHIM_WORKER
+	denied=
+	for arg do
+		shift
+		if [ "\$arg" = "\$worker_task/fd/8" ]; then
+			case "\$STAT_SHIM_VISIBILITY" in
+				denied|denied-exited)
+					printf "stat: cannot statx '%s': Permission denied\n" "\$arg" >&2
+					denied=1 ;;
+			esac
+			case "\$STAT_SHIM_VISIBILITY" in
+				closed|exited|denied-exited)
+					printf '%s\n' "\$STAT_SHIM_VISIBILITY" > "\$STAT_SHIM_COMMAND"
+					tries=0
+					# The parent shell may still have an exited worker to reap.
+					while [ -L "\$arg" ] || { [ "\$STAT_SHIM_VISIBILITY" != closed ] &&
+						[ -d "\$worker_task" ] && ! grep -Eq '^State:[[:space:]]+[ZX] ' "\$worker_task/status" 2>/dev/null; }; do
+						tries=\$((tries + 1)); [ "\$tries" -lt 100 ] || exit 1
+						sleep 0.01
+					done ;;
+			esac
+			[ -z "\$denied" ] || continue
+		fi
+		set -- "\$@" "\$arg"
+	done
+	if [ "\$denied" = 1 ]; then "$(command -v stat)" "\$@"; exit 1; fi
+fi
 if [ -n "\${STAT_SHIM_HIDE_TASKS:-}" ]; then
 	for arg do
 		case "\$arg" in
@@ -109,6 +139,25 @@ exec "$(command -v stat)" "\$@"
 SHIM
 cat > "$shimdir/find" <<SHIM
 #!/bin/sh
+if [ "\$1" = /proc ]; then
+	# Scan the test shell and its descendants, including nested socket holders.
+	# Unrelated host processes may deny inspection even on an otherwise idle host.
+	proc_tree() {
+		printf '%s|' "\$1"
+		children=
+		read -r children 2>/dev/null < "/proc/\$1/task/\$1/children" || :
+		for child in \$children; do proc_tree "\$child"; done
+	}
+	shift
+	groups=\$(proc_tree "\$FIND_SHIM_TEST_PID")
+	set -- -regex '/proc/[0-9]+' ! -regex "/proc/(\${groups%|})" -prune -o "\$@"
+	if [ -n "\${FIND_SHIM_DENIED_DIR:-}" ]; then
+		"$(command -v find)" /proc -nowarn -regextype posix-extended -path "\$FIND_SHIM_DENIED_DIR" -prune -o "\$@"
+		printf "find: '%s': Permission denied\n" "\$FIND_SHIM_DENIED_DIR" >&2
+		exit 1
+	fi
+	exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
+fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
 	walk:"/tmp -ignore_readdir_race -xdev -printf"*|walk:"/tmp -xdev -printf"*) exit 1 ;;
 	walk-partial:"/tmp -ignore_readdir_race -xdev -printf"*|walk-partial:"/tmp -xdev -printf"*) "$(command -v find)" /tmp -maxdepth 0 -printf '%i %p\0'; exit 1 ;;
@@ -298,7 +347,7 @@ dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
 printf 'X %s/distro-*\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/tmp/other\n' "$dir" "$dir" > "$catout"
-export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout"
+export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_TEST_PID=$$
 PATH=$shimdir:$PATH
 export PATH
 shim() { PATH=$shimdir:$PATH "$@"; }
@@ -3436,6 +3485,9 @@ rm -rf "$unread_root" "$cfg/unread.cat" "$cfg/unread.out" "$cfg/unread.err"
 cat > "$cfg/mount-roots.sh" <<'MOUNT_TEST'
 set -eu
 here=$1 dir=$2 cfg=$3
+# The outer test shell stays live but its /proc references are denied in this
+# user namespace. All holders for the mount checks are in this shell's tree.
+export FIND_SHIM_TEST_PID=$$
 root=$dir/mount-roots
 mkdir -p "$root/tmpfs" "$root/source" "$root/bind-dir"
 touch "$root/source/file" "$root/bind-file"
@@ -3940,7 +3992,7 @@ if [ "$chrootsock_running" = 1 ] || [ "$sockbatch_running" = 1 ]; then
 		fail=1
 	}
 fi
-for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
+for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
 	shim_rules=$(shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
 	if [ "$status" -ne 1 ] || [ -n "$shim_rules" ]; then
@@ -4018,13 +4070,51 @@ printf 'd %s - - - amM:12h\n' "$fresh" "$scan_kept" > "$cfg/complete-scan.conf"
 mkdir "$scan_kept"
 touch "$scan_kept/.tmpcleaner-keep" "$fresh/held"
 exec 9< "$fresh/held"
-for scanwalk in walk-partial markers-partial ''; do
+mkfifo "$cfg/worker-command"
+start_scan_worker() {
+	touch "$fresh/worker-held"
+	old "$fresh/worker-held"
+	exec 7<> "$cfg/worker-command"
+	(
+		IFS= read -r action <&7 || exit 1
+		[ "$action" = closed ] || exit 0
+		exec 8<&-
+		IFS= read -r action <&7
+	) 8< "$fresh/worker-held" &
+	worker=$!
+	pids="$pids $worker"
+	worker_task=/proc/$worker/task/$worker
+	tries=0
+	until [ "$worker_task/fd/8" -ef "$fresh/worker-held" ]; do
+		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: scan worker did not open its file'; exit 1; }
+		sleep 0.01
+	done
+}
+finish_scan_worker() {
+	printf 'done\n' >&7
+	wait "$worker"
+	forget_pid "$worker"
+	exec 7>&-
+}
+for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied ''; do
+	affected=
+	case "$scanwalk" in
+		*-denied)
+			start_scan_worker
+			affected=$worker_task
+			[ "$scanwalk" != tasks-denied ] || affected=/proc/$worker ;;
+	esac
 	for complete_scan in 1 unset ''; do
 		touch "$fresh/old" "$scan_kept/old"
 		old "$fresh/old" "$scan_kept/old" "$fresh/held"
 		set -- env FIND_SHIM_FAIL="$scanwalk" FIND_SHIM_ROOT="$dir" FIND_SHIM_PARTIAL_MARKER="$scan_kept" \
 			TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
 			TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+		case "$scanwalk" in
+			fd-denied) set -- "$@" STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied ;;
+			tasks-denied) set -- "$@" FIND_SHIM_DENIED_DIR="/proc/$worker/task" ;;
+			fds-denied) set -- "$@" FIND_SHIM_DENIED_DIR="$worker_task/fd" ;;
+		esac
 		[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
 		expected_status=0
 		expected_partial=0
@@ -4042,9 +4132,8 @@ for scanwalk in walk-partial markers-partial ''; do
 			fail=1
 		fi
 		if [ "$expected_status" = 2 ]; then
-			# The /tmp inode walk is part of the in-use scan; the marker walk is a path protection.
-			strict_err='cannot apply path protections; nothing was removed'
-			[ "$scanwalk" != walk-partial ] || strict_err='cannot scan processes in use; nothing was removed'
+			strict_err='cannot scan processes in use; nothing was removed'
+			[ "$scanwalk" != markers-partial ] || strict_err='cannot apply path protections; nothing was removed'
 			if [ -n "$check_out" ] || ! grep -Fq "$strict_err" "$cfg/complete-scan.err"; then
 				echo 'FAIL: strict partial-walk checks must report a protection failure without a verdict'
 				fail=1
@@ -4057,6 +4146,11 @@ for scanwalk in walk-partial markers-partial ''; do
 		rm -f "$cfg/complete-scan.called"
 		status=0
 		shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		if [ -n "$affected" ] && { [ ! -L "$worker_task/fd/8" ] ||
+			! grep -Fq "incomplete visibility into live processes ($affected)" "$cfg/complete-scan.err"; }; then
+			echo "FAIL: a denied live worker must report partial visibility ($scanwalk, complete=$complete_scan)"
+			fail=1
+		fi
 		if ! grep -Fxq "tmpcleaner_partial_protection_walk $expected_partial" "$cfg/complete-scan.prom"; then
 			echo "FAIL: partial protection walk metric ($scanwalk, complete=$complete_scan)"
 			fail=1
@@ -4067,6 +4161,8 @@ for scanwalk in walk-partial markers-partial ''; do
 		fi
 		if [ "$expected_status" = 1 ]; then
 			if [ ! -e "$fresh/old" ] || [ ! -e "$fresh/held" ] || [ -e "$cfg/complete-scan.called" ] ||
+				{ [ -n "$affected" ] && [ ! -e "$fresh/worker-held" ]; } ||
+				! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
 				! grep -Fq "$strict_err" "$cfg/complete-scan.err"; then
 				echo 'FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup'
 				fail=1
@@ -4080,7 +4176,29 @@ for scanwalk in walk-partial markers-partial ''; do
 		touch "$fresh/held"
 		exec 9< "$fresh/held"
 	done
+	[ -z "$affected" ] || finish_scan_worker
 done
+# Drop the descriptor after enumeration. A denial recorded before the worker
+# exits must also be discarded when the scan rechecks that worker.
+for visibility in closed exited denied-exited; do
+	start_scan_worker
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.prom"
+	status=0
+	shim env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY="$visibility" STAT_SHIM_COMMAND="$cfg/worker-command" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -L "$worker_task/fd/8" ] || [ -e "$fresh/worker-held" ] || [ -e "$fresh/old" ] ||
+		[ ! -e "$fresh/held" ] || { [ "$visibility" = closed ] && [ ! -L "$worker_task/fd/7" ]; } ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo "FAIL: strict cleanup must tolerate a worker or descriptor disappearing during stat ($visibility)"
+		fail=1
+	fi
+	finish_scan_worker
+done
+rm -f "$cfg/worker-command"
 for complete_scan in 0 yes 01; do
 	for scan_mode in clean check; do
 		set --

@@ -149,8 +149,8 @@ Environment variables:
   TMPCLEANER_PROTECT_TMPDIR Set to 1 to protect live processes' TMPDIR directories
                             strictly below /tmp (default: off)
   TMPCLEANER_REQUIRE_COMPLETE_SCAN
-                            Set to 1 to refuse incomplete /tmp and marker walks
-                            (unset or empty: tolerate partial walks)
+                            Set to 1 to require complete process, inode and marker scans
+                            (unset or empty: tolerate partial scans)
   TMPCLEANER_PREVIEW        Set to 1 to preview cleanup without deleting
                             (unset or empty: normal cleanup)
   TMPCLEANER_MAX_SCAN_AGE   Refuse real cleanup if the in-use scan is older than
@@ -399,7 +399,7 @@ tmpcleaner_protected_paths $metric_protected
 # HELP tmpcleaner_marked_directories Number of /tmp directories .tmpcleaner-keep markers kept in the last run.
 # TYPE tmpcleaner_marked_directories gauge
 tmpcleaner_marked_directories $metric_marked
-# HELP tmpcleaner_partial_protection_walk Whether a protection walk was partial, including strict refusals; NaN when completeness is unavailable.
+# HELP tmpcleaner_partial_protection_walk Whether the process scan, inode walk or marker walk was partial, including strict refusals (NaN when unknown).
 # TYPE tmpcleaner_partial_protection_walk gauge
 tmpcleaner_partial_protection_walk $metric_partial_protection_walk
 # HELP tmpcleaner_last_run_timestamp_seconds Unix timestamp of the last run completion.
@@ -706,41 +706,100 @@ control_escapes=$(
 # Without /proc no in-use file could be protected.
 [ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
 
+# Check each batch's sentinel in awk. Only an ordinary tool exit with per-entry
+# diagnostics can be a race. Tell xargs to stop on a silent failure or signal.
+proc_batch() {
+	LC_ALL=C xargs -0 sh -c '
+		kind=$1 errors=$2
+		shift 2
+		case "$kind" in
+			links)
+				printf "/\0/\0"
+				find /proc/self/ns/mnt "$@" -maxdepth 0 -type l -printf "%p\0%l\0" 2> "$errors" ;;
+			inodes)
+				printf "batch\0"
+				stat -L --cached=always --printf "%d %i %n %F\0" -- / "$@" 2> "$errors" ;;
+		esac
+		status=$?
+		if [ -s "$errors" ]; then cat "$errors" >&2 || exit 255; fi
+		case "$status" in
+			0) ;;
+			1) [ -s "$errors" ] || exit 255 ;;
+			*) exit 255 ;;
+		esac
+	' sh "$1" "$scratch/proc-batch-errors" < "$scratch/proc-$1" 2>> "$scratch/proc-errors"
+}
+
 # Match targets by device and inode: link texts can outlive their bind mounts.
-# Every find and stat batch starts with a known-good target after a marker so
-# awk can distinguish a tool failure from vanished-PID errors.
 in_use() {
 	tmpdev=$(stat -c %d /tmp) || return 1
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
-	# A thread can have its own fd table, cwd, root and namespaces.
-	set -- /proc/[0-9]*/task/[0-9]*
-	# Stream task paths with the shell builtin so even a large fd table
-	# fits within ARG_MAX when xargs batches the find and stat calls.
-	# xargs exits 123 when a find or stat failed on a vanished /proc entry,
-	# which is routine. 124 and up means a batch was killed or could not run,
-	# so its records may stop after the sentinel: a "fail" pair (keeping the
-	# pairing below) fails the scan.
+	# Walk only groups, their tasks and each task's fd directory. A shell glob
+	# silently skips a directory it cannot list. Keep find's diagnostics with
+	# those from reading the links, and batch even the largest fd tables.
+	LC_ALL=C find /proc -ignore_readdir_race -maxdepth 5 \
+		-name '[0-9]*' \( -path '*/fd/*' -print0 \
+			-o -path '*/task/*' -fprintf "$scratch/proc-links" '%p/ns/mnt\0%p/root\0%p/ns/net\0' \
+				-printf '%p/root\0%p/exe\0%p/cwd\0' \
+			-o -fprintf "$scratch/proc-status" '%p/status\0' \) \
+		-o -path /proc -o -name task -o -path '*/task/*/fd' -o -prune \
+		> "$scratch/proc-inodes" 2> "$scratch/proc-errors" || {
+		[ "$?" -eq 1 ] && [ -s "$scratch/proc-errors" ] || return 1
+	}
+	[ -s "$scratch/proc-status" ] || return 1
 	{
-		for task do printf '%s\0' "$task/ns/mnt" "$task/root" "$task/ns/net"; done |
-			LC_ALL=C xargs -0 sh -c 'printf "/\0/\0"; exec find /proc/self/ns/mnt "$@" -maxdepth 0 -type l -printf "%p\0%l\0" 2>/dev/null' sh ||
-			[ "$?" -lt 124 ] || printf 'fail\0fail\0'
+		proc_batch links || printf 'fail\0fail\0'
 		printf 'inodes\0'
 		# One stat per target; a socket fd stats as a socket with the socket
 		# inode. Cached attributes only: an fd on a hung network filesystem must
 		# not stall the run.
-		for task do printf '%s\0' "$task/root" "$task/exe" "$task/cwd" "$task"/fd/*; done |
-			LC_ALL=C xargs -0 sh -c 'printf "batch\0"; exec stat -L --cached=always --printf "%d %i %n %F\0" -- / "$@" 2>/dev/null' sh ||
-			[ "$?" -lt 124 ] || printf 'fail\0fail\0'
+		proc_batch inodes || printf 'fail\0fail\0'
 		# A group can still be listed when its exited leader hides the task directory.
-		printf '%s\0' /proc/[0-9]*/status
+		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
-	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk ERR_TAG=$err_tag LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
+	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk PROC_ERRORS=$scratch/proc-errors \
+		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
 		BEGIN {
 			RS = "\0"
 		}
 		function group_pid(path, parts) {
 			split(path, parts, "/")
 			return parts[3]
+		}
+		function vanished(reason) {
+			return reason == "No such file or directory" || reason == "No such process"
+		}
+		function read_error(result) {
+			return result < 0 && !vanished(ERRNO)
+		}
+		function check_visibility(file, line, got, task, gone) {
+			# These batches take only numeric proc paths and fixed field names.
+			# A closed fd or exited task yields ENOENT or ESRCH in the C locale.
+			file = ENVIRON["PROC_ERRORS"]
+			RS = "\n"
+			while ((got = getline line < file) > 0) {
+				if (line ~ /: (No such file or directory|No such process)$/) continue
+				if (match(line, /\/proc\/[0-9]+(\/task\/[0-9]+)?/))
+					unreadable[substr(line, RSTART, RLENGTH)] = 1
+				else failed = 1
+			}
+			if (got < 0) failed = 1
+			close(file)
+			RS = "\0"
+			for (task in unreadable) {
+				file = task "/status"
+				got = (getline line < file)
+				gone = got < 0 && vanished(ERRNO)
+				# A zombie leader may still have workers behind its unreadable task directory.
+				if (got > 0 && line ~ /\nState:[ \t]+[ZX] / &&
+					(task ~ /\/task\// || line ~ /\nThreads:[ \t]+1\n/)) gone = 1
+				close(file)
+				if (gone) continue
+				print 1 > ENVIRON["PARTIAL_WALK"]
+				print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" task ")" > "/dev/stderr"
+				if (ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1
+				break
+			}
 		}
 		function want(inode, holder) {
 			if (inode ~ /^[0-9]+$/ && !(inode in wanted)) {
@@ -764,38 +823,40 @@ in_use() {
 		}
 		# Memory-mapped files come from the maps text: listing map_files makes the
 		# kernel build an entry per mapping (tens of MB across all processes).
-		function mapped(task, pid, file, line, saved, readable) {
+		function mapped(task, pid, file, line, saved, readable, got) {
 			file = task "/maps"
 			saved = RS
 			RS = "\n"
-			while ((getline line < file) > 0) {
+			while ((got = getline line < file) > 0) {
 				readable = 1
 				# Cheap pre-check, then the device field itself: a name may hold the text.
 				if (!index(line, " " devhex " ")) continue
 				split(line, fields, " ")
 				if (fields[4] == devhex) want(fields[5], pid)
 			}
+			if (read_error(got)) maps_error[task] = pid
 			close(file)
 			RS = saved
-			return readable
+			return readable && got == 0
 		}
-		function tmpdirs(task, file, line, path, args, queued, n, i, depth, parts, components, uid, saved, fields) {
+		function tmpdirs(task, file, line, path, args, queued, n, i, depth, parts, components, uid, saved, fields, got) {
 			for (task in rootlink) {
 				file = task "/status"
 				saved = RS
 				RS = "\n"
 				uid = ""
-				while ((getline line < file) > 0) {
+				while ((got = getline line < file) > 0) {
 					if (line !~ /^Uid:/) continue
 					split(line, fields, " ")
 					uid = fields[2]
 					break
 				}
+				if (read_error(got)) unreadable[task] = 1
 				close(file)
 				RS = saved
 				if (uid !~ /^[0-9]+$/) continue
 				file = task "/environ"
-				while ((getline line < file) > 0) {
+				while ((got = getline line < file) > 0) {
 					if (index(line, "TMPDIR=") != 1) continue
 					path = substr(line, 8)
 					if (length(path) > 4096) break
@@ -824,6 +885,7 @@ in_use() {
 					}
 					break
 				}
+				if (read_error(got)) unreadable[task] = 1
 				close(file)
 			}
 			if (queued) verify(args, "directory")
@@ -834,22 +896,24 @@ in_use() {
 		# name before it; each name is resolved as every task holding the
 		# socket sees it (one per mount namespace and root), and only a real
 		# socket on /tmp is kept, so a forged record can keep no other file.
-		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real) {
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real, got) {
 			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
-			if ((getline line < file) <= 0) {
+			if ((got = getline line < file) <= 0) {
+				if (read_error(got)) socket_error[task] = 1
 				close(file)
 				RS = saved
 				return 0
 			}
-			while ((getline line < file) > 0) {
+			while ((got = getline line < file) > 0) {
 				if (line ~ /^ *[0-9a-fA-F]+: /) {
 					split(line, fields, " ")
 					inode[++n] = fields[7]
 					name[n] = sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", line) ? line : ""
 				} else if (n) name[n] = name[n] "\n" line
 			}
+			if (read_error(got)) socket_error[task] = 1
 			close(file)
 			RS = saved
 			for (k = 1; k <= n; k++) {
@@ -880,7 +944,7 @@ in_use() {
 				}
 			}
 			if (queued) verify(args, "socket")
-			return 1
+			return got == 0
 		}
 		# A shell word for s: single quotes, with each quote as '\''.
 		function quote(s, parts, n, i, word) {
@@ -915,7 +979,9 @@ in_use() {
 			# Threads includes the zombie leader. Each surviving worker must
 			# have supplied a stat record for its root, on any filesystem.
 			pid = group_pid($0)
-			if ((getline info < $0) > 0 && info ~ /\nState:[ \t]+[ZX] / &&
+			got = (getline info < $0)
+			if (read_error(got)) unreadable["/proc/" pid] = 1
+			if (got > 0 && info ~ /\nState:[ \t]+[ZX] / &&
 				(!match(info, /\nThreads:[ \t]+([0-9]+)\n/, threads) || threads[1] > workers[pid] + 1)) {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot inspect all workers of PID " pid " after leader exit" > "/dev/stderr"
 				failed = 1
@@ -968,8 +1034,8 @@ in_use() {
 			sub(/\/(ns\/)?[^/]+$/, "", task)
 			next
 		}
-		link == "net" { netns[$0] = ($0 in netns) ? netns[$0] " " task : task; next }
-		link == "mnt" { namespace[task] = $0; next }
+		link == "net" && length($0) { netns[$0] = ($0 in netns) ? netns[$0] " " task : task; next }
+		link == "mnt" && length($0) { namespace[task] = $0; next }
 		link == "root" {
 			rootlink[task] = $0
 			if ($0 == "/") unconfined[namespace[task]] = task
@@ -981,14 +1047,20 @@ in_use() {
 		# One walk of /tmp finds every file looked up by inode; a hard link
 		# or bind alias only keeps another name of a file in use.
 		END {
-			if (failed || expect || expect_ns || !batches || !("/proc/self" in namespace)) exit 1
-			if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
-			# A member may exit mid-scan: read the namespace through the next one. When
-			# none is left, no process holds its sockets any more.
-			for (ns in netns) {
-				n = split(netns[ns], members, " ")
-				for (i = 1; i <= n; i++) if (sockets(members[i])) break
+			for (task in maps_error) if (!have_maps[maps_error[task]]) unreadable[task] = 1
+			if (expect || expect_ns || !batches || !("/proc/self" in namespace)) failed = 1
+			if (!failed) {
+				if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
+				# Try the next member if a socket table cannot be read through the first.
+				for (ns in netns) {
+					n = split(netns[ns], members, " ")
+					for (i = 1; i <= n; i++) if (sockets(members[i])) break
+					if (i > n)
+						for (i = 1; i <= n; i++)
+							if (members[i] in socket_error) unreadable[members[i]] = 1
+				}
 			}
+			check_visibility()
 			if (failed) exit 1
 			if (!nwanted) exit
 			holders_file = ENVIRON["HOLDERS"]

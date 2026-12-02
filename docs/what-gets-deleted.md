@@ -69,14 +69,15 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 
 ### Limits
 
-- By default, the `/tmp` inode and marker walks accept partial results when
-  find exits 1. An unreadable subtree can hide an in-use path or
-  `.tmpcleaner-keep` marker, leaving its contents eligible for age cleanup.
+- By default, if access to a live worker's `/proc` entries is denied, tmpcleaner
+  warns and cleans using the references it could read. An old file held only
+  by that worker can then be removed. An unreadable `/tmp` subtree can also
+  hide an in-use path or a `.tmpcleaner-keep` marker. Set
   [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](configuration.md#require-complete-protection-walks)
-  refuses cleanup when either walk is incomplete. Unset or empty preserves
-  the default behavior. Strict mode can prevent all cleanup because of one
-  inaccessible subtree; it does not change tolerance of vanished `/proc`
-  entries or close the snapshot race below.
+  to refuse cleanup on any of these partial scans. Tasks that exit and
+  descriptors that close during the scan are routine. The process scan covers
+  the PIDs visible in the cleaner's `/proc` mount. A process in another user
+  namespace can appear there even when the cleaner lacks permission to inspect it.
 - A directory renamed while the protection walk runs is skipped, so open files
   inside it may not be protected in that run.
 - The in-use list is taken from `/proc` just before each run (a snapshot

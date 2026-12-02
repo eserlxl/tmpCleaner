@@ -61,7 +61,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_AGE`: Override duration on every `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
-- `TMPCLEANER_REQUIRE_COMPLETE_SCAN`: Set to `1` to refuse cleanup if the `/tmp` inode walk or marker walk is incomplete. Unset or empty keeps the default tolerance; other values stop before cleaning.
+- `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`; unset or empty keeps normal cleanup. Other values stop before cleaning.
 - `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--print-rules`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
@@ -155,8 +155,9 @@ when a live process declares it as `TMPDIR`, even if none of its files are
 open, provided the directory is owned by the declaring process's real UID.
 Each run reads NUL-separated process environments from `/proc` and
 resolves the directory inside that process's root, matching it by device and
-inode like a working directory. Unreadable environments or real UIDs are
-silently skipped; a directory owned by another UID adds no TMPDIR protection.
+inode like a working directory. If access to a live task's environment or real
+UID is denied, the process scan reports partial visibility. A directory owned
+by another UID adds no TMPDIR protection.
 Only absolute paths strictly below `/tmp` qualify; bare `/tmp` (including
 spellings such as `/tmp/.`), relative paths, paths escaping `/tmp`, missing
 paths and non-directories add no protection. When the process exits, the next
@@ -174,19 +175,24 @@ Environment=TMPCLEANER_PROTECT_TMPDIR=1
 
 ## Require complete protection walks
 
-Set `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` to reject find status 1 from either
-the `/tmp` inode walk or the `.tmpcleaner-keep` marker walk. An unreadable
-subtree can otherwise hide an in-use path or marker. The run stops
-before cleaning and exits 1 (2 with `--check` or `--check0`): an incomplete
-inode walk reports `cannot scan processes in use; nothing was removed`, an
-incomplete marker walk `cannot apply path protections; nothing was removed`.
-This also applies to previews.
-Entries deleted while the walk runs are not counted as an incomplete walk, and
-tolerance of vanished `/proc` entries is unchanged.
+Set `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` to refuse cleanup if tmpcleaner
+cannot enumerate a visible process's workers or inspect a live worker's
+references. For example, a worker can have its own file descriptors even
+when its leader is readable. The setting also rejects find status 1 from
+the `/tmp` inode walk or the `.tmpcleaner-keep` marker walk.
 
-Unset or empty preserves the default tolerance of partial walks. Any other
-value stops before cleaning. For the service, add a drop-in with
-`sudo systemctl edit tmpcleaner.service`:
+A partial process or inode scan reports
+`cannot scan processes in use; nothing was removed`. A partial marker walk
+reports `cannot apply path protections; nothing was removed`. Strict cleanup
+and previews exit 1, or 2 for `--check` and `--check0`. A task exiting, a
+descriptor closing or a directory entry disappearing during the walk is routine.
+
+Unset or empty tolerates partial results. A partial process scan warns
+`incomplete visibility into live processes` and names an affected `/proc`
+path. Both modes stop if a group leader has exited and tmpcleaner cannot
+account for its surviving workers. Any value other than `1` or empty stops
+before cleaning. To enable strict mode for the service, add this drop-in with
+`sudo systemctl edit tmpcleaner.service`.
 
 ```ini
 [Service]
