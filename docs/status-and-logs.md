@@ -30,12 +30,16 @@ tmpcleaner: 3 files and 2 directories disappeared during the run
 
 The counts compare listings of the cleaned trees taken just before and just
 after the run, including roots selected by `d`, `D`, `e`, `v`, `q`, `Q`, `C`,
-`r`, and `R` rules and their modifiers. Removed roots themselves count too;
-overlapping roots count each path once, and scratch paths are skipped.
+`r`, and `R` rules and their modifiers. When a real run or preview has one or
+more `--prefix=PATH` arguments, the accounting walks start only at rule paths
+equal to or below any of those prefixes. For example, `--prefix=/tmp/a`
+selects rules for `/tmp/a` and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`.
+Removed roots themselves count too. Overlapping roots count each path once,
+and scratch paths are skipped.
 The backend decides which rules apply, including boot-only rules and `r`/`R`
-age cleanup (systemd 262 or newer). Names of any shape are counted; anything
-another program deletes in that second is counted too. The line counts
-disappearances, so it is not proof that tmpcleaner deleted a given path.
+age cleanup (systemd 262 or newer). Names of any shape are counted. If
+another process deletes an entry in a selected tree between walks, that
+disappearance also counts.
 A partial pre-cleanup walk can miss entries that later disappear. A partial
 post-cleanup walk can make retained entries appear to have disappeared.
 In either case the prose summary gives the observed counts and names the

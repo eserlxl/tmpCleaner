@@ -1848,16 +1848,18 @@ if [ "$status" -ne 0 ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
 fi
 printf 'd %s - - - amM:12h\nd %s/olddir - - - amM:12h\n' "$dir" "$dir" > "$cfg/removable-prefix.conf"
 status=0
-TMPCLEANER_CONF=$cfg/removable-prefix.conf sh "$here/tmpcleaner" --print-removable0 "--prefix=$dir/olddir" \
+FIND_SHIM_CHECK_LOG=$cfg/removable-prefix.walks TMPCLEANER_CONF=$cfg/removable-prefix.conf \
+	sh "$here/tmpcleaner" --print-removable0 "--prefix=$dir/olddir" \
 	> "$cfg/removable-prefix.out" 2> "$cfg/removable-prefix.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -e "$dir/olddir/f" ] ||
+	! grep -Fxq "$dir/olddir" "$cfg/removable-prefix.walks" || grep -Fxq "$dir" "$cfg/removable-prefix.walks" ||
 	! DIR=$dir LC_ALL=C awk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/olddir/f" { old_dir_file++ }
 		$0 != d "/olddir" && index($0, d "/olddir/") != 1 { outside++ }
 		END { exit !(old_dir_file == 1 && !outside) }
 	' "$cfg/removable-prefix.out"; then
-	echo 'FAIL: --print-removable0 --prefix must list only the matching subtree without removing files'
+	echo 'FAIL: --print-removable0 --prefix must walk and list only the matching subtree without removing files'
 	fail=1
 fi
 printf '%s\0' "$dir/old.txt" > "$cfg/removable.from0"
@@ -1875,7 +1877,7 @@ if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -d "$dir/olddir" ] || [
 	echo 'FAIL: --print-removable0 --exclude-from0 must drop listed paths without removing files'
 	fail=1
 fi
-rm -f "$cfg/removable-prefix.conf" "$cfg/removable-prefix.out" "$cfg/removable-prefix.err" \
+rm -f "$cfg/removable-prefix.conf" "$cfg/removable-prefix.out" "$cfg/removable-prefix.err" "$cfg/removable-prefix.walks" \
 	"$cfg/removable.from0" "$cfg/removable-from0.out" "$cfg/removable-from0.err"
 status=0
 CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf \
@@ -3996,15 +3998,17 @@ for summary in '' json; do
 	fi
 done
 ln -s . "$nested_tree/alias"
-printf 'd %s/alias/parent - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
+# Select the alias root while keeping the fixtures younger than its cleanup age.
+printf 'd %s/alias/parent - - - amM:30d\n' "$nested_tree" > "$cfg/nested-check.conf"
 touch "$nested_sim/submount/disappears"
-if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf TMPCLEANER_LIST=nul \
-	CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears sh "$here/tmpcleaner" "--prefix=$nested_tree/unused" \
-	> "$cfg/nested.out" 2> "$cfg/nested.err" || [ -e "$nested_sim/submount/disappears" ] || [ -s "$cfg/nested.out" ]; then
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested FIND_SHIM_CHECK_LOG=$cfg/nested.walks TMPCLEANER_CONF=$cfg/nested-check.conf \
+	TMPCLEANER_LIST=nul CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears sh "$here/tmpcleaner" "--prefix=$nested_tree/alias" \
+	> "$cfg/nested.out" 2> "$cfg/nested.err" || ! grep -Fxq "$nested_tree/alias/parent" "$cfg/nested.walks" ||
+	[ -e "$nested_sim/submount/disappears" ] || [ -s "$cfg/nested.out" ]; then
 	echo 'FAIL: a snapshot reached through a symlinked parent must prune the same mount'
 	fail=1
 fi
-rm -rf "$nested_tree" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
+rm -rf "$nested_tree" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested.walks" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - amM:12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
@@ -4734,6 +4738,37 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0
 	echo 'FAIL: JSON and metrics must distinguish a successful empty run from unavailable counts'
 	fail=1
 fi
+# The backend removes two files. The shim unlinks a third under a sibling rule.
+prefix_root=$(mktemp -d "$dir/prefix.XXXXXX")
+mkdir -p "$prefix_root/a" "$prefix_root/ab" "$prefix_root/b %/nested"
+printf 'd "%s" - - - amM:12h\n' "$prefix_root" "$prefix_root//a/" "$prefix_root/ab" "$prefix_root/b %%/nested" > "$cfg/prefix.conf"
+printf 'one' > "$prefix_root/a/old"
+printf 'two' > "$prefix_root/b %/nested/old"
+printf 'unrelated bytes' > "$prefix_root/ab/unlinked"
+old "$prefix_root/a/old" "$prefix_root/b %/nested/old"
+printf '%s\0' "$prefix_root/a/old" "$prefix_root/b %/nested/old" > "$cfg/prefix.expected"
+: > "$cfg/prefix.walks"
+if ! FIND_SHIM_CHECK_LOG=$cfg/prefix.walks TMPCLEANER_CONF=$cfg/prefix.conf \
+	sh "$here/tmpcleaner" --dry-run "--prefix=$prefix_root/a/old" > /dev/null 2> "$cfg/summary.err" ||
+	grep -Fq "$prefix_root" "$cfg/prefix.walks" ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/summary.err"; then
+	echo 'FAIL: a preview prefix matching no rule must skip the accounting walks and report zero removals'
+	fail=1
+fi
+: > "$cfg/prefix.walks"
+status=0
+FIND_SHIM_CHECK_LOG=$cfg/prefix.walks CLEAN_SHIM_POST_UNLINK=$prefix_root/ab/unlinked \
+	TMPCLEANER_CONF=$cfg/prefix.conf TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	sh "$here/tmpcleaner" "--prefix=$prefix_root/a" "--prefix=$prefix_root//b %/./" \
+	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+LC_ALL=C sort -z "$cfg/summary.out" > "$cfg/prefix.sorted"
+if [ "$status" -ne 0 ] || [ -e "$prefix_root/ab/unlinked" ] ||
+	! grep -Fxq "$prefix_root/a" "$cfg/prefix.walks" || grep -Fxq -e "$prefix_root" -e "$prefix_root/ab" "$cfg/prefix.walks" ||
+	! cmp -s "$cfg/prefix.expected" "$cfg/prefix.sorted" || ! summary_ok 0 null 2 0 6 true || ! summary_metrics_ok 2 0 6 1; then
+	echo 'FAIL: repeated prefixes must walk and account for only the selected roots when a sibling file disappears'
+	fail=1
+fi
+rm -rf "$prefix_root" "$cfg/prefix.conf" "$cfg/prefix.walks" "$cfg/prefix.expected" "$cfg/prefix.sorted"
 mkdir "$cfg/accounting-bin"
 cat > "$cfg/accounting-bin/cat" <<SHIM
 #!/bin/sh

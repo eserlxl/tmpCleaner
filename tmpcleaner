@@ -2343,16 +2343,31 @@ function print_top(output, i, best, g, shown, by_bytes) {
 	}
 }'
 snapshot_roots() {
-	# Snapshot every supported age-cleanup root (normally just /tmp).
-	LC_ALL=C awk 'substr($1, 1, 1) ~ /^[dDevqQCrR]$/ {
+	LC_ALL=C awk -- '
+	function normalize(path) {
+		# A trailing slash makes an exact path and its descendants match on whole components.
+		path = path "/"
+		gsub(/\/+/, "/", path)
+		gsub(/\/(\.\/)+/, "/", path)
+		return path
+	}
+	BEGIN {
+		for (i = 1; i < ARGC; i++) {
+			if (sub(/^--prefix=/, "", ARGV[i])) prefixes[normalize(ARGV[i])] = 1
+			delete ARGV[i]
+		}
+	}
+	substr($1, 1, 1) ~ /^[dDevqQCrR]$/ {
 		# A quoted root may hold spaces, so take everything between its quotes.
 		if ($2 ~ /^"/ && match($0, /"[^"]*"/)) root = substr($0, RSTART + 1, RLENGTH - 2)
 		else if ($2 ~ /^\047/ && match($0, /\047[^\047]*\047/)) root = substr($0, RSTART + 1, RLENGTH - 2)
 		else root = $2
 		gsub(/%%/, "%", root)
-		print root
-	}' \
-		"$scratch/rules" > "$scratch/roots"
+		if (!length(prefixes)) { print root; next }
+		path = normalize(root)
+		for (prefix in prefixes)
+			if (index(path, prefix) == 1) { print root; break }
+	}' "$@" < "$scratch/rules" > "$scratch/roots"
 }
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-}
@@ -2403,7 +2418,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
 		}
 	' || :
-	snapshot_roots
+	snapshot_roots "$@"
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
 	snapshot "$scratch/before" "$sizes_file"
@@ -2554,7 +2569,7 @@ fi
 for arg do
 	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
 		generate_rules
-		snapshot_roots
+		snapshot_roots "$@"
 		if [ "$arg" = --print-removable0 ]; then
 			snapshot "$scratch/before"
 			shift
@@ -2697,8 +2712,8 @@ done
 # Count what the run removes by comparing NUL-separated snapshots taken
 # before and after it. Names are never parsed out of systemd-tmpfiles' text,
 # where a crafted name could forge or hide a record; the run itself logs
-# natively to the journal. Entries another process deletes during the run are
-# counted too. Scratch files sit in one private directory (mode 0700, random
+# natively to the journal. Deletions by other processes in the selected trees
+# count too. Scratch files sit in one private directory (mode 0700, random
 # name) that the rules exclude and the snapshots skip.
 generate_rules
 if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C awk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/export-sorted" 2>/dev/null); then
@@ -2713,7 +2728,7 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
 	sizes_file=$scratch/sizes
 fi
 before_walk=failed
-if snapshot_roots && snapshot "$scratch/before" "$sizes_file"; then
+if snapshot_roots "$@" && snapshot "$scratch/before" "$sizes_file"; then
 	before_walk=$walk_state
 fi
 
