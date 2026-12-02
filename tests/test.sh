@@ -463,6 +463,37 @@ mkdir -p "${ghostly%/*}"
 touch "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
 old "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
 
+python_can_unshare() {
+	can_execute unshare "$1" python3 -c 'import os, sys; os.unshare(getattr(os, sys.argv[1]))' "$2"
+}
+
+# The unshare utility can work even when Python lacks a name the listener uses after binding.
+if command -v python3 >/dev/null; then
+	(
+		unshare() { shift; "$@"; }
+		python3() {
+			probe=$2
+			shift 2
+			command python3 -c "import os
+os.unshare = lambda flags: None
+os.CLONE_NEWNS = 1
+vars(os).pop('$missing', None)
+$probe" "$@"
+		}
+		missing=
+		if ! python_can_unshare -rmn CLONE_NEWNS; then
+			echo 'FAIL: socket protection should accept Python with mount namespace support'
+			exit 1
+		fi
+		for missing in unshare CLONE_NEWNS; do
+			if python_can_unshare -rmn CLONE_NEWNS; then
+				echo "FAIL: socket protection should skip Python without os.$missing"
+				exit 1
+			fi
+		done
+	)
+fi
+
 # Sockets listening in another network namespace, which systemd-tmpfiles
 # cannot see, are still reached through their paths: one with a newline in
 # its name, one bound through ".." and one through a bind mount outside /tmp
@@ -477,7 +508,7 @@ forged="$dir/f
 # shellcheck disable=SC2016 # expanded by the inner sh
 binder='mount --bind "$1/sockdir" "$2"
 MOUNTPOINT=$2 MARKER=$6 exec python3 "$3" "$1/sock" "$4" "$5" "$2/s" "/var/..$1/dotsock"'
-if command -v python3 >/dev/null && unshare -rmn true 2>/dev/null; then
+if python_can_unshare -rmn CLONE_NEWNS; then
 	sockalias=$(outside_tmpdir tmpcleaner-sock)
 	# The forged line holds slashes, so the forging name needs real directories.
 	mkdir -p "$dir/sockdir" "${forged%/*}"
@@ -532,7 +563,7 @@ PY
 	touch -h -d '13 hours ago' "$dir/sock" "$nlsock" "$dir/sockdir/s" "$dir/dotsock"
 	sock_running=1
 else
-	echo "SKIP: socket protection (python3 or unshare -rmn is unavailable)"
+	echo "SKIP: socket protection (needs unshare -rmn and Python os.unshare with CLONE_NEWNS)"
 fi
 
 # A socket bound before chroot still has its name outside the new root. Its
@@ -4599,7 +4630,7 @@ if [ "$chrootsock_running" = 1 ] || [ "$sockbatch_running" = 1 ]; then
 fi
 # The sole member leaves the namespace where it bound the listener. Run the
 # cleaner and a new client in its new namespace, with the same view of /tmp.
-if command -v python3 >/dev/null && unshare -rn true 2>/dev/null; then
+if python_can_unshare -rn CLONE_NEWNET; then
 	sock_root=$(mktemp -d "$dir/netns.XXXXXX")
 	printf 'd %s - - - amM:12h\n' "$sock_root" > "$cfg/netns.conf"
 	touch "$sock_root/old"
@@ -4627,7 +4658,7 @@ PY
 	fi
 	rm -rf "$sock_root"
 else
-	echo 'SKIP: listener after network namespace change (python3 or unshare -rn is unavailable)'
+	echo 'SKIP: listener after network namespace change (needs unshare -rn and Python os.unshare with CLONE_NEWNET)'
 fi
 for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
