@@ -465,20 +465,22 @@ touch "$dir/mixed/fresh"
 touch -m -d '13 hours ago' "$dir/mixed"
 touch -a "$dir/emptydir"
 
-# Open files with hostile names must protect only themselves: "*" must not
-# exclude old.txt, and "we[i]rd?" must not exclude weirdX.
+# Open files with hostile names must protect only themselves. Missing escapes
+# in "*", "we[i]rd?" or "back\slash" could keep old.txt, weirdX or backslash.
 nl='
 '
 cr=$(printf '\r') tab=$(printf '\t')
-star="$dir/*" glob="$dir/we[i]rd?" bs="$dir/back\\slash*" newline="$dir/new${nl}line"
+star="$dir/*" glob="$dir/we[i]rd?" bs="$dir/back\\slash" newline="$dir/new${nl}line"
 carriage="$dir/c${cr}d" tabbed="$dir/t${tab}b" quote="$dir/q\"uote"
 forged="$dir/old${nl}<0>forged"
 # Directory names that make the preview print a fake line for "$dir/ghost",
 # a path that never exists (a name cannot hold "/", so the chain spells it).
 ghostly="$dir/q\"${nl}Would remove \"$dir/ghost"
 mkdir -p "${ghostly%/*}"
-touch "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
-old "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
+touch "$star" "$glob" "$bs" "$bs*" "$newline" "$carriage" "$tabbed" "$quote" \
+      "$dir/weirdX" "$dir/backslash" "$forged" "$ghostly"
+old "$star" "$glob" "$bs" "$bs*" "$newline" "$carriage" "$tabbed" "$quote" \
+    "$dir/weirdX" "$dir/backslash" "$forged" "$ghostly"
 
 python_can_unshare() {
 	can_execute unshare "$1" python3 -c 'import os, sys; os.unshare(getattr(os, sys.argv[1]))' "$2"
@@ -660,7 +662,7 @@ utf8="$dir/u$(printf '\377') x"
 touch "$utf8"
 old "$utf8"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
-sleep infinity < "$utf8" & utf8_pid=$!
+sleep infinity < "$utf8" 3<"$bs*" & utf8_pid=$!
 pids="$pids $utf8_pid"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
 sleep infinity < "$dir/open a%b.txt" 3<"$star" 4<"$glob" 5<"$bs" 6<"$newline" 7<"$carriage" 8<"$tabbed" 9<"$quote" & held_pid=$!
@@ -5857,7 +5859,7 @@ rm -rf "$size_root" "$cfg/size.conf" "$cfg/find.fprintf"
 run_log=$(env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_LIST=1 TMPCLEANER_METRICS="$cfg/metrics.prom" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
 
 fail=0
-expected_files=$((5 + bind_running + sock_running))
+expected_files=$((6 + bind_running + sock_running))
 run_ts=$(LC_ALL=C awk '$1 == "tmpcleaner_last_run_timestamp_seconds" { print $2 }' "$cfg/metrics.prom" 2>/dev/null || :)
 if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_files Number of files removed in the last run.' "$cfg/metrics.prom" &&
@@ -6148,6 +6150,7 @@ kept mixed/fresh
 gone "old${nl}<0>forged"
 kept freshdir
 kept "*"; kept "we[i]rd?"; kept "back\\slash*"; kept "new${nl}line"
+kept 'back\slash'; gone backslash
 kept "c${cr}d"; kept "t${tab}b"; kept "q\"uote"
 kept new.txt; kept krb5cc_1000; kept distro-auth; kept "quoted dir/f"; kept "quoted dir"; kept .X11-unix/X0; kept .X0-lock; kept systemd-private-abc/tmp/f
 kept "open a%b.txt"; kept workdir/f; kept "${utf8#"$dir"/}"

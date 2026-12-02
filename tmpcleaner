@@ -1216,9 +1216,10 @@ x_rule_paths() {
 			}
 			for (;;) {
 				# tmpfiles has already decoded C escapes and %% when it checks PATH_MAX.
-				# Glob escapes still count, and only apply if this candidate is a glob.
+				# fnmatch treats backslashes as escapes even without a glob introducer.
 				pattern = path
-				if (pattern ~ /[[*?]/) gsub(/[][*?\\]/, "\\\\&", pattern)
+				gsub(/\\/, "&&", pattern)
+				if (path ~ /[[*?]/) gsub(/[][*?]/, "\\\\&", pattern)
 				if (length(pattern) < path_max) break
 				sub(/\/[^/]*$/, "", path)
 			}
