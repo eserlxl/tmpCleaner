@@ -4003,7 +4003,7 @@ printf 'd %s/alias/parent - - - amM:30d\n' "$nested_tree" > "$cfg/nested-check.c
 touch "$nested_sim/submount/disappears"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested FIND_SHIM_CHECK_LOG=$cfg/nested.walks TMPCLEANER_CONF=$cfg/nested-check.conf \
 	TMPCLEANER_LIST=nul CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears sh "$here/tmpcleaner" "--prefix=$nested_tree/alias" \
-	> "$cfg/nested.out" 2> "$cfg/nested.err" || ! grep -Fxq "$nested_tree/alias/parent" "$cfg/nested.walks" ||
+	> "$cfg/nested.out" 2> "$cfg/nested.err" || ! grep -Fxq "$nested_sim" "$cfg/nested.walks" ||
 	[ -e "$nested_sim/submount/disappears" ] || [ -s "$cfg/nested.out" ]; then
 	echo 'FAIL: a snapshot reached through a symlinked parent must prune the same mount'
 	fail=1
@@ -4742,6 +4742,9 @@ fi
 prefix_root=$(mktemp -d "$dir/prefix.XXXXXX")
 mkdir -p "$prefix_root/a" "$prefix_root/ab" "$prefix_root/b %/nested"
 printf 'd "%s" - - - amM:12h\n' "$prefix_root" "$prefix_root//a/" "$prefix_root/ab" "$prefix_root/b %%/nested" > "$cfg/prefix.conf"
+# The missing component keeps this alias from reaching the sibling.
+ln -s ../missing/../ab "$prefix_root/a/unreachable"
+printf 'r %s/a/unreachable/unlinked\n' "$prefix_root" >> "$cfg/prefix.conf"
 printf 'one' > "$prefix_root/a/old"
 printf 'two' > "$prefix_root/b %/nested/old"
 printf 'unrelated bytes' > "$prefix_root/ab/unlinked"
@@ -6122,12 +6125,25 @@ done
 touch "$count_root/e/kept"
 old "$count_root/e/kept"
 printf 'x %s/e/kept\n' "$count_root" >> "$cfg/count.conf"
-mkdir -p "$count_root/overlap/nested"
-touch "$count_root/overlap/nested/old"
-old "$count_root/overlap/nested/old"
+count_nested=$count_root/overlap/nested
+mkdir -p "$count_nested"
+ln -s . "$count_root/alias"
+printf '12345' > "$count_nested/old"
+ln "$count_nested/old" "$count_nested/hard"
+old "$count_nested/old"
 printf 'd %s/overlap/ - - - amM:12h\nD %s/overlap//nested/ - - - amM:12h\n' "$count_root" "$count_root" >> "$cfg/count.conf"
-printf 'tmpcleaner: removed: %s/overlap/nested/old\n' "$count_root" >> "$cfg/count.expected"
-count_files=8 count_dirs=0
+printf 'd %s/alias/overlap/nested - - - amM:12h\n' "$count_root" >> "$cfg/count.conf"
+# The shim unlinks this one-byte symlink, reached only as a rule's final component.
+ln -s e "$count_root/link"
+printf 'r %s/alias/link\n' "$count_root" >> "$cfg/count.conf"
+printf 'tmpcleaner: removed: %s\n' "$count_nested/old" "$count_nested/hard" "$count_root/link" >> "$cfg/count.expected"
+if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run "--prefix=$count_root/alias/overlap" \
+	>/dev/null 2> "$cfg/count.log" ||
+	! grep -Fxq 'tmpcleaner: would remove 2 files and 0 directories (about 10 bytes)' "$cfg/count.log"; then
+	echo 'FAIL: preview sizes must match the paths reported through a symlinked parent'
+	fail=1
+fi
+count_files=10 count_dirs=0
 backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
@@ -6155,19 +6171,20 @@ if [ "$backend_major" -ge 262 ]; then
 		fi
 		rm -f "$cfg/suggest-direct.conf" "$cfg/suggest-direct.err"
 		printf 'tmpcleaner: removed: %s/r\ntmpcleaner: removed: %s/R/old\ntmpcleaner: removed directory: %s/R\n' "$count_root" "$count_root" "$count_root" >> "$cfg/count.expected"
-		count_files=10 count_dirs=1
+		count_files=$((count_files + 2)) count_dirs=1
 	fi
 fi
 printf 'tmpcleaner: %s files and %s directories disappeared during the run\n' "$count_files" "$count_dirs" >> "$cfg/count.expected"
 status=0
 TMPDIR=$count_root/d- TMPCLEANER_CONF=$cfg/count.conf TMPCLEANER_LIST=1 TMPCLEANER_METRICS=$cfg/count.prom \
-	sh "$here/tmpcleaner" > "$cfg/count.out" 2> "$cfg/count.log" || status=$?
+	CLEAN_SHIM_POST_UNLINK=$count_root/link sh "$here/tmpcleaner" > "$cfg/count.out" 2> "$cfg/count.log" || status=$?
 LC_ALL=C sort "$cfg/count.expected" > "$cfg/count.expected-sorted"
 LC_ALL=C sort "$cfg/count.log" > "$cfg/count.actual-sorted"
 if [ "$status" -ne 0 ] || [ -s "$cfg/count.out" ] ||
 	! cmp -s "$cfg/count.expected-sorted" "$cfg/count.actual-sorted" ||
 	! grep -Fxq "tmpcleaner_removed_files $count_files" "$cfg/count.prom" ||
 	! grep -Fxq "tmpcleaner_removed_directories $count_dirs" "$cfg/count.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes 11' "$cfg/count.prom" ||
 	[ ! -e "$count_root/d!/old" ] || [ ! -e "$count_root/e/kept" ]; then
 	echo 'FAIL: age-cleanup types must have exact deduplicated counts, listings and metrics'
 	fail=1

@@ -2377,16 +2377,25 @@ snapshot() {
 		[ -z "$snapshot_sizes" ] || : > "$snapshot_sizes" || exit 1
 		walk_state=complete
 		while IFS= read -r root; do
-			# Keep overlapping walks identical without following root symlinks.
+			# Normalize slashes before separating the final directory entry.
 			root=$(realpath -ms -- "$root" 2>/dev/null) || { walk_state=partial; continue; }
 			snapshot_re=$mount_re
-			if [ -n "$mount_re" ] && [ "$root" != /tmp ]; then
-				# find prints the configured spelling even through a symlinked parent.
-				resolved=$(realpath -m -- "${root%/*}" && printf x) || { walk_state=partial; continue; }
+			if [ "$root" != /tmp ] && { [ "$previewing" = 0 ] || [ -n "$mount_re" ]; }; then
+				parent=${root%/*}
+				resolved=$(realpath -e -- "$parent" 2>/dev/null && printf x) || {
+					[ ! -d "$parent" ] || walk_state=partial
+					continue
+				}
 				resolved=${resolved%x}
-				resolved=${resolved%"$nl"}/${root##*/}
+				resolved=${resolved%"$nl"}
+				resolved=${resolved%/}/${root##*/}
 				if [ "$resolved" != "$root" ]; then
-					snapshot_re=$(mount_pattern "$root" "$resolved") || { walk_state=partial; continue; }
+					# Both %p fields use the real parent for removals.
+					# Previews match the spelling in tmpfiles' output.
+					if [ "$previewing" = 0 ]; then root=$resolved; fi
+					if [ -n "$mount_re" ]; then
+						snapshot_re=$(mount_pattern "$root" "$resolved") || { walk_state=partial; continue; }
+					fi
 				fi
 			fi
 			set -- -o -samefile "$scratch" -prune -o -printf '%y %p\0'
