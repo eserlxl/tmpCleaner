@@ -326,6 +326,10 @@ SHIM
 cat > "$shimdir/awk" <<SHIM
 #!/bin/sh
 [ -z "\${AWK_SHIM_MARKER:-}" ] || printf '.\n' >> "\$AWK_SHIM_MARKER"
+if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
+	# Fail the final counts write after the formatter has seen the removals.
+	export COUNTS=/dev/full
+fi
 case "\$1" in
 	*'getline line < "/proc/self/mountinfo"'*)
 		if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
@@ -4730,6 +4734,56 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0
 	echo 'FAIL: JSON and metrics must distinguish a successful empty run from unavailable counts'
 	fail=1
 fi
+mkdir "$cfg/accounting-bin"
+cat > "$cfg/accounting-bin/cat" <<SHIM
+#!/bin/sh
+case "\$ACCOUNTING_SHIM_FAIL:\${1:-}" in sizes:*/root-sizes) exit 28 ;; esac
+exec "$(command -v cat)" "\$@"
+SHIM
+# A sort or comparison can produce valid records before reporting a failure.
+cat > "$cfg/accounting-bin/sort" <<SHIM
+#!/bin/sh
+"$(command -v sort)" "\$@" || exit \$?
+case "\$ACCOUNTING_SHIM_FAIL:\$(readlink /proc/\$\$/fd/1)" in
+	sort-before:*/before|sort-after:*/after) exit 28 ;;
+esac
+SHIM
+cat > "$cfg/accounting-bin/comm" <<SHIM
+#!/bin/sh
+[ "\$ACCOUNTING_SHIM_FAIL" != comm-empty ] || exit 28
+"$(command -v comm)" "\$@" || exit \$?
+[ "\$ACCOUNTING_SHIM_FAIL" != comm ] || exit 28
+SHIM
+chmod +x "$cfg/accounting-bin/cat" "$cfg/accounting-bin/sort" "$cfg/accounting-bin/comm"
+for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul comm:nul report:nul report:1 report:top; do
+	accounting_step=${accounting_case%:*} list_setting=${accounting_case#*:}
+	summary_setting=json
+	[ "$list_setting" != top ] || summary_setting=''
+	for backend_status in 0 42; do
+		expected_failure=null
+		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+		printf 'visible bytes' > "$summary_root/seen"
+		old "$summary_root/seen"
+		: > "$cfg/summary.prom"
+		status=0
+		PATH="$cfg/accounting-bin:$PATH" ACCOUNTING_SHIM_FAIL=$accounting_step CLEAN_SHIM_POST_STATUS=$backend_status \
+			TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
+			TMPCLEANER_LIST=$list_setting TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		if [ "$status" -ne "$backend_status" ] || [ -e "$summary_root/seen" ] ||
+			! grep -Fxq "tmpcleaner_last_exit_status $backend_status" "$cfg/summary.prom" ||
+			! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: accounting failure must preserve cleanup and backend status with unavailable metrics ($accounting_case, $backend_status)"
+			fail=1
+		fi
+		if [ -s "$cfg/summary.out" ] || grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/summary.err" ||
+			! grep -Fq 'tmpcleaner: removal counts unavailable' "$cfg/summary.err" ||
+			{ [ "$summary_setting" = json ] && ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false; }; then
+			echo "FAIL: accounting failure must withhold listings and report unavailable counts ($accounting_case, $backend_status)"
+			fail=1
+		fi
+	done
+done
 # The partial before-walk sees kept but misses its contents. The partial
 # after-walk sees only the root, so even kept itself appears to disappear.
 mkdir "$summary_root/kept"

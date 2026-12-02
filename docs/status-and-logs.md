@@ -21,7 +21,7 @@ completion record even with `TMPCLEANER_SUMMARY=json`. Read them with
 `journalctl -u tmpcleaner`; see [timer rehearsal](configuration.md#rehearse-timer-runs)
 for the drop-in and how to start normal cleanup afterward.
 
-By default, each real run that reaches counting logs a prose summary,
+By default, each real run that obtains disappearance counts logs a prose summary,
 including runs that remove nothing:
 
 ```text
@@ -41,6 +41,13 @@ post-cleanup walk can make retained entries appear to have disappeared.
 In either case the prose summary gives the observed counts and names the
 incomplete walk or walks. A cleanup root that vanishes between walks still
 counts as removed.
+
+If tmpcleaner cannot create or sort a snapshot, compare the snapshots, or
+generate the removal report, it logs `tmpcleaner: removal counts unavailable`
+with the reason and withholds the prose counts and all removal records.
+A failed pre-cleanup snapshot still allows cleanup to run. The process returns
+the backend's exit status, including `0` when cleanup succeeds.
+
 Cleanup roots must follow the
 [literal path grammar](cli-reference.md); unsupported encoded or ambiguous
 roots stop the run before cleaning. When `JOURNAL_STREAM` matches stderr,
@@ -76,8 +83,8 @@ observed to disappear, as for `tmpcleaner_removed_bytes`. `counts_available` is
 a JSON boolean. Successful runs with counts available use `true`, including
 zero removals. Failures before or during cleanup use `false` and zero counts
 and bytes, even if the backend removed some paths before failing. A successful
-run also uses `false` and zeros whenever counts are unavailable, including
-when either walk is incomplete. The process returns the cleanup exit status.
+run also uses `false` and zeros when either walk is incomplete or removal
+accounting fails.
 
 If either walk is incomplete, `TMPCLEANER_LIST=nul` leaves stdout empty.
 `TMPCLEANER_LIST=1` and `TMPCLEANER_LIST=top` withhold their removal records
@@ -136,12 +143,13 @@ logs one line to stderr without changing the run's exit status.
 
 `tmpcleaner_removed_bytes` is the summed apparent byte size (`find` `%s`) of
 non-directory entries observed to disappear during the run, or `0` when the
-run fails before counts are obtained or either walk is incomplete.
+run cannot obtain complete counts.
 
 `tmpcleaner_counts_available` is `1` when a successful run obtains counts
 from two complete walks, even when all three removal gauges are zero. If
-either walk is incomplete, all three removal gauges and the availability
-gauge are `0`. A failed run also sets the availability gauge to `0`.
+either walk is incomplete or removal accounting fails, all three removal
+gauges and the availability gauge are `0`. A failed run also sets the
+availability gauge to `0`.
 
 `tmpcleaner_protected_paths` is the number of unique in-use `/tmp` paths the
 last run protected from cleanup (excluding the scratch directory and its
