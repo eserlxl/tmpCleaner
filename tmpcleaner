@@ -1167,9 +1167,9 @@ rules() {
 				if (match($6, /^~?([abcmABCM]+:)?/)) prefix = substr($6, 1, RLENGTH)
 				$6 = prefix ENVIRON["AGE"]
 				print
-			}' "$cfgfile" || return 1
+			}' < "$cfgfile" || return 1
 		else
-			cat "$cfgfile" || return 1
+			cat < "$cfgfile" || return 1
 		fi
 		echo
 	done

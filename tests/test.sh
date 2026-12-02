@@ -3255,15 +3255,27 @@ printf 'x %s/kept' "$dropin_root" > "$cfg/conf.d/50-keep.conf"
 printf 'd %s - - - amM:12h' "$dropin_root" > "$cfg/conf.d/60-extra.conf"
 printf 'x %s/removed\n' "$dropin_root" > "$cfg/conf.d/50-keep.conf.bak"
 printf 'x %s/removed\n' "$dropin_root" > "$cfg/conf.d/README"
-dropin_rules=$(env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_AGE=8h TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules)
-if ! printf '%s\n' "$dropin_rules" | awk -v k="x $dropin_root/kept" -v d="d $dropin_root - - - amM:8h" '
-	$0 == k { kf = NR }
-	$0 == d { df = NR }
-	END { exit !(kf && df && kf < df) }
-' || printf '%s\n' "$dropin_rules" | grep -Fq "$dropin_root/removed"; then
-	echo 'FAIL: drop-in *.conf files must appear in byte order with age overrides and ignore non-.conf or directory entries'
-	fail=1
-fi
+# Bare config and drop-in paths can look like awk assignments or cat options.
+stdin_rule="x $dropin_root/from-stdin"
+for relative_conf in policy=jobs.conf -jobs.conf; do
+	printf 'x %s/main-kept\nX %s/main-tree' "$dropin_root" "$dropin_root" > "$cfg/$relative_conf"
+	ln -s conf.d "$cfg/$relative_conf.d"
+	for override in '' 8h; do
+		set --
+		[ -z "$override" ] || set -- TMPCLEANER_AGE="$override"
+		expected=$(printf '%s\n' "x $dropin_root/main-kept" "X $dropin_root/main-tree" \
+			"x $dropin_root/kept" "d $dropin_root - - - amM:${override:-12h}")
+		if ! printf '%s\n' "$stdin_rule" | (
+			cd "$cfg" && env -u LC_ALL LANG=C.UTF-8 "$@" TMPCLEANER_CONF="$relative_conf" \
+				sh "$here/tmpcleaner" --print-rules > dropin.out &&
+				IFS= read -r line && [ "$line" = "$stdin_rule" ]
+		) || [ "$(grep -F "$dropin_root" "$cfg/dropin.out")" != "$expected" ]; then
+			echo "FAIL: $relative_conf must preserve stdin and print main and drop-in rules in order (age ${override:-configured})"
+			fail=1
+		fi
+	done
+	rm -f "$cfg/$relative_conf" "$cfg/$relative_conf.d"
+done
 status=0
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "--prefix=$dropin_root" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dropin_root/kept" ] || [ -e "$dropin_root/removed" ] || [ -e "$dropin_root/extra/old" ]; then
