@@ -2123,17 +2123,18 @@ if [ "$status" -ne 0 ] || [ ! -e "$dir/new.txt" ] ||
 	echo 'FAIL: --print-removable0 must skip preview lines a name with a newline could forge'
 	fail=1
 fi
-# The backend creates the CR name during the preview. Only the second snapshot
-# can tell that its first fragment matches the removal line for a fresh sibling.
-cr_name="$dir/cr-sibling\"${cr}tail"
+# Only the second snapshot sees the CR name whose first fragment names a fresh
+# sibling. The LF name above can also supply the last line of a dotted message.
+cr_name="$dir/cr-sibling\".${cr}tail"
 touch "$dir/cr-sibling"
-removable_lines=$(printf 'Would remove "%s"\n' "$dir/cr-sibling" "$dir/old.txt")
+removable_lines=$(printf 'Would remove file "%s".\nWould remove "%s".\nWould remove file "%s".\n' \
+	"$dir/cr-sibling" "$dir/new.txt" "$dir/old.txt")
 status=0
 CLEAN_SHIM_MARKER=$cr_name CLEAN_SHIM_STDERR=$removable_lines CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-forge.out" 2> "$cfg/removable-forge.err" || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\0' "$dir/old.txt" | cmp -s - "$cfg/removable-forge.out" ||
 	! grep -Eq 'tmpcleaner: --print-removable0 skipped .*carriage return' "$cfg/removable-forge.err"; then
-	echo 'FAIL: --print-removable0 must skip a CR fragment and still export an unambiguous path'
+	echo 'FAIL: --print-removable0 must skip CR and LF fragments and still export an unambiguous direct removal'
 	fail=1
 fi
 rm -f "$dir/cr-sibling" "$cr_name"
@@ -2235,8 +2236,9 @@ split_name="$suggest_root/fresh\"${nl}part"
 touch "$split_name" "$suggest_root/fresh" "$suggest_root/plain"
 old "$split_name" "$suggest_root/plain"
 printf 'd "%s" - - - amM:12h\n' "$suggest_root" > "$cfg/suggest-newline.conf"
+suggest_lines=$(printf 'Would remove "%s"\nWould remove file "%s"\n' "$suggest_root/missing" "$suggest_root/fresh")
 status=0
-suggest_out=$(CLEAN_SHIM_STDERR="Would remove \"$suggest_root/missing\"" TMPCLEANER_CONF=$cfg/suggest-newline.conf \
+suggest_out=$(CLEAN_SHIM_STDERR=$suggest_lines TMPCLEANER_CONF=$cfg/suggest-newline.conf \
 	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-newline.err") || status=$?
 if [ "$status" -ne 0 ] ||
 	[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$suggest_root/plain" "$suggest_root/plain")" ] ||
@@ -2754,7 +2756,7 @@ Failed to open directory $readable: Permission denied"
 			fi
 		fi
 		status=0
-		CLEAN_SHIM_STDOUT="Would remove \"$readable/old\"" CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=73 \
+		CLEAN_SHIM_STDOUT="Would remove file \"$readable/old\"." CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=73 \
 			MOUNTINFO_SHIM_FILE=$mount_info TMPCLEANER_CONF=$cfg/check-denied.conf sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 			> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] || ! cmp -s "$cfg/check-denied.expected" "$cfg/check-denied.out" ||
@@ -6834,7 +6836,7 @@ if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run "--prefix=$
 	echo 'FAIL: the aliased preview must count only the two eligible siblings of the held file'
 	fail=1
 fi
-count_files=10 count_dirs=0
+count_files=10 count_dirs=0 count_bytes=11
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
 	r_probe_status=0
@@ -6847,21 +6849,54 @@ if [ "$backend_major" -ge 262 ]; then
 		rm -f "$cfg/r-probe.err"
 		mkdir "$count_root/R"
 		touch "$count_root/R/old"
-		old "$count_root/r" "$count_root/R/old" "$count_root/R"
-		printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\n' "$count_root" "$count_root" > "$cfg/suggest-direct.conf"
-		cat "$cfg/suggest-direct.conf" >> "$cfg/count.conf"
+		printf '12' > "$count_root/r"
+		printf '345' > "$count_root/R-file"
+		old "$count_root/r" "$count_root/R-file" "$count_root/R/old" "$count_root/R"
+		printf 'r %s/r - - - amM:12h\nR %s/R - - - amM:12h\nR %s/R-file - - - amM:12h\n' \
+			"$count_root" "$count_root" "$count_root" > "$cfg/direct.conf"
+		cat "$cfg/direct.conf" >> "$cfg/count.conf"
+		for target in "$count_root/r" "$count_root/R-file" "$count_root/R"; do
+			if ! check_out=$(TMPCLEANER_CONF=$cfg/direct.conf sh "$here/tmpcleaner" --check "$target") ||
+				[ "$check_out" != "would be removed: $target" ]; then
+				echo "FAIL: --check must report the direct removal of $target"
+				fail=1
+			fi
+		done
+		set -- "$count_root/R" "$count_root/R-file" "$count_root/R/old" "$count_root/r"
+		printf '%s\0' "$@" > "$cfg/direct.paths"
+		if ! TMPCLEANER_CONF=$cfg/direct.conf sh "$here/tmpcleaner" --check0 < "$cfg/direct.paths" > "$cfg/direct.out" ||
+			! printf 'removed\0%s\0' "$@" | cmp -s - "$cfg/direct.out"; then
+			echo 'FAIL: --check0 must report each direct target and its removed descendants'
+			fail=1
+		fi
+		# Repeat two target messages as overlapping rules could do.
+		direct_repeat=$(printf 'Would remove file "%s".\nWould remove directory "%s".' "$count_root/R-file" "$count_root/R")
+		if ! CLEAN_SHIM_STDERR=$direct_repeat TMPCLEANER_CONF=$cfg/direct.conf sh "$here/tmpcleaner" --print-removable0 \
+			> "$cfg/direct.out" 2> "$cfg/direct.err" || ! cmp -s "$cfg/direct.paths" "$cfg/direct.out"; then
+			echo 'FAIL: --print-removable0 must export each direct target and its removed descendants once'
+			fail=1
+		fi
+		if ! CLEAN_SHIM_STDERR=$direct_repeat TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/direct.conf \
+			sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/direct.err" ||
+			! grep -Fxq 'tmpcleaner: would remove 3 files and 1 directories (about 5 bytes)' "$cfg/direct.err" ||
+			! grep -Fxq "tmpcleaner:   4 (5 bytes) under $dir" "$cfg/direct.err"; then
+			echo 'FAIL: --dry-run must count direct removals and their bytes once'
+			fail=1
+		fi
 		status=0
-		suggest_out=$(TMPCLEANER_CONF=$cfg/suggest-direct.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-direct.err") || status=$?
+		suggest_out=$(TMPCLEANER_CONF=$cfg/direct.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/direct.err") || status=$?
 		if [ "$status" -ne 0 ] ||
 			[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$count_root/R/old" "$count_root/R/old")" ] ||
-			! grep -Fq "Edit its cleanup rule (r $count_root/r - - - amM:12h)" "$cfg/suggest-direct.err" ||
-			! grep -Fq "Edit its cleanup rule (R $count_root/R - - - amM:12h)" "$cfg/suggest-direct.err"; then
+			! grep -Fq "Edit its cleanup rule (r $count_root/r - - - amM:12h)" "$cfg/direct.err" ||
+			! grep -Fq "Edit its cleanup rule (R $count_root/R-file - - - amM:12h)" "$cfg/direct.err" ||
+			! grep -Fq "Edit its cleanup rule (R $count_root/R - - - amM:12h)" "$cfg/direct.err"; then
 			echo 'FAIL: suggestions must name the direct removal rules to edit and protect the removable child'
 			fail=1
 		fi
-		rm -f "$cfg/suggest-direct.conf" "$cfg/suggest-direct.err"
-		printf 'tmpcleaner: removed: %s/r\ntmpcleaner: removed: %s/R/old\ntmpcleaner: removed directory: %s/R\n' "$count_root" "$count_root" "$count_root" >> "$cfg/count.expected"
-		count_files=$((count_files + 2)) count_dirs=1
+		rm -f "$cfg/direct.conf" "$cfg/direct.err" "$cfg/direct.paths" "$cfg/direct.out"
+		printf 'tmpcleaner: removed: %s\n' "$count_root/r" "$count_root/R-file" "$count_root/R/old" >> "$cfg/count.expected"
+		printf 'tmpcleaner: removed directory: %s\n' "$count_root/R" >> "$cfg/count.expected"
+		count_files=$((count_files + 3)) count_dirs=1 count_bytes=$((count_bytes + 5))
 	fi
 fi
 printf 'tmpcleaner: %s files and %s directories disappeared during the run\n' "$count_files" "$count_dirs" >> "$cfg/count.expected"
@@ -6874,7 +6909,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/count.out" ] ||
 	! cmp -s "$cfg/count.expected-sorted" "$cfg/count.actual-sorted" ||
 	! grep -Fxq "tmpcleaner_removed_files $count_files" "$cfg/count.prom" ||
 	! grep -Fxq "tmpcleaner_removed_directories $count_dirs" "$cfg/count.prom" ||
-	! grep -Fxq 'tmpcleaner_removed_bytes 11' "$cfg/count.prom" ||
+	! grep -Fxq "tmpcleaner_removed_bytes $count_bytes" "$cfg/count.prom" ||
 	[ ! -f "$count_held" ] || [ ! -e "$count_root/d!/old" ] || [ ! -e "$count_root/e/kept" ]; then
 	echo 'FAIL: overlapping cleanup roots must keep the held child and report exact deduplicated removals'
 	fail=1
