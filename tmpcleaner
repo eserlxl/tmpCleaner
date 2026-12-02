@@ -1247,7 +1247,7 @@ build_excl() {
 	rm -f "$3.z"
 }
 
-# Resolve the same temporary-directory specifier for package selection and X scope checks.
+# Resolve the same temporary-directory specifier for package selection and cleanup scope checks.
 tmp_specifiers_awk='
 	function expand_tmp(path, strict, expanded, spec, cmd, saved, got, status) {
 		while (match(path, /%.|%$/)) {
@@ -1401,20 +1401,30 @@ walk_command() {
 	"$@"
 }
 
+# Keep quoted and escaped blanks within tmpfiles fields when locating the age.
+tmpfiles_fields_awk='
+	function split_rule_fields(f) {
+		patsplit($0, f, /([^ \t"\047\\]|\\.|"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047)+/)
+	}
+	function rule_age(age) {
+		gsub(/["\047]/, "", age)
+		# A C-escaped dash also leaves the age unset.
+		return age ~ /^(-|\\(055|x2[dD]|u002[dD]|U0000002[dD]))$/ ? "" : age
+	}'
+
 prepare_walk() {
 	# Inspect the same fields that will reach tmpfiles, after duration overrides
 	# and distro imports. With no uppercase selector, tmpfiles defaults to ABM.
-	dir_atime=$(LC_ALL=C awk '
+	dir_atime=$(LC_ALL=C awk "$tmpfiles_fields_awk"'
 		/^[ \t]*(#|$)/ { next }
 		{
 			sub(/\015$/, "")
-			# Blanks inside quoted or escaped fields belong to the same word.
-			patsplit($0, f, /([^ \t"\047\\]|\\.|"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047)+/)
+			split_rule_fields(f)
 			type = f[1]; gsub(/["\047]/, "", type)
 			if (type ~ /!/ || (type !~ /^[dDevqQCrRxX][-=?~^+$]*$/ && !index(type, "\\"))) next
-			age = f[6]; gsub(/["\047]/, "", age)
+			age = rule_age(f[6])
 			path = f[2]; gsub(/["\047]/, "", path); gsub(/\/+/, "/", path); sub(/\/$/, "", path)
-			if (age == "" || age == "-") {
+			if (age == "") {
 				if (type ~ /^X/ || index(type, "\\")) inherit[path] = 1
 				next
 			}
@@ -1548,7 +1558,7 @@ filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
 	glob_locale=${LC_ALL-}
 	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks SUGGEST_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk GLOB_LOCALE=$glob_locale ERR_TAG=$err_tag LC_ALL=C awk "$tmp_specifiers_awk"'
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk GLOB_LOCALE=$glob_locale ERR_TAG=$err_tag LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1585,7 +1595,7 @@ filter_rules() {
 		function quoted_target(path, pos) {
 			# Quote for glob(3), then for the tmpfiles field and specifier parsers.
 			gsub(/[][\\*?{}]/, "\\\\&", path)
-			if (length(path) >= 4096) refuse("X glob match exceeds the tmpfiles path limit")
+			if (length(path) >= 4096) refuse(type " glob match exceeds the tmpfiles path limit")
 			gsub(/["\\]/, "\\\\&", path); gsub(/%/, "%%", path)
 			while (match(path, /[\001-\037\177]/)) {
 				pos = RSTART
@@ -1621,7 +1631,7 @@ filter_rules() {
 			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			if (ENVIRON["CHECKING"] != "" && path != canonical) refuse("noncanonical cleanup root in --check")
 			# A walk through an alias would see other names for the generated x rules.
-			if (type == "X" && lexical != canonical)
+			if (type ~ /^[xX]$/ && lexical != canonical)
 				for (i = 1; i <= count; i++) if (under(prefixes[i], canonical)) refuse("symlink hides a protected path")
 			return 1
 		}
@@ -1658,7 +1668,7 @@ filter_rules() {
 				status = close(cmd)
 				# -ignore_readdir_race covers children. The starting directory can vanish too.
 				if (status == 1 && got == 0 && system("test ! -e " quote(base)) == 0) literal_targets = 1
-				else if (status != 0 || got < 0) refuse("cannot enumerate X glob")
+				else if (status != 0 || got < 0) refuse("cannot enumerate " type " glob")
 				return
 			}
 			if (!allowed_root(base, known_canonical)) { literal_targets = 1; return }
@@ -1722,9 +1732,15 @@ filter_rules() {
 			rest = $0; sub(/^[[:space:]]*/, "", rest)
 			type = substr(rest, 1, 1)
 			if (type ~ /^[xX]$/) original++
-			if (type == "x" || $1 ~ /^X[-=~^+$?!]*![-=~^+$?!]*$/) { emit($0); next }
+			if ($1 ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/) { emit($0); next }
 			# The validator also accepts quoted and C-escaped action letters.
 			if ($1 ~ /^["\047]*(X|\\(130|x58|u0058|U00000058))/) type = "X"
+			else if ($1 ~ /^["\047]*(x|\\(170|x78|u0078|U00000078))/) type = "x"
+			# With an age, lowercase x can start its own cleanup walk.
+			if (type == "x") {
+				split_rule_fields(f)
+				if (rule_age(f[6]) == "") { emit($0); next }
+			}
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
 			mark = substr(rest, 1, 1)
 			if (mark == "\042" || mark == "\047") {
@@ -1737,7 +1753,7 @@ filter_rules() {
 				if (path ~ /[\042\047]/) refuse()
 				rest = substr(rest, RLENGTH + 1)
 			}
-			if (type == "X") {
+			if (type ~ /^[xX]$/) {
 				raw_path = path
 				path = expand_tmp(path, 1)
 				if (path ~ /[{}]/) refuse("ambiguous brace glob")
@@ -1747,7 +1763,7 @@ filter_rules() {
 				gsub(/%%/, "%", path)
 			}
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
-			if (type == "X" && path ~ /[[*?]/) {
+			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 				gsub(/\/+/, "/", path); sub(/\/$/, "", path)
 				literal_targets = ntargets = 0
@@ -1757,21 +1773,21 @@ filter_rules() {
 				# tmpfiles selects the configured pattern with --prefix before globbing.
 				if (!included(path)) next
 				# Keep new glob matches out of parent walks until the next scan.
-				# Only the checked X targets below can start independent cleanup.
+				# Only the checked targets below can start independent cleanup.
 				emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
-				if (ntargets) narrowed[path] = $0
+				if (type == "X" && ntargets) narrowed[path] = $0
 				asort(targets)
 				for (i = 1; i <= ntargets; i++) {
 					target = targets[i]
-					if (!included(target)) refuse("cannot narrow X glob with this --prefix")
+					if (!included(target)) refuse("cannot narrow " type " glob with this --prefix")
 					emit($1 " " quoted_target(target) rest)
 				}
 				next
 			}
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?]/) refuse()
 			if (!allowed_root(path)) {
-				# A protected X target still keeps its own name, a symlink included, out of parent cleanup.
-				if (type == "X") emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
+				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
+				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				next
 			}
 			# Conservatively include nonstandard spellings of the action letter.
@@ -1837,7 +1853,7 @@ generate_rules() {
 	LC_ALL=C awk -v dry_run="$#" '
 		{ sub(/\015$/, "") }
 		match($0, /^([ \t]*["\047]*)([xX]|\\(130|170|x[57]8|u00[57]8|U000000[57]8))/, head) {
-			# x and X parse the same fields. Only the inert x goes to a live probe.
+			# x and X parse the same fields. The live probe uses x with --create.
 			if (dry_run) print
 			else print head[1] "x" substr($0, RLENGTH + 1)
 			next

@@ -3786,31 +3786,36 @@ for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/
 done
 mkdir "$filter_root/inside"
 ln -s "$filter_root/inside" "$filter_root/alias"
-mkdir "$scope_outside/d"
-old "$scope_outside/d/old"
-for bad_root in "$scope_outside/d" "$scope_outside/*" "$filter_root/outside/d" "$filter_root/out*" "$filter_root/out*/d"; do
-	printf 'X "%s" - - - mM:1h\n' "$bad_root" > "$cfg/root-filter.conf"
-	for mode in real rules; do
-		set --
-		[ "$mode" = real ] || set -- --print-rules
-		status=0
-		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
-			sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
-		if [ "$status" -ne 1 ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
-			[ ! -f "$scope_outside/d/old" ] || ! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err"; then
-			echo "FAIL: $mode must refuse an outside X before cleaning ($bad_root)"
-			fail=1
-		fi
+outside_dir="$scope_outside/aged dir"
+mkdir "$outside_dir"
+old "$outside_dir/old"
+for rule_type in x X; do
+	for bad_root in "$outside_dir" "$scope_outside/*" "$filter_root/outside/aged dir" "$filter_root/out*" "$filter_root/out*/aged dir"; do
+		printf '%s "%s" - - - "mM:0"\n' "$rule_type" "$bad_root" > "$cfg/root-filter.conf"
+		for mode in real rules; do
+			set --
+			[ "$mode" = real ] || set -- --print-rules
+			status=0
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+				sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+			if [ "$status" -ne 1 ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+				[ ! -f "$outside_dir/old" ] || ! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err"; then
+				echo "FAIL: $mode must refuse an outside $rule_type before cleaning ($bad_root)"
+				fail=1
+			fi
+		done
 	done
 done
-printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\nX %s/* - - - mM:1h\n' \
-	"$filter_root" "$filter_root" "$scope_outside" "$filter_root/inside" > "$cfg/root-filter.conf"
+unaged_rule="x \"$outside_dir\" - - - \"-\""
+printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\n%s\nX %s/* - - - mM:1h\n' \
+	"$filter_root" "$filter_root" "$scope_outside" "$unaged_rule" "$filter_root/inside" > "$cfg/root-filter.conf"
 # An unrelated unreadable directory does not require listing a safe glob's parent again.
 mkdir "$filter_root/private"
 chmod 000 "$filter_root/private"
 if ! FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks TMPCLEANER_CONF=$cfg/root-filter.conf \
 	sh "$here/tmpcleaner" --print-rules > "$cfg/filter.out" ||
-	! grep -Fxq "x $scope_outside" "$cfg/filter.out" || ! grep -Fxq "X $filter_root/inside/* - - - mM:1h" "$cfg/filter.out"; then
+	! grep -Fxq "x $scope_outside" "$cfg/filter.out" || ! grep -Fxq "$unaged_rule" "$cfg/filter.out" ||
+	! grep -Fxq "X $filter_root/inside/* - - - mM:1h" "$cfg/filter.out"; then
 	echo 'FAIL: an outside recursive x and an in-scope X glob must remain accepted'
 	fail=1
 fi
@@ -3821,23 +3826,32 @@ fi
 chmod 700 "$filter_root/private"
 rm -rf "$scope_outside" "$filter_root" "$cfg/root-filter.conf" "$cfg/filter.err" "$cfg/filter.out" "$cfg/filter.clean" "$cfg/filter.walks"
 scope_outside=
-# A parent x keeps the jobs out of its walk. Only the independent X can clean
-# their cache directories, including when it inherits the parent's age.
+# A parent x keeps the jobs out of its walk. An aged x or X can still clean
+# their cache directories. X can also inherit the parent's age.
 marker_top=$(mktemp -d /tmp/tmpcleaner-X.XXXXXX)
 special_job=$marker_top/'job-*?[ab]{x,y} "50%\done'
-mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$marker_top/job-kept/literal" "$special_job/cache"
+mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$special_job/cache" \
+	"$marker_top/job-kept/literal" "$marker_top/job-free/literal"
 touch "$marker_top/job-kept/.tmpcleaner-keep"
 backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
-for age in mM:1h -; do
+for rule in 'x mM:0' 'X mM:1h' 'X -'; do
+	rule_type=${rule%% *}
+	age=${rule#* }
 	# Older tmpfiles inherits the duration alone. Its default ctime cannot be backdated.
 	[ "$age" != - ] || [ "$backend_major" -ge 262 ] || continue
-	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$marker_top/job-kept/literal/old" "$special_job/cache/old"
-	printf 'd "%s" - - - mM:1h\nx "%s/job-*"\nX "%s/job-kept/literal" - - - %s\nX "%s/job-*/cache" - - - %s\n' \
-		"$marker_top" "$marker_top" "$marker_top" "$age" "$marker_top" "$age" > "$cfg/root-filter.conf"
+	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$special_job/cache/old" \
+		"$marker_top/job-kept/literal/old" "$marker_top/job-free/literal/old"
+	{
+		printf 'd "%s" - - - mM:1h\nx "%s/job-*"\n' "$marker_top" "$marker_top"
+		printf '%s "%s/job-kept/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
+		printf '%s "%s/job-free/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
+		printf '%s "%s/job-*/cache" - - - %s\n' "$rule_type" "$marker_top" "$age"
+	} > "$cfg/root-filter.conf"
 	if ! FIND_SHIM_RACE=1 TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
 		[ ! -f "$marker_top/job-kept/cache/old" ] || [ ! -f "$marker_top/job-kept/literal/old" ] ||
-		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$special_job/cache/old" ] || [ ! -d "$marker_top/job-free/cache" ]; then
-		echo "FAIL: X must clean only the unmarked job's cache (age $age)"
+		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$marker_top/job-free/literal/old" ] ||
+		[ -e "$special_job/cache/old" ] || [ ! -d "$marker_top/job-free/cache" ]; then
+		echo "FAIL: $rule_type must clean only the unmarked jobs (age $age)"
 		fail=1
 	fi
 done
@@ -4302,19 +4316,22 @@ ln "$dir/open a%b.txt" "$marker_sibling/held"
 printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
 	"2 1 0:1 /source $marker_mount rw - tmpfs tmpfs rw" \
 	"3 1 0:1 /file $dir/scan'\040\134040\011\012/.tmpcleaner-keep rw - tmpfs tmpfs rw" > "$cfg/mount.walks"
-# The mounted directory has brackets in its name. An alias also exercises a literal X.
+# The mounted directory has brackets in its name. An alias also exercises a literal root.
 ln -s "$marker_mount" "$dir/mount-alias"
-for mount_rule in "$dir/mount-alias/deep" "$dir/scan.*/deep" "$dir/mount-alias/deep/*"; do
-	age=mM:1h; [ "$backend_major" -lt 262 ] || age=-
-	printf 'd "%s" - - - mM:1h\nX "%s" - - - %s\n' "$dir" "$mount_rule" "$age" > "$cfg/mount.conf"
-	status=0
-	MOUNTINFO_SHIM_FILE=$cfg/mount.walks CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean TMPCLEANER_CONF=$cfg/mount.conf \
-		sh "$here/tmpcleaner" > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
-	if [ "$status" -ne 1 ] || [ -s "$cfg/mount.out" ] || [ -e "$cfg/mount.clean" ] ||
-		! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/mount.err"; then
-		echo "FAIL: X must refuse a same-device bind mount ($mount_rule, age $age)"
-		fail=1
-	fi
+for rule_type in x X; do
+	age=mM:1h
+	if [ "$rule_type" = X ] && [ "$backend_major" -ge 262 ]; then age=-; fi
+	for mount_rule in "$dir/mount-alias/deep" "$dir/scan.*/deep" "$dir/mount-alias/deep/*"; do
+		printf 'd "%s" - - - mM:1h\n%s "%s" - - - %s\n' "$dir" "$rule_type" "$mount_rule" "$age" > "$cfg/mount.conf"
+		status=0
+		MOUNTINFO_SHIM_FILE=$cfg/mount.walks CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/mount.clean TMPCLEANER_CONF=$cfg/mount.conf \
+			sh "$here/tmpcleaner" > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/mount.out" ] || [ -e "$cfg/mount.clean" ] ||
+			! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/mount.err"; then
+			echo "FAIL: $rule_type must refuse a same-device bind mount ($mount_rule, age $age)"
+			fail=1
+		fi
+	done
 done
 rm -f "$dir/mount-alias"
 printf 'd /tmp - - - amM:12h\n' > "$cfg/mount.conf"
