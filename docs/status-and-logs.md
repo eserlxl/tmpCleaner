@@ -36,13 +36,11 @@ The backend decides which rules apply, including boot-only rules and `r`/`R`
 age cleanup (systemd 262 or newer). Names of any shape are counted; anything
 another program deletes in that second is counted too. The line counts
 disappearances, so it is not proof that tmpcleaner deleted a given path.
-If the post-cleanup walk cannot read a subtree, the prose line appends
-`(counts may include entries the post-cleanup walk could not read)`.
-Those counts are unavailable: JSON reports `counts_available: false` with
-zero counts and bytes, removal metrics are zero and
-`tmpcleaner_counts_available` is `0`. The cleanup exit status
-is unchanged. A cleanup root that vanished is still counted as removed;
-failures in the before-walk remain tolerated and can only undercount.
+A partial pre-cleanup walk can miss entries that later disappear. A partial
+post-cleanup walk can make retained entries appear to have disappeared.
+In either case the prose summary gives the observed counts and names the
+incomplete walk or walks. A cleanup root that vanishes between walks still
+counts as removed.
 Cleanup roots must follow the
 [literal path grammar](cli-reference.md); unsupported encoded or ambiguous
 roots stop the run before cleaning. When `JOURNAL_STREAM` matches stderr,
@@ -78,13 +76,14 @@ observed to disappear, as for `tmpcleaner_removed_bytes`. `counts_available` is
 a JSON boolean. Successful runs with counts available use `true`, including
 zero removals. Failures before or during cleanup use `false` and zero counts
 and bytes, even if the backend removed some paths before failing. A successful
-run that cannot obtain counts, including an incomplete post-cleanup walk,
-also uses `false` and zeros. Exit statuses are unchanged.
+run also uses `false` and zeros whenever counts are unavailable, including
+when either walk is incomplete. The process returns the cleanup exit status.
 
-An incomplete post-cleanup walk also withholds removal listings:
-`TMPCLEANER_LIST=nul` emits nothing on stdout, and `TMPCLEANER_LIST=1` or `top`
-emits no removal records and warns once on stderr:
-`tmpcleaner: removal list withheld: the post-cleanup walk was incomplete`.
+If either walk is incomplete, `TMPCLEANER_LIST=nul` leaves stdout empty.
+`TMPCLEANER_LIST=1` and `TMPCLEANER_LIST=top` withhold their removal records
+and warn once on stderr, naming the incomplete walk or walks. For example, a
+partial first walk logs
+`tmpcleaner: removal list withheld: the pre-cleanup walk was incomplete`.
 
 The exit handler writes the record as one line, without a journal severity
 prefix. Warnings, errors and backend logs may still appear on stderr; collectors
@@ -115,8 +114,9 @@ instead exports each path observed to disappear once as raw bytes plus NUL on
 stdout, including directories, without type prefixes or an ordering guarantee.
 The summary and backend output stay on stderr in this mode. These are observed
 disappearances, including other processes' deletions, rather than proof that
-tmpcleaner deleted each path. Inspect the exit status: a failed cleanup can
-still export paths it removed before failing. Preview output is unchanged.
+tmpcleaner deleted each path. Check the exit status when consuming the list.
+With two complete walks, it can include paths removed before a backend
+failure. Removal listing settings apply only to real runs.
 
 When `TMPCLEANER_METRICS` is set to the absolute path of a `*.prom` file (for
 example `/var/lib/node_exporter/textfile_collector/tmpcleaner.prom`), each real
@@ -136,12 +136,12 @@ logs one line to stderr without changing the run's exit status.
 
 `tmpcleaner_removed_bytes` is the summed apparent byte size (`find` `%s`) of
 non-directory entries observed to disappear during the run, or `0` when the
-run fails before cleanup counts are obtained.
+run fails before counts are obtained or either walk is incomplete.
 
-`tmpcleaner_counts_available` is `1` when the removal gauges hold complete
-counts and `0` when they do not (a failed run, or a post-cleanup walk that
-could not read a subtree), so a `0` removal count with this gauge at `0` is
-not proof that nothing was removed.
+`tmpcleaner_counts_available` is `1` when a successful run obtains counts
+from two complete walks, even when all three removal gauges are zero. If
+either walk is incomplete, all three removal gauges and the availability
+gauge are `0`. A failed run also sets the availability gauge to `0`.
 
 `tmpcleaner_protected_paths` is the number of unique in-use `/tmp` paths the
 last run protected from cleanup (excluding the scratch directory and its
@@ -221,10 +221,8 @@ Metrics publication is armed after CLI and metrics-path validation and preview
 classification, before scratch creation. Real runs that fail after that point
 (including configuration, pressure, scratch or in-use scan failures) replace
 stale success metrics with their nonzero exit status and zero removals when
-cleanup counts were not obtained. Successful cleanup retains its measured
-counts when the post-cleanup walk is complete, otherwise removal gauges are
-zero. Invalid CLI usage, an invalid metrics path or an invalid
-`TMPCLEANER_PREVIEW` leaves metrics untouched.
+cleanup counts were not obtained. Invalid CLI usage, an invalid metrics path
+or an invalid `TMPCLEANER_PREVIEW` leaves metrics untouched.
 All preview modes preserve an existing metrics file even when they fail.
 Publication uses the shell's exit handler: `SIGHUP`, `SIGINT`, and `SIGTERM`
 publish exit status `129`, `130`, and `143`, while `SIGKILL` leaves the

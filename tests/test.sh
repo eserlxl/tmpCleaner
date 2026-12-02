@@ -160,8 +160,11 @@ if [ "\$1" = /proc ]; then
 	exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
 fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
-	snapshot-before-partial:*"-fprintf"*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
-	snapshot-after-partial:*"-samefile"*)
+	snapshot-before-partial:*"-fprintf"*|snapshot-both-partial:*"-fprintf"*)
+		walk_root=\$1; shift
+		"$(command -v find)" "\$walk_root" -maxdepth 1 "\$@"
+		exit 1 ;;
+	snapshot-after-partial:*"-samefile"*|snapshot-both-partial:*"-samefile"*)
 		case "\$*" in
 			*-fprintf*) ;;
 			*) "$(command -v find)" "\$1" -maxdepth 0 -printf '%y %p\0'; exit 1 ;;
@@ -4697,9 +4700,15 @@ summary_ok() {
 	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}' "$@")
 	LC_ALL=C awk -v expected="$expected" '
 		/^[{]/ { records++; if ($0 != expected) bad = 1 }
-		/^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run$/ { bad = 1 }
+		/^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run/ { bad = 1 }
 		END { exit (records != 1 || bad) }
 	' "$cfg/summary.err"
+}
+summary_metrics_ok() {
+	grep -Fxq "tmpcleaner_removed_files $1" "$cfg/summary.prom" &&
+	grep -Fxq "tmpcleaner_removed_directories $2" "$cfg/summary.prom" &&
+	grep -Fxq "tmpcleaner_removed_bytes $3" "$cfg/summary.prom" &&
+	grep -Fxq "tmpcleaner_counts_available $4" "$cfg/summary.prom"
 }
 summary_root=$(mktemp -d "$dir/summary.XXXXXX")
 printf 'd %s - - - amM:12h\n' "$summary_root" > "$cfg/summary.conf"
@@ -4715,65 +4724,86 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || [ -e "$summary_root/gone"
 	fail=1
 fi
 status=0
-TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
-if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0 true; then
-	echo 'FAIL: JSON summary must distinguish a successful empty run from unavailable counts'
+if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0 true || ! summary_metrics_ok 0 0 0 1; then
+	echo 'FAIL: JSON and metrics must distinguish a successful empty run from unavailable counts'
 	fail=1
 fi
-# The after-walk omits a retained subtree; those entries did not disappear.
+# The partial before-walk sees kept but misses its contents. The partial
+# after-walk sees only the root, so even kept itself appears to disappear.
 mkdir "$summary_root/kept"
 printf 'kept bytes' > "$summary_root/kept/fresh"
-for summary_setting in json ''; do
-	for list_setting in '' nul 1 top; do
-		for backend_status in 0 42; do
+for walk_case in after:0 after:42 before:0 both:0; do
+	partial_walk=${walk_case%:*} backend_status=${walk_case#*:}
+	expected_failure=null
+	[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+	case "$partial_walk" in
+		after)
+			list_reason='the post-cleanup walk was incomplete'
+			counts_note='counts may include entries the post-cleanup walk could not read'
+			observed_dirs=1 ;;
+		before)
+			list_reason='the pre-cleanup walk was incomplete'
+			counts_note='counts may omit entries the pre-cleanup walk could not read'
+			observed_dirs=0 ;;
+		both)
+			list_reason='both cleanup walks were incomplete'
+			counts_note='both cleanup walks were incomplete'
+			observed_dirs=1 ;;
+	esac
+	for summary_setting in json ''; do
+		for list_setting in '' nul 1 top; do
+			observed_files=1
+			if [ "$partial_walk" != after ]; then
+				printf 'omitted bytes' > "$summary_root/kept/old"
+				old "$summary_root/kept/old"
+				observed_files=0
+				# Give each list mode a visible removal it must withhold.
+				if [ -n "$list_setting" ]; then
+					printf 'visible bytes' > "$summary_root/seen"
+					old "$summary_root/seen"
+					observed_files=1
+				fi
+			fi
+			: > "$cfg/summary.prom"
 			status=0
-			shim env FIND_SHIM_FAIL=snapshot-after-partial CLEAN_SHIM_STATUS=$backend_status \
+			shim env FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_LIST="$list_setting" TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
-			expected_failure=null
-			[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
-			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] ||
-				[ ! -e "$summary_root/kept/fresh" ] ||
-				! grep -Fxq 'tmpcleaner_removed_files 0' "$cfg/summary.prom" ||
-				! grep -Fxq 'tmpcleaner_removed_directories 0' "$cfg/summary.prom" ||
-				! grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/summary.prom" ||
-				! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/summary.prom"; then
-				echo 'FAIL: an incomplete after-walk must retain backend status and publish zero removal metrics'
+			if [ "$status" -ne "$backend_status" ] || [ ! -e "$summary_root/kept/fresh" ] ||
+				[ -e "$summary_root/kept/old" ] || [ -e "$summary_root/seen" ]; then
+				echo "FAIL: incomplete snapshots must preserve cleanup and backend status ($walk_case)"
 				fail=1
 			fi
-			if grep -Eq '^tmpcleaner: (removed|  [0-9]+ under )' "$cfg/summary.err"; then
-				echo 'FAIL: an incomplete after-walk must withhold removal records'
+			if ! summary_metrics_ok 0 0 0 0; then
+				echo "FAIL: incomplete snapshots must publish zero removal metrics with counts unavailable ($walk_case)"
 				fail=1
 			fi
-			list_warnings=$(grep -Fxc 'tmpcleaner: removal list withheld: the post-cleanup walk was incomplete' "$cfg/summary.err" || :)
-			expected_warnings=0
-			case "$list_setting" in 1|top) expected_warnings=1 ;; esac
-			if [ "$list_warnings" -ne "$expected_warnings" ]; then
-				echo 'FAIL: an incomplete after-walk must warn once only for human-readable removal lists'
+			if [ -s "$cfg/summary.out" ] || grep -Eq '^tmpcleaner: (removed|  [0-9]+ )' "$cfg/summary.err"; then
+				echo "FAIL: incomplete snapshots must withhold removal records ($walk_case, list=$list_setting)"
+				fail=1
+			fi
+			list_warning=$(grep '^tmpcleaner: removal list withheld:' "$cfg/summary.err" || :)
+			expected_warning=''
+			case "$list_setting" in 1|top) expected_warning="tmpcleaner: removal list withheld: $list_reason" ;; esac
+			if [ "$list_warning" != "$expected_warning" ]; then
+				echo "FAIL: incomplete snapshots must warn once only for human-readable removal lists ($walk_case)"
 				fail=1
 			fi
 			if [ "$summary_setting" = json ]; then
 				if ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false; then
-					echo 'FAIL: an incomplete after-walk must leave JSON counts unavailable and zero'
+					echo "FAIL: incomplete snapshots must leave JSON counts unavailable and zero ($walk_case)"
 					fail=1
 				fi
-			elif ! grep -Fxq 'tmpcleaner: 1 files and 1 directories disappeared during the run (counts may include entries the post-cleanup walk could not read)' "$cfg/summary.err"; then
-				echo 'FAIL: an incomplete after-walk must qualify the prose disappearance counts'
+			elif ! grep -Fxq "tmpcleaner: $observed_files files and $observed_dirs directories disappeared during the run ($counts_note)" "$cfg/summary.err"; then
+				echo "FAIL: incomplete snapshots must qualify the prose disappearance counts ($walk_case)"
 				fail=1
 			fi
 		done
 	done
 done
-status=0
-shim env FIND_SHIM_FAIL=snapshot-before-partial CLEAN_SHIM_STATUS=0 TMPCLEANER_SUMMARY=json \
-	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
-	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
-if [ "$status" -ne 0 ] || ! summary_ok 0 null 0 0 0 true; then
-	echo 'FAIL: a partial before-walk must not invalidate counts from a complete after-walk'
-	fail=1
-fi
 # Deletion races during find walks must not count as incomplete walks or unreadable directories.
 mkdir "$summary_root/racedir"
 printf 'race bytes\n' > "$summary_root/racedir/old"
@@ -4802,9 +4832,7 @@ shim env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || [ -e "$summary_root/racedir" ] ||
 	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/summary.prom" ||
-	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/summary.prom" ||
-	! grep -Fxq 'tmpcleaner_removed_directories 1' "$cfg/summary.prom" ||
-	! grep -Fxq "tmpcleaner_removed_bytes $race_bytes" "$cfg/summary.prom" ||
+	! summary_metrics_ok 1 1 "$race_bytes" 1 ||
 	! summary_ok 0 null 1 1 "$race_bytes" true; then
 	echo 'FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts'
 	fail=1

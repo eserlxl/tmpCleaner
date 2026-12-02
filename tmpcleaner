@@ -2357,31 +2357,38 @@ snapshot_roots() {
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-}
 	[ -z "$snapshot_sizes" ] || : > "$snapshot_sizes"
-	while IFS= read -r root; do
-		# Keep overlapping walks identical without following root symlinks.
-		root=$(realpath -ms -- "$root" 2>/dev/null) || continue
-		snapshot_re=$mount_re
-		if [ -n "$mount_re" ] && [ "$root" != /tmp ]; then
-			# find prints the configured spelling even through a symlinked parent.
-			resolved=$(realpath -m -- "${root%/*}" && printf x) || { : > "$scratch/walk-failed"; continue; }
-			resolved=${resolved%x}
-			resolved=${resolved%"$nl"}/${root##*/}
-			if [ "$resolved" != "$root" ]; then
-				snapshot_re=$(mount_pattern "$root" "$resolved") || { : > "$scratch/walk-failed"; continue; }
+	{
+		walk_complete=1
+		while IFS= read -r root; do
+			# Keep overlapping walks identical without following root symlinks.
+			root=$(realpath -ms -- "$root" 2>/dev/null) || { walk_complete=''; continue; }
+			snapshot_re=$mount_re
+			if [ -n "$mount_re" ] && [ "$root" != /tmp ]; then
+				# find prints the configured spelling even through a symlinked parent.
+				resolved=$(realpath -m -- "${root%/*}" && printf x) || { walk_complete=''; continue; }
+				resolved=${resolved%x}
+				resolved=${resolved%"$nl"}/${root##*/}
+				if [ "$resolved" != "$root" ]; then
+					snapshot_re=$(mount_pattern "$root" "$resolved") || { walk_complete=''; continue; }
+				fi
 			fi
-		fi
-		set -- -o -samefile "$scratch" -prune -o -printf '%y %p\0'
-		if [ -n "$snapshot_sizes" ]; then
-			: > "$scratch/root-sizes"
-			set -- "$@" -fprintf "$scratch/root-sizes" '%s %y %p\0'
-		fi
-		# Only a preview needs a record for the mount that blocks its parents.
-		[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
-		walk_command env LC_ALL=C find "$root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
-			[ ! -e "$root" ] || : > "$scratch/walk-failed"
-		}
-		[ -z "$snapshot_sizes" ] || cat "$scratch/root-sizes" >> "$snapshot_sizes"
-	done < "$scratch/roots" | LC_ALL=C sort -zu -T "$scratch" > "$snapshot_out"
+			set -- -o -samefile "$scratch" -prune -o -printf '%y %p\0'
+			if [ -n "$snapshot_sizes" ]; then
+				: > "$scratch/root-sizes"
+				set -- "$@" -fprintf "$scratch/root-sizes" '%s %y %p\0'
+			fi
+			# Only a preview needs a record for the mount that blocks its parents.
+			[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
+			walk_command env LC_ALL=C find "$root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
+				[ ! -e "$root" ] || walk_complete=''
+			}
+			if [ -n "$snapshot_sizes" ]; then
+				cat "$scratch/root-sizes" >> "$snapshot_sizes" || walk_complete=''
+			fi
+		done < "$scratch/roots"
+		# The pipeline returns sort's status. A nonempty marker records a complete walk.
+		printf '%s' "$walk_complete" > "$snapshot_out.complete"
+	} | LC_ALL=C sort -zu -T "$scratch" > "$snapshot_out"
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
 	generate_rules "$scratch/suggest-roots"
@@ -2735,15 +2742,22 @@ else
 fi
 [ "$status" -eq 0 ] || failure=backend
 
-# A partial before-walk can only undercount; only after-walk failures invalidate counts.
-rm -f "$scratch/walk-failed"
 snapshot "$scratch/after"
-counts_note=''
-list_mode=${TMPCLEANER_LIST:-}
-if [ -e "$scratch/walk-failed" ]; then
+walk_failure='' counts_note=''
+if [ ! -s "$scratch/before.complete" ] && [ ! -s "$scratch/after.complete" ]; then
+	walk_failure='both cleanup walks were incomplete'
+	counts_note=" ($walk_failure)"
+elif [ ! -s "$scratch/before.complete" ]; then
+	walk_failure='the pre-cleanup walk was incomplete'
+	counts_note=' (counts may omit entries the pre-cleanup walk could not read)'
+elif [ ! -s "$scratch/after.complete" ]; then
+	walk_failure='the post-cleanup walk was incomplete'
 	counts_note=' (counts may include entries the post-cleanup walk could not read)'
+fi
+list_mode=${TMPCLEANER_LIST:-}
+if [ -n "$walk_failure" ]; then
 	case "$list_mode" in
-		1|top) echo "${warn_tag}tmpcleaner: removal list withheld: the post-cleanup walk was incomplete" >&2 ;;
+		1|top) echo "${warn_tag}tmpcleaner: removal list withheld: $walk_failure" >&2 ;;
 	esac
 	list_mode=''
 fi
@@ -2791,7 +2805,7 @@ LC_ALL=C comm -z -23 "$scratch/before" "$scratch/after" |
 		printf "%d %d %.0f\n", files, directories, bytes > ENVIRON["COUNTS"]
 	}
 	'
-if [ ! -e "$scratch/walk-failed" ] && read -r files directories bytes < "$scratch/counts" 2>/dev/null; then
+if [ -z "$walk_failure" ] && read -r files directories bytes < "$scratch/counts" 2>/dev/null; then
 	metric_files=$files metric_directories=$directories metric_bytes=$bytes
 	if [ "$status" -eq 0 ]; then
 		summary_files=$files summary_directories=$directories summary_bytes=$bytes counts_available=true
