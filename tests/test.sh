@@ -1095,9 +1095,9 @@ printf '%s\n' "$age_rules" | grep -Eq "^d $dir - - - amM:8h$" || {
 	echo "FAIL: age override should preserve age-by letters and set 8h"
 	fail=1
 }
-printf 'd$ /tmp/a - - - abcmBM:1h\nD /tmp/b - - - 1h\n' > "$cfg/purge.conf"
+printf 'd$ /tmp/a - - - abcmBCM:1h\nD /tmp/b - - - 1h\n' > "$cfg/purge.conf"
 purge_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/purge.conf sh "$here/tmpcleaner" --print-rules | grep -E '^d\$ /tmp/a |^D /tmp/b ')
-purge_expected=$(printf 'd$ /tmp/a - - - abcmBM:8h\nD /tmp/b - - - 8h')
+purge_expected=$(printf 'd$ /tmp/a - - - abcmBCM:8h\nD /tmp/b - - - 8h')
 [ "$purge_rules" = "$purge_expected" ] || {
 	echo "FAIL: age override should rewrite d\$ and D rules and keep age-by letters"
 	fail=1
@@ -1821,7 +1821,7 @@ sed "s#/tmp#$dir#" "$here/tmpcleaner.conf" > "$cfg/removable-full.conf"
 status_full=0
 TMPCLEANER_CONF=$cfg/removable-full.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-full.err" || status_full=$?
 # Directories are aged by the uppercase letters, so a file-safe abcmM: still warns.
-sed "s#/tmp#$dir#; s#abcmBM:#abcmM:#" "$here/tmpcleaner.conf" > "$cfg/removable-dirs.conf"
+awk '$1 == "d" { gsub(/[BC]/, "", $6) } { print }' "$cfg/removable-full.conf" > "$cfg/removable-dirs.conf"
 status_dirs=0
 TMPCLEANER_CONF=$cfg/removable-dirs.conf sh "$here/tmpcleaner" --print-removable0 > /dev/null 2> "$cfg/removable-dirs.err" || status_dirs=$?
 # A quoted root holding a space must not shift the age out of the sixth field.
@@ -5913,16 +5913,20 @@ kill "$deep_pid"; wait "$deep_pid" 2>/dev/null || :
 forget_pid "$deep_pid"
 rm -rf "$deep_root"
 
-# A second run tests that the shipped age rule keeps freshly extracted files
-# (birth and ctime stay current even when atime and mtime are backdated).
+# Omit directory birth time so only ctime can keep a newly extracted empty
+# directory, even on a test filesystem that reports birth time.
 dir2=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
 conf2=$cfg/conf2
 
-sed "s#/tmp#$dir2#" "$here/tmpcleaner.conf" > "$conf2"
+awk '$1 == "d" { sub(/B/, "", $6) } { print }' "$here/tmpcleaner.conf" |
+	sed "s#/tmp#$dir2#" > "$conf2"
+mkdir "$dir2/extracted-dir"
 touch "$dir2/extracted.txt"
-touch -d '13 hours ago' "$dir2/extracted.txt"
+old "$dir2/extracted.txt" "$dir2/extracted-dir"
 
 run_log=$(TMPCLEANER_CONF=$conf2 sh "$here/tmpcleaner" 2>&1 >/dev/null)
+[ -f "$dir2/extracted.txt" ] || { echo "FAIL: extracted.txt should be kept"; fail=1; }
+[ -d "$dir2/extracted-dir" ] || { echo "FAIL: extracted-dir should be kept without birth time"; fail=1; }
 [ "$run_log" = 'tmpcleaner: 0 files and 0 directories disappeared during the run' ] || {
 	echo "FAIL: an unset TMPCLEANER_LIST should log only the usual summary"
 	fail=1
@@ -5988,8 +5992,6 @@ if [ "$status" -ne 42 ] ||
 	echo 'FAIL: metrics symlink to regular file must be replaced atomically without inheriting last_success or altering target'
 	fail=1
 fi
-
-[ -e "$dir2/extracted.txt" ] || { echo "FAIL: extracted.txt should be kept"; fail=1; }
 
 # The three-way config upgrade that decides whether a reinstall keeps or replaces
 # an admin's exclusions.

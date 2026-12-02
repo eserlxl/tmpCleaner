@@ -4,13 +4,15 @@ What `tests/qualify-container.sh` proves, how to run and read it, its cost, and 
 
 ## What it proves
 
-The mandatory unit suite (`tests/test.sh`) runs `tmpcleaner` directly under `PATH` shims with a retargeted scratch directory and birth/ctime age letters stripped. It does not exercise a real `systemd` PID 1 or the installed unit sandbox.
+The mandatory unit suite (`tests/test.sh`) runs `tmpcleaner` directly under `PATH` shims with a retargeted scratch directory. Most cases strip birth and status-change letters so the fixtures can be backdated. The extracted-entry case strips only directory birth time (`B`) to test whether ctime keeps an empty directory whose mtime was backdated.
 
 `tests/qualify-container.sh` boots a disposable Arch Linux container with `/usr/lib/systemd/systemd` as PID 1 and verifies five checks end to end:
 
 1. **`make install`**: Installs `/usr/local/bin/tmpcleaner`, `/etc/systemd/system/tmpcleaner.service`, `/etc/systemd/system/tmpcleaner.timer`, `/etc/tmpcleaner/tmpcleaner.conf`, `/etc/tmpcleaner/tmpcleaner.conf.default` and `/etc/tmpcleaner/tmpcleaner.conf.d` with default Makefile variables, reloads `systemd`, and leaves `tmpcleaner.timer` disabled and inactive.
 2. **`tmpcleaner --dry-run`**: Runs the installed `/usr/local/bin/tmpcleaner --dry-run` against `/tmp` and exits `0`.
-3. **`tmpcleaner.service` run**: Exercises the installed service under its real sandbox (`ProtectSystem=strict`, `ReadWritePaths=/tmp`, `RuntimeDirectory=tmpcleaner`, `Environment=TMPDIR=/run/tmpcleaner`, `ProtectHome=read-only`, `NoNewPrivileges=yes`) and real `abcmBM` timestamp aging (`TMPCLEANER_AGE=2s` via a service drop-in). Verifies that an aged unprotected file is removed while an aged file held open by a background `sleep`, an aged directory protected by `.tmpcleaner-keep`, `/tmp/krb5cc_qualify`, and a newly created file all survive; that the service logs the prose journal summary line and, with `TMPCLEANER_SUMMARY=json`, emits exactly one JSON completion record with `"exit_status":0`; and that `TMPCLEANER_METRICS` writes `tmpcleaner_last_exit_status 0` to `/var/lib/tmpcleaner-qualify/tmpcleaner.prom` through `ReadWritePaths=/var/lib/tmpcleaner-qualify`.
+3. **`tmpcleaner.service` run** exercises the shipped `abcmBCM` selector under the installed sandbox (`ProtectSystem=strict`, `ReadWritePaths=/tmp`, `RuntimeDirectory=tmpcleaner`, `Environment=TMPDIR=/run/tmpcleaner`, `ProtectHome=read-only`, `NoNewPrivileges=yes`). On the container's `/tmp` ramfs, `stat -c %w` must report `-` for a newly created empty directory with a 13-hour-old modification time. The directory must survive its first run at the default 12-hour age. Once its ctime is older than the `TMPCLEANER_AGE=2s` override, the next run must remove it and an aged unprotected file. An aged file held open by a background `sleep`, an aged directory protected by `.tmpcleaner-keep`, `/tmp/krb5cc_qualify`, and a newly created file must survive.
+
+   The first run logs the prose journal summary. With `TMPCLEANER_SUMMARY=json`, the second run must emit exactly one JSON completion record with `"exit_status":0`. The check also verifies that `TMPCLEANER_METRICS` writes `tmpcleaner_last_exit_status 0` to `/var/lib/tmpcleaner-qualify/tmpcleaner.prom` through `ReadWritePaths=/var/lib/tmpcleaner-qualify`.
 4. **`tmpcleaner.timer`**: Runs `systemctl enable --now tmpcleaner.timer` and verifies that the timer is enabled and listed with a scheduled next elapse in `systemctl list-timers`.
 5. **Install/uninstall lifecycle**: Verifies that `make uninstall` disables the timer and removes the binary, units and `/etc/tmpcleaner/tmpcleaner.conf.default` while preserving `/etc/tmpcleaner/tmpcleaner.conf`; that reinstalling an unedited config creates no `.new`; that a subsequent `make install` keeps local edits to `/etc/tmpcleaner/tmpcleaner.conf` and writes `/etc/tmpcleaner/tmpcleaner.conf.new`; and that `make uninstall KEEP_CONFIG=0` removes the binary, units and `/etc/tmpcleaner`.
 
@@ -34,7 +36,7 @@ PASS install/uninstall lifecycle
 
 If `docker info` fails, the script prints `SKIP: docker unavailable` and exits `77`.
 
-The checkout is bind-mounted read-only at `/src` and copied to `/build` inside the container, so the host working tree and host `/etc`/`/usr/local` are never modified. An `EXIT`/`INT`/`TERM` trap removes the container on completion or interruption.
+The checkout is bind-mounted read-only at `/src` and copied to `/build` inside the container, so the host working tree and host `/etc`/`/usr/local` are never modified. An `EXIT`/`INT`/`TERM` trap removes the container and its anonymous `/tmp` volume on completion or interruption.
 
 ## Cost and gate policy
 

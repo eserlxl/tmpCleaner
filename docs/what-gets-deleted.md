@@ -8,25 +8,27 @@ and how to protect or check a path before a run.
 Every run applies one cleaning rule from `tmpcleaner.conf`:
 
 ```text
-d /tmp - - - abcmBM:12h
+d /tmp - - - abcmBCM:12h
 ```
 
-The letters before `:12h` name the timestamps that must be old: lowercase ones
-apply to files, uppercase ones to directories (`man tmpfiles.d`, "Age").
+Each letter before `:12h` selects a timestamp that must be old. Lowercase
+letters apply to files and uppercase letters to directories (`man tmpfiles.d`,
+"Age"). Birth time counts when the filesystem reports it.
 
 | Entry | Timestamps that must **all** be older than 12 hours | Also required |
 |-------|------------------------------------------------------|---------------|
 | File | access (`a`), birth (`b`), status change (`c`), modification (`m`) | Not [protected](#never-deleted) |
-| Directory | birth (`B`), modification (`M`) | Empty once its old contents are gone; not protected |
+| Directory | birth (`B`), status change (`C`), modification (`M`) | Empty once its old contents are gone; not protected |
 
-A file that was recently written or extracted survives, because its birth and
-status-change times are new even when the archive kept old modification times.
+A file that was recently written or extracted survives because its
+status-change time is fresh even when the archive kept an old modification time.
 Reading alone is a weak signal: with the usual `relatime` mount option the
 access time moves at most once a day.
 
 A directory's access time is ignored, because merely listing a directory
-(`ls`, a `--dry-run` preview) renews it. A directory created less than 12 hours
-ago stays even when empty.
+(`ls`, a `--dry-run` preview) can renew it. An empty directory created less
+than 12 hours ago has a recent status-change time. It stays even if an archive
+restored an old modification time and the filesystem has no birth time.
 
 12 hours is the shipped age. `TMPCLEANER_AGE` and the opt-in pressure mode
 change it; see [configuration.md](configuration.md).
@@ -35,14 +37,14 @@ change it; see [configuration.md](configuration.md).
 
 | Case | Verdict | Why |
 |------|---------|-----|
-| A file downloaded 2 hours ago | Kept | Its birth and modification times are 2 hours old |
-| A file extracted 1 hour ago from an archive that stores 3-day-old times | Kept | Its birth and status-change times are 1 hour old |
-| A file nobody touched for 3 days | Removed | All four timestamps are 3 days old |
+| A file downloaded 2 hours ago | Kept | Its modification time is 2 hours old |
+| A file extracted 1 hour ago from an archive that stores 3-day-old times | Kept | Its status-change time is 1 hour old |
+| A file nobody touched for 3 days | Removed | All its available timestamps are 3 days old |
 | A 3-day-old file read for the first time 2 hours ago | Kept, for now | Under `relatime` the first read in over a day moves the access time; it goes once that read is 12 hours old |
 | A 3-day-old file read every hour | Removed within a day | Under `relatime` the access time moves at most once a day, so it is older than 12 hours for part of each day |
-| An empty directory created 1 hour ago | Kept | Its birth time is 1 hour old |
-| An empty directory created 2 days ago and not changed since | Removed | Its birth and modification times are 2 days old |
-| A 2-day-old directory whose last file was deleted 1 hour ago | Kept | Deleting an entry renews the directory's modification time |
+| An empty directory extracted 1 hour ago with a 3-day-old modification time | Kept | Its status-change time is 1 hour old |
+| An empty directory created 2 days ago and not changed since | Removed | All its selected timestamps are 2 days old |
+| A 2-day-old directory whose last file was deleted 1 hour ago | Kept | Deleting an entry renews the directory's status-change and modification times |
 | A 3-day-old file a running process holds open | Kept | It is in use |
 | A 3-day-old file in `/tmp/build` while a running shell works there | Kept | Everything under a process's current directory is in use (a process working in `/tmp` itself does not count) |
 | An idle 3-day-old file in `/tmp/job` while a live process declares `TMPDIR=/tmp/job` | Kept with `TMPCLEANER_PROTECT_TMPDIR=1` if the directory owner matches the process's real UID | The opt-in treats the directory like an in-use working directory; unset keeps the usual age behavior |

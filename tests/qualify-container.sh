@@ -9,7 +9,7 @@ image=tmpcleaner-qualify:latest
 cid=
 
 cleanup() {
-	[ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || :
+	[ -z "$cid" ] || docker rm -fv "$cid" >/dev/null 2>&1 || :
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
@@ -27,6 +27,7 @@ RUN pacman -Syu --noconfirm --needed make
 EOF
 fi
 
+# ramfs lets the installed selector run on a filesystem without birth time.
 cid=$(docker run -d \
 	--network none \
 	--cgroupns=private \
@@ -34,7 +35,7 @@ cid=$(docker run -d \
 	-e container=docker \
 	--tmpfs /run \
 	--tmpfs /run/lock \
-	--tmpfs /tmp \
+	--mount type=volume,dst=/tmp,volume-driver=local,volume-opt=type=ramfs,volume-opt=device=ramfs,volume-opt=o=mode=1777,volume-nocopy \
 	-v "$here:/src:ro" \
 	"$image" /usr/lib/systemd/systemd)
 
@@ -98,16 +99,16 @@ else
 fi
 
 # (3) Service sandbox, age, protections, journal summary/JSON record and metrics.
-# A JSON run prints no prose summary, so a first run without it supplies the
-# prose line the journal check below expects.
+# The first run uses the shipped 12h age and supplies the prose journal line.
 mkdir -p /etc/systemd/system/tmpcleaner.service.d /var/lib/tmpcleaner-qualify
-cat > /etc/systemd/system/tmpcleaner.service.d/qualify.conf <<'DROPIN'
-[Service]
-Environment=TMPCLEANER_AGE=2s
-DROPIN
-systemctl daemon-reload
-if ! out=$(systemctl start tmpcleaner.service 2>&1); then
+extracted_dir=$(mktemp -d /tmp/qualify-extracted.XXXXXX)
+touch -d '13 hours ago' "$extracted_dir"
+if [ "$(stat -c %w "$extracted_dir")" != - ]; then
+	svc_err="expected $extracted_dir to have no reported birth time"
+elif ! out=$(systemctl start tmpcleaner.service 2>&1); then
 	svc_err="initial systemctl start failed: $out"
+elif [ ! -d "$extracted_dir" ]; then
+	svc_err="fresh empty directory with backdated mtime was removed"
 else
 	svc_err=
 fi
@@ -138,6 +139,8 @@ elif ! out=$(systemctl start tmpcleaner.service 2>&1); then
 	svc_err="systemctl start failed: $out"
 elif [ -e /tmp/qualify-unprotected ]; then
 	svc_err="/tmp/qualify-unprotected was not removed"
+elif [ -e "$extracted_dir" ]; then
+	svc_err="empty directory with aged ctime and mtime was not removed"
 elif [ ! -f /tmp/qualify-open ]; then
 	svc_err="/tmp/qualify-open held open by sleep was removed"
 elif [ ! -f /tmp/qualify-keep/.tmpcleaner-keep ] || [ ! -f /tmp/qualify-keep/file ]; then
@@ -165,7 +168,7 @@ fi
 
 kill "$holder_pid" 2>/dev/null || :
 wait "$holder_pid" 2>/dev/null || :
-rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-fresh
+rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-fresh "$extracted_dir"
 rm -rf /etc/systemd/system/tmpcleaner.service.d /var/lib/tmpcleaner-qualify
 systemctl daemon-reload
 

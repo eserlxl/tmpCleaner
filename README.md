@@ -73,10 +73,11 @@ from a source install to the package, and uninstalling are in
 
 ## What gets deleted
 
-A file is removed only when its access, birth, status-change and modification
-times are **all** older than 12 hours; an empty directory goes once its birth
-and modification times are. Only `/tmp` is touched; `/var/tmp` keeps the
-distribution's defaults.
+A file is removed only when its access, status-change and modification times
+are **all** older than 12 hours. An empty directory's status-change and
+modification times must both be that old. In either case, birth time also
+counts when the filesystem reports it. Only `/tmp` is touched. `/var/tmp`
+keeps the distribution's defaults.
 
 > [!WARNING]
 > **Preview first.** On a machine that keeps work in `/tmp` (build trees,
