@@ -512,10 +512,17 @@ if [ "$#" -gt 0 ]; then
 					echo "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
 					exit "$errstatus"
 				fi
-				case "$(tail -c 1 < "$scratch/exclude-from0" | od -An -tx1)" in
-					''|*00) ;;
-					*) echo "${err_tag}tmpcleaner: --exclude-from0 file ends with an unterminated record: $file" >&2; exit "$errstatus" ;;
-				esac
+				[ -s "$scratch/exclude-from0" ] || continue
+				if ! tail -c 1 < "$scratch/exclude-from0" > "$scratch/exclude-from0-last" ||
+					! last_hex=$(LC_ALL=C od -An -tx1 < "$scratch/exclude-from0-last"); then
+					echo "${err_tag}tmpcleaner: cannot verify the final byte of the --exclude-from0 input: $file" >&2
+					exit "$errstatus"
+				fi
+				# od prefixes the hex byte with a space.
+				if [ "${last_hex# }" != 00 ]; then
+					echo "${err_tag}tmpcleaner: --exclude-from0 file ends with an unterminated record: $file" >&2
+					exit "$errstatus"
+				fi
 				ERR_TAG=$err_tag LC_ALL=C awk '
 					BEGIN { RS = "\0" }
 					/[\n\r]/ {

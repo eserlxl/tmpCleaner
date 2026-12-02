@@ -2847,6 +2847,44 @@ if [ "$status" -ne 0 ] || [ -e "$from0/gone" ] || [ ! -e "$from0/a b" ] || [ ! -
 	echo "FAIL: a real run with --exclude-from0 should keep every listed path and clean the rest"
 	fail=1
 fi
+# Both tail and od can write output before reporting an error.
+printf '%s\0%s' "$from0/plain" "$from0/a b" > "$cfg/from0.bad"
+for from0_case in tail-failure od-failure od-empty od-extra; do
+	case "$from0_case" in
+		tail-failure) shim_output='\0'; shim_status=1 ;;
+		od-failure) shim_output=' 00\n'; shim_status=1 ;;
+		od-empty) shim_output=''; shim_status=0 ;;
+		od-extra) shim_output=' ff 00\n'; shim_status=0 ;;
+	esac
+	from0_bin=$cfg/from0.dir/$from0_case
+	mkdir "$from0_bin"
+	from0_shim=$from0_bin/${from0_case%%-*}
+	cat > "$from0_shim" <<SHIM
+#!/bin/sh
+: > "\$FROM0_SHIM_MARKER"
+printf '$shim_output'
+exit $shim_status
+SHIM
+	chmod +x "$from0_shim"
+	old "$from0/a b"
+	status=0
+	PATH="$from0_bin:$PATH" FROM0_SHIM_MARKER=$from0_bin/tool.called CLEAN_SHIM_MARKER=$from0_bin/clean.called \
+		TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.bad" >/dev/null 2>&1 || status=$?
+	if [ "$status" -ne 1 ] || [ ! -e "$from0_bin/tool.called" ] ||
+		[ -e "$from0_bin/clean.called" ] || [ ! -e "$from0/a b" ]; then
+		echo "FAIL: --exclude-from0 ($from0_case) must stop before cleanup and preserve the final path"
+		fail=1
+	fi
+done
+: > "$cfg/from0.dir/empty"
+old "$from0/plain"
+status=0
+PATH="$cfg/from0.dir/tail-failure:$cfg/from0.dir/od-failure:$PATH" FROM0_SHIM_MARKER=$cfg/from0.dir/empty.called \
+	TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.dir/empty" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$cfg/from0.dir/empty.called" ] || [ -e "$from0/plain" ]; then
+	echo 'FAIL: an empty --exclude-from0 list should skip the delimiter check and allow cleanup'
+	fail=1
+fi
 rm -rf "$from0" "$cfg/from0.conf" "$cfg/from0.list" "$cfg/from0.bad" "$cfg/from0.dir"
 # A large batch must read the preview once, with directory counts and duplicates intact.
 batch=$dir/check0-batch
