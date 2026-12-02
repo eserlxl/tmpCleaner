@@ -1339,6 +1339,36 @@ for raw_file in "$raw_open" "$raw_root/closed" "$raw_root/static"; do
 done
 kill "$raw_pid"; wait "$raw_pid" 2>/dev/null || :
 forget_pid "$raw_pid"
+
+# The child inherits the listener in the same filesystem view and duplicates its descriptor.
+if command -v python3 >/dev/null; then
+	if ! TMPCLEANER_CONF=$cfg/raw.conf FIND_SHIM_ROOT=$raw_root python3 - "$here/tmpcleaner" "$raw_root/shared.sock" <<'PY'
+import os, socket, subprocess, sys
+cleaner, path = sys.argv[1:]
+os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(path)
+    listener.listen()
+    child = os.fork()
+    if child:
+        _, status = os.waitpid(child, 0)
+        sys.exit(status != 0)
+    with listener.dup():
+        output = subprocess.check_output(["sh", cleaner, "--print-holders0"])
+fields = output.split(b"\0")
+holders = [sorted(map(int, pids.split())) for name, pids in zip(fields[::2], fields[1::2])
+           if name == os.fsencode(path)]
+expected = sorted((os.getppid(), os.getpid()))
+if holders != [expected]:
+    sys.exit(f"{path}: expected one record with PIDs {expected}, got {holders}")
+PY
+	then
+		echo 'FAIL: --print-holders0 must report both PIDs once for an inherited listener'
+		fail=1
+	fi
+else
+	echo 'SKIP: shared socket holders (python3 is unavailable)'
+fi
 rm -rf "$raw_root" "$cfg/raw-tmp"
 
 # CLONE_THREAD without CLONE_FILES or CLONE_FS gives the worker its own
