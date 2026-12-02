@@ -1744,8 +1744,8 @@ prepare_check() {
 
 judge_check() {
 	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
-	verdict=0
-	CHECK0=$check0 DESCENDANTS=$scratch/check-descendants-sorted MOUNTS=$scratch/nested-mounts LC_ALL=C awk '
+	CHECK0=$check0 CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
+		MOUNTS=$scratch/nested-mounts LC_ALL=C awk '
 		FILENAME == ARGV[1] {
 			sub(/^<[0-9]+>/, "")
 			if ($0 !~ /"$/) next
@@ -1773,7 +1773,8 @@ judge_check() {
 			if (!removed) any_kept = 1
 		}
 		END {
-			if (!failed && any_kept && !checked_nested && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
+			if (failed) exit 2
+			if (any_kept && !checked_nested && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
 				if (contains_mount) {
 					while ((getline path < ENVIRON["MOUNTS"]) > 0) mounts[path] = 1
 					close(ENVIRON["MOUNTS"])
@@ -1787,9 +1788,14 @@ judge_check() {
 					break
 				}
 			}
-			if (!failed) exit any_kept
+			# Record the result only after the verdict scratch writes have succeeded.
+			if (fflush() != 0) exit 2
+			print any_kept + 0 > ENVIRON["CHECK_RESULT"]
+			if (close(ENVIRON["CHECK_RESULT"]) != 0) exit 2
 		}
-		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || verdict=$?
+		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || exit 2
+	IFS= read -r verdict < "$scratch/check-result" || exit 2
+	case "$verdict" in 0|1) ;; *) exit 2 ;; esac
 }
 
 unrelated_check_denials() {
@@ -1847,7 +1853,6 @@ unrelated_check_denials() {
 check_preview() {
 	check_status=0
 	preview=$(tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$1" 2>&1) || check_status=$?
-	# A failed write is an error, not a verdict: only awk's 0 and 1 may answer.
 	printf '%s\n' "$preview" > "$scratch/preview" || {
 		echo "${err_tag}tmpcleaner: cannot write the --check scratch file" >&2
 		refuse_check
@@ -1901,16 +1906,17 @@ if [ -n "$check$check0" ]; then
 			done < "$scratch/check0-resolved" > "$scratch/check-entries" || exit 2
 		fi
 		judge_check
-		case "$verdict" in 0|1) ;; *) exit 2 ;; esac
-		cat "$scratch/verdicts"
+		cat "$scratch/verdicts" || exit 2
 		exit "$verdict"
 	fi
 	nested_root=$(nested_mount_root "$check") || exit 2
 	prepare_check
 	judge_check
+	# A closed output pipe can signal the shell during a verdict printf.
+	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			printf 'would be removed: %s\n' "$shown"
+			printf 'would be removed: %s\n' "$shown" || exit 2
 			CHECK=$check SORTED=$scratch/sorted LC_ALL=C awk '
 				function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 				function literal_path(line, f, path, specifiers) {
@@ -1977,7 +1983,7 @@ if [ -n "$check$check0" ]; then
 						END { exit !found }
 					' "$scratch/markers"; then
 						mdir_shown=$(printf '%s' "$mdir" | LC_ALL=C tr '\001-\037\177' '[?*]')
-						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2
+						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2 || exit 2
 						break
 					fi
 				done
@@ -2167,7 +2173,7 @@ if [ -n "$check$check0" ]; then
 					} else if ((rule = keep_rule(path)) != "") print rule
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
 				}
-				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers")
+				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers") || exit 2
 			if [ -n "$nested_root" ]; then
 				case "$reason" in
 					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix') ;;
@@ -2256,7 +2262,7 @@ if [ -n "$check$check0" ]; then
 			if [ "$reason" = 'tmpcleaner: not old enough, or kept by a configuration rule' ] && [ -n "$descendant_reason" ]; then
 				reason=$descendant_reason
 			fi
-			printf '%s\n' "$reason" >&2
+			printf '%s\n' "$reason" >&2 || exit 2
 			if [ -n "$with_sources" ] && [ -n "$named_rule" ]; then
 				with_sources=1
 				configured_rules > "$scratch/rules-sources" || exit 2
@@ -2282,7 +2288,7 @@ if [ -n "$check$check0" ]; then
 					}
 				' "$scratch/rules-sources" >&2 || exit 2
 			fi
-			printf 'kept: %s\n' "$shown"
+			printf 'kept: %s\n' "$shown" || exit 2
 			exit 1
 			;;
 		*)

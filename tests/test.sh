@@ -334,6 +334,10 @@ if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
 fi
+if [ "\${AWK_SHIM_FULL_VERDICTS:-}" = 1 ] && [ "\${CHECK0:-}" = 1 ]; then
+	# Send only the verdict scratch writes to the full device.
+	exec > /dev/full
+fi
 if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
 	# Pass the scratch directory where the parser expects its second snapshot.
 	for arg do
@@ -2867,6 +2871,29 @@ if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	echo "FAIL: --check0 should exit 0 when all paths would be removed"
 	fail=1
 fi
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/olddir/f" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 > /dev/full 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ]; then
+	echo 'FAIL: --check0 must exit 2 when it cannot publish an all-removable batch'
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+	AWK_SHIM_FULL_VERDICTS=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
+	echo 'FAIL: --check0 must exit 2 with empty stdout when writing the verdict scratch file fails'
+	fail=1
+fi
+for target in "$dir/old.txt" "$dir/new.txt"; do
+	status=0
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$target" > /dev/full 2> "$cfg/check.err" || status=$?
+	if [ "$status" -ne 2 ]; then
+		echo "FAIL: --check must exit 2 when it cannot publish the verdict for $target"
+		fail=1
+	fi
+done
 # Broken and live leaf symlinks are judged by their own timestamps without disturbing atime.
 ln -s "$dir/missing-target" "$dir/broken-old.lnk"
 ln -s "$dir/old.txt" "$dir/live-old.lnk"
