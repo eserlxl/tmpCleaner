@@ -18,15 +18,15 @@ tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path
 in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: a held 1001-byte literal file must survive while its aged sibling is removed
-dot-root-refusal	if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")	if (0) refuse("cleanup root has a . or .. component")	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
-root-suppression	if (under(lexical, prefixes[i]) || under(canonical, prefixes[i])) next	if (0) next	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
+dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
+root-suppression	if (under(lexical, prefix) || under(canonical, prefix)) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 exclusion-parse-refusal	if [ "$keep_status" -ne 0 ]; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
 nested-mount-refusal	if (under(lexical, mounts[i]) || under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
 mount-parent	-regex "$mount_re" -prune -printf M	-false -prune -printf M	FAIL: checking the mount parent must keep it without reading foreign entries
 snapshot-mount	-regex "$snapshot_re" -prune	-false -prune	FAIL: a disappearance behind a mount must not enter either snapshot removal list
-after-walk-failure	elif [ ! -s "$scratch/after.complete" ]; then	elif false; then	FAIL: incomplete snapshots must withhold removal records (after:0, list=nul)
-removable0-forged-skip	$0 in forged { skipped++; next }	0 { skipped++; next }	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
+after-walk-failure	elif [ "$walk_state" = partial ]; then	elif false; then	FAIL: incomplete snapshots must withhold removal records (after:0, list=nul)
+removable0-forged-skip	$0 in forged {	0 {	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
 removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
 escape-fail-closed	escape_x_rules "$2" > "$3.z" || return 1	escape_x_rules "$2" > "$3.z" || :	FAIL: a failed exclusion escape must stop
 EOF
