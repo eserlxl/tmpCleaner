@@ -130,8 +130,10 @@ mkdir -p /tmp/qualify-keep
 printf 'kept-by-marker\n' > /tmp/qualify-keep/file
 printf 'kerberos-cache\n' > /tmp/krb5cc_qualify
 
-sleep 3
+# Keep the fresh control's mtime beyond the service timeout.
 printf 'fresh\n' > /tmp/qualify-fresh
+touch -m -d '+1 hour' /tmp/qualify-fresh
+sleep 3
 
 if [ -n "$svc_err" ]; then
 	:
