@@ -39,13 +39,20 @@ if ! build_out=$(aurgen --build-only local 2>&1); then
 	exit 1
 fi
 
+if ! pkglist=$(cd "$here/aur" && makepkg --packagelist); then
+	echo 'FAIL aurgen build: makepkg --packagelist failed in aur/' >&2
+	exit 1
+fi
+
 pkgfile=
-for candidate in $(cd "$here/aur" && makepkg --packagelist); do
+while IFS= read -r candidate; do
 	if [ -f "$candidate" ]; then
 		pkgfile=$candidate
 		break
 	fi
-done
+done <<EOF
+$pkglist
+EOF
 
 if [ -z "$pkgfile" ]; then
 	echo 'FAIL aurgen build: built package file not found via makepkg --packagelist in aur/' >&2

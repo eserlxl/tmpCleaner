@@ -7566,6 +7566,44 @@ fi
 rm -rf "$preview_root"
 preview_root=
 
+# Exercise package discovery up to the archive mount passed to docker run.
+qualify_root=$cfg/qualify-package
+archive="$qualify_root/Arch packages/linux-tmpcleaner.pkg.tar.zst"
+other_archive=$qualify_root/linux-tmpcleaner-debug.pkg.tar.zst
+mkdir -p "$qualify_root/bin" "$qualify_root/Arch packages"
+touch "$archive" "$other_archive"
+printf '#!/bin/sh\nexit 0\n' > "$qualify_root/bin/aurgen"
+cat > "$qualify_root/bin/makepkg" <<'SHIM'
+#!/bin/sh
+[ "$*" = --packagelist ] || exit 2
+printf '%s\n' "$MAKEPKG_LIST"
+exit "$MAKEPKG_STATUS"
+SHIM
+cat > "$qualify_root/bin/docker" <<'SHIM'
+#!/bin/sh
+case "$1" in
+	info|image) exit 0 ;;
+	run) printf '%s\n' "$@" > "$DOCKER_RUN_LOG"; exit 42 ;;
+	*) exit 1 ;;
+esac
+SHIM
+chmod +x "$qualify_root/bin/aurgen" "$qualify_root/bin/makepkg" "$qualify_root/bin/docker"
+qualify_package() {
+	PATH="$qualify_root/bin:$PATH" MAKEPKG_LIST=$1 MAKEPKG_STATUS=$2 DOCKER_RUN_LOG=$qualify_root/run \
+		sh "$here/tests/qualify-package.sh"
+}
+if qualify_package "$other_archive" 1 >/dev/null 2>&1 || [ -e "$qualify_root/run" ]; then
+	echo 'FAIL: package qualification must reject a failed package list before starting a container'
+	fail=1
+fi
+pkglist=$(printf '%s\n' "$archive.missing" "$archive" "$other_archive")
+status=0
+qualify_package "$pkglist" 0 >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 42 ] || ! grep -Fxq -- "$archive:/pkg/linux-tmpcleaner.pkg.tar:ro" "$qualify_root/run"; then
+	echo 'FAIL: package qualification must mount the first existing archive with its complete path'
+	fail=1
+fi
+
 # post_install text lives in aur/linux-tmpcleaner.install and is printed verbatim.
 # Its commands should match the AUR installation example.
 timer_unit=$(basename "$here/tmpcleaner.timer")
