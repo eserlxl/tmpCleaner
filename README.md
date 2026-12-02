@@ -23,12 +23,29 @@ files that running programs still use.
 
 ## Quick start
 
+The first preview shows what cleanup would remove. In the editor, remove
+suggestions for paths you want cleaned. The commands then preview the edited
+rules and start the timer if that preview succeeds. Cleanup can begin immediately.
+
 ```sh
-sudo tmpcleaner --dry-run                     # preview what a run would remove
-sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf # keep what you need, delete the rest
-sudo systemctl enable --now tmpcleaner.timer  # clean right away, then every 15 minutes
-sudo tmpcleaner --check /tmp/my-job/file      # ask whether one path would be removed
-journalctl -u tmpcleaner.service              # one summary line per run
+sudo tmpcleaner --dry-run && (
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo tmpcleaner --dry-run &&
+    sudo systemctl enable --now tmpcleaner.timer
+)
+```
+
+Check a single path or read the summary from each run.
+
+```sh
+sudo tmpcleaner --check /tmp/my-job/file
+journalctl -u tmpcleaner.service
 ```
 
 Every option is in the [command-line reference](docs/cli-reference.md).
@@ -42,16 +59,23 @@ keep what you need with `--suggest-exclusions`, then enable it as in the quick
 start.
 
 From a checkout, keep the shipped `tmpcleaner.conf` unedited, install (`make install`
-reloads systemd without enabling the timer), keep any needed paths under
+reloads systemd without enabling the timer), review the suggested exclusions under
 `/etc/tmpcleaner/tmpcleaner.conf.d/`, preview the installed configuration, and
 enable the timer when ready (or run `sudo make preview` beforehand to save a
 preview to `preview.txt`):
 
 ```sh
-sudo make install
-sudo /usr/local/bin/tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
-sudo /usr/local/bin/tmpcleaner --dry-run
-sudo systemctl enable --now tmpcleaner.timer
+sudo make install && (
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo /usr/local/bin/tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo /usr/local/bin/tmpcleaner --dry-run &&
+    sudo systemctl enable --now tmpcleaner.timer
+)
 ```
 
 To enable the timer during installation (the previous default), run

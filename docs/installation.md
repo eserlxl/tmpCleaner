@@ -20,13 +20,25 @@ git clone https://aur.archlinux.org/linux-tmpcleaner.git && cd linux-tmpcleaner 
 From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
 
 It conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
-The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically; preview what would be removed, keep what you need (or adjust `/etc/tmpcleaner/tmpcleaner.conf`), then enable the timer:
+The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically.
+
+You can adjust `/etc/tmpcleaner/tmpcleaner.conf` before the first preview.
+After generation succeeds, the commands append the suggested rules to
+`50-keep.conf` and open it in `sudoedit`. Remove suggestions for paths you
+want cleaned. The timer starts if the preview of the edited rules succeeds.
 
 ```sh
-sudo tmpcleaner --dry-run
-sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
-sudoedit /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf  # delete entries you do not want kept permanently
-sudo systemctl enable --now tmpcleaner.timer
+sudo tmpcleaner --dry-run && (
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo tmpcleaner --dry-run &&
+    sudo systemctl enable --now tmpcleaner.timer
+)
 ```
 
 On a running system the first cleanup starts as soon as the timer is enabled (the 5-minute boot delay has already passed), so put your exclusions in place before enabling it.
@@ -48,13 +60,20 @@ sudo make preview
 Add any needed exclusions under `/etc/tmpcleaner/tmpcleaner.conf.d/` or in `/etc/tmpcleaner/tmpcleaner.conf` *after* installing rather than editing `tmpcleaner.conf` in the source checkout (`make install` copies `tmpcleaner.conf` to both `/etc/tmpcleaner/tmpcleaner.conf` and `/etc/tmpcleaner/tmpcleaner.conf.default`, creates `/etc/tmpcleaner/tmpcleaner.conf.d`, installs the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, and reloads systemd without enabling the timer; keeping checkout `tmpcleaner.conf` unedited lets future upgrades detect local changes against `.default`; see [Configuration](configuration.md)), preview the installed configuration, and enable the timer when ready:
 
 ```sh
-sudo make install
-sudo /usr/local/bin/tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
-sudo /usr/local/bin/tmpcleaner --dry-run
-sudo systemctl enable --now tmpcleaner.timer
+sudo make install && (
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo /usr/local/bin/tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo /usr/local/bin/tmpcleaner --dry-run &&
+    sudo systemctl enable --now tmpcleaner.timer
+)
 ```
 
-As with the package, the first cleanup starts as soon as the timer is enabled on a running system. Edit `50-keep.conf` to remove any entries you do not want kept permanently before enabling the timer.
+In `sudoedit`, remove suggestions for paths you want cleaned. As with the package, the first cleanup starts as soon as the timer is enabled on a running system.
 
 To enable and start the timer during installation, install the default config first with `sudo make install-conf`, add any needed exclusions as drop-ins under `/etc/tmpcleaner/tmpcleaner.conf.d/`, and then pass `ENABLE_TIMER=1` (editing `/etc/tmpcleaner/tmpcleaner.conf` directly between those commands still preserves changes, but triggers a `.new` notice on `install`):
 

@@ -25,10 +25,18 @@ SOURCE_INSTALL_WARNING
 post_install() {
 	cat <<'AURGEN_MESSAGES'
 tmpcleaner: the timer is not enabled automatically.
-  Preview first: sudo tmpcleaner --dry-run
-  Keep paths:    sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
-                 then delete the rules for anything you do not need kept
-  Then enable:   sudo systemctl enable --now tmpcleaner.timer
+In the editor, remove suggestions for paths you want cleaned.
+sudo tmpcleaner --dry-run && (
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo tmpcleaner --dry-run &&
+    sudo systemctl enable --now tmpcleaner.timer
+)
 AURGEN_MESSAGES
 	warn_source_install
 }

@@ -6906,8 +6906,16 @@ rm -rf "$preview_root"
 preview_root=
 
 # post_install text lives in aur/linux-tmpcleaner.install and is printed verbatim.
-# It must name this tree's timer unit and still tell new users to preview, keep paths, then enable.
+# Its commands should match the AUR installation example.
 timer_unit=$(basename "$here/tmpcleaner.timer")
+install_steps=$(awk '
+	/^```sh$/ { block = ""; in_sh = 1; next }
+	in_sh && /^```$/ {
+		if (block ~ /--suggest-exclusions/) { printf "%s", block; exit }
+		in_sh = 0
+	}
+	in_sh { block = block $0 "\n" }
+' "$here/docs/installation.md")
 install_status=0
 install_out=$(awk '
 	/^post_install\(\)/ { post = 1; next }
@@ -6916,15 +6924,61 @@ install_out=$(awk '
 	msgs { print }
 ' "$here/aur/linux-tmpcleaner.install") || install_status=$?
 install_expected=$(printf '%s\n' \
-	"tmpcleaner: the timer is not enabled automatically." \
-	"  Preview first: sudo tmpcleaner --dry-run" \
-	"  Keep paths:    sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf" \
-	"                 then delete the rules for anything you do not need kept" \
-	"  Then enable:   sudo systemctl enable --now $timer_unit")
+	'tmpcleaner: the timer is not enabled automatically.' \
+	'In the editor, remove suggestions for paths you want cleaned.' \
+	"$install_steps")
 if [ "$install_status" -ne 0 ] || [ "$install_out" != "$install_expected" ]; then
-	echo "FAIL: post_install must name $timer_unit and print preview, keep-paths, and enable lines in order"
+	echo 'FAIL: post_install must print the documented AUR installation sequence'
 	fail=1
 fi
+
+# Run the documented commands with a scratch keep file and record each privileged step.
+install_keep=$cfg/install-keep.conf
+install_log=$cfg/install-steps.log
+mkdir "$cfg/install-tmp" "$cfg/install-bin"
+for install_tool in mktemp tee rm; do
+	ln -s "$(command -v "$install_tool")" "$cfg/install-bin/$install_tool"
+done
+run_install_steps() (
+	export PATH="$cfg/install-bin" TMPDIR="$cfg/install-tmp"
+	sudo() {
+		case "$*" in
+			'tmpcleaner --dry-run') echo preview >> "$install_log" ;;
+			'tmpcleaner --suggest-exclusions')
+				echo suggest >> "$install_log"
+				echo 'x /tmp/first'
+				[ "$suggest_status" -eq 0 ] || return "$suggest_status"
+				echo 'x /tmp/second' ;;
+			'tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf')
+				echo append >> "$install_log"
+				tee -a "$install_keep" ;;
+			"systemctl enable --now $timer_unit") echo enable >> "$install_log" ;;
+			*) return 2 ;;
+		esac
+	}
+	sudoedit() {
+		[ "$*" = /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf ] && echo review >> "$install_log"
+	}
+	eval "$install_steps"
+)
+for suggest_status in 1 0; do
+	: > "$install_log"
+	echo 'x /tmp/existing' > "$install_keep"
+	cp "$install_keep" "$cfg/install-keep.expected"
+	expected_steps=$(printf '%s\n' preview suggest)
+	if [ "$suggest_status" -eq 0 ]; then
+		printf '%s\n' 'x /tmp/first' 'x /tmp/second' >> "$cfg/install-keep.expected"
+		expected_steps=$(printf '%s\n' "$expected_steps" append review preview enable)
+	fi
+	status=0
+	run_install_steps >/dev/null || status=1
+	if [ "$status" -ne "$suggest_status" ] || ! cmp -s "$install_keep" "$cfg/install-keep.expected" ||
+		[ "$(cat "$install_log")" != "$expected_steps" ] ||
+		[ -n "$(find "$cfg/install-tmp" -mindepth 1 -print -quit)" ]; then
+		echo "FAIL: install instructions (suggestions rc=$suggest_status) must gate append, review, preview and enablement and remove the temporary file"
+		fail=1
+	fi
+done
 grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
 	echo "FAIL: aur/aurgen.install.yaml must pin systemd>=256 in depends"
 	fail=1

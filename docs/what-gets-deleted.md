@@ -135,11 +135,22 @@ the verdict on stdout and its exit status stay the same, as does `--check0`.
 
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades untouched ([configuration.md](configuration.md)).
-The following command appends candidate `x` rules for entries the next run
-would clean.
+Generate candidate `x` rules for entries the next run would clean. After
+generation succeeds, the commands append the suggestions to `50-keep.conf`
+and open it for review. Keep the rules for paths you want to protect, then
+save and exit to preview the result.
 
 ```sh
-sudo tmpcleaner --suggest-exclusions | sudo tee -a /etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+(
+  keep_conf=/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf
+  keep_tmp=$(mktemp) || exit 1
+  trap 'rm -f -- "$keep_tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  sudo tmpcleaner --suggest-exclusions > "$keep_tmp" &&
+    sudo tee -a "$keep_conf" < "$keep_tmp" > /dev/null &&
+    sudoedit "$keep_conf" &&
+    sudo tmpcleaner --dry-run
+)
 ```
 
 With the shipped rule, each suggestion covers a top-level entry in `/tmp`.
@@ -150,13 +161,9 @@ block for `/tmp/build`. When an aged `r` or `R` rule would remove its own
 target, the command prints that rule on stderr. Edit the named cleanup rule
 to keep the target itself.
 
-Edit `/etc/tmpcleaner/tmpcleaner.conf.d/50-keep.conf` and delete the blocks
-you do not want kept. Run `sudo tmpcleaner --dry-run` again to check your
-selection. The pipeline appends suggestions, so you can run it again when
-younger entries age or files in use are released.
-
-The next run reads it; nothing needs reloading. Package upgrades keep an edited
-config (pacman writes new defaults to `.pacnew`, `make install` to
+You can repeat these steps when younger entries age or files in use are
+released. The next run reads `50-keep.conf` directly. Package upgrades keep
+an edited config (pacman writes new defaults to `.pacnew`, `make install` to
 `tmpcleaner.conf.new`).
 
 To protect a path from the distribution's own cleaner too, put the same line in
