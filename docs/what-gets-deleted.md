@@ -29,6 +29,10 @@ A directory's access time is ignored, because merely listing a directory
 (`ls`, a `--dry-run` preview) can renew it. An empty directory created less
 than 12 hours ago has a recent status-change time. It stays even if an archive
 restored an old modification time and the filesystem has no birth time.
+The same rule delays directories that cleanup empties: after removing entries,
+systemd-tmpfiles restores the directory's modification time, which renews its
+status-change time. The emptied directory goes about 12 hours after the last
+removal inside it, not in the same run.
 
 12 hours is the shipped age. `TMPCLEANER_AGE` and the opt-in pressure mode
 change it; see [configuration.md](configuration.md).
