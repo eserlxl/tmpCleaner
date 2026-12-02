@@ -6,13 +6,10 @@
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
 unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM
-here=$(cd "$(dirname "$0")/.." && pwd)
+here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
-shimdir=
 dir2=
-confdir=
-staged=
 pids=
 bindpoint=
 detachpoint=
@@ -27,16 +24,42 @@ suggest_kept=
 lowscratch=
 failscratch=
 preview_root=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$shimdir" "$dir2" "$confdir" "$staged" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 dir=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
-# Fixture configs live in a private directory, never at a guessable /tmp path.
-cfg=$(mktemp -d)
+can_execute() { "$@" >/dev/null 2>&1; }
+# The PATH shims and compiled helpers need a private directory that permits exec.
+for base in "${TMPDIR:-}" /tmp /var/tmp "${XDG_RUNTIME_DIR:-}" /dev/shm "${HOME:-}"; do
+	[ -n "$base" ] || continue
+	base=$(realpath -e -- "$base" 2>/dev/null) || continue
+	case "$base" in "$here"|"$here"/*) continue ;; esac
+	cfg=$(mktemp -d -- "$base/tmpcleaner-tools.XXXXXX" 2>/dev/null) || continue
+	if printf '#!/bin/sh\nexit 0\n' > "$cfg/probe" && chmod +x "$cfg/probe" &&
+		can_execute "$cfg/probe"; then
+		rm "$cfg/probe"
+		break
+	fi
+	rm -rf -- "$cfg"
+	cfg=
+done
+[ -n "$cfg" ] || { echo 'FAIL: cannot create executable temporary files for fixture tools'; exit 1; }
 conf=$cfg/conf
-shimdir=$(mktemp -d)
+shimdir=$cfg/bin
+mkdir "$shimdir"
+
+outside_tmpdir() {
+	for base in /var/tmp /dev/shm "${TMPDIR:-}" "${XDG_RUNTIME_DIR:-}" "$cfg"; do
+		[ -n "$base" ] || continue
+		base=$(realpath -e -- "$base" 2>/dev/null) || continue
+		case "$base" in /tmp|/tmp/*|"$here"|"$here"/*) continue ;; esac
+		mktemp -d -- "$base/$1.XXXXXX" 2>/dev/null && return 0
+	done
+	echo 'FAIL: cannot create a temporary fixture outside /tmp' >&2
+	return 1
+}
 
 forget_pid() {
 	remaining_pids=
@@ -440,10 +463,6 @@ mkdir -p "${ghostly%/*}"
 touch "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
 old "$star" "$glob" "$bs" "$newline" "$carriage" "$tabbed" "$quote" "$dir/weirdX" "$forged" "$ghostly"
 
-# Long-running jobs: one holds files open, one works inside a directory,
-# one is an executable started from the directory, one memory-maps a file.
-cp /usr/bin/sleep "$dir"
-"$dir/sleep" infinity & pids="$pids $!"
 # Sockets listening in another network namespace, which systemd-tmpfiles
 # cannot see, are still reached through their paths: one with a newline in
 # its name, one bound through ".." and one through a bind mount outside /tmp
@@ -459,7 +478,7 @@ forged="$dir/f
 binder='mount --bind "$1/sockdir" "$2"
 MOUNTPOINT=$2 MARKER=$6 exec python3 "$3" "$1/sock" "$4" "$5" "$2/s" "/var/..$1/dotsock"'
 if command -v python3 >/dev/null && unshare -rmn true 2>/dev/null; then
-	sockalias=$(mktemp -d /var/tmp/tmpcleaner-sock.XXXXXX)
+	sockalias=$(outside_tmpdir tmpcleaner-sock)
 	# The forged line holds slashes, so the forging name needs real directories.
 	mkdir -p "$dir/sockdir" "${forged%/*}"
 	# A directory: its type is one word, like "socket", in stat's output.
@@ -593,21 +612,66 @@ utf8="$dir/u$(printf '\377') x"
 touch "$utf8"
 old "$utf8"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
-sleep infinity < "$utf8" & pids="$pids $!"
+sleep infinity < "$utf8" & utf8_pid=$!
+pids="$pids $utf8_pid"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
 sleep infinity < "$dir/open a%b.txt" 3<"$star" 4<"$glob" 5<"$bs" 6<"$newline" 7<"$carriage" 8<"$tabbed" 9<"$quote" & held_pid=$!
 pids="$pids $held_pid"
 (cd "$dir/workdir" && exec sleep infinity) & workdir_pid=$!
 pids="$pids $workdir_pid"
-libm=$(ldconfig -p | awk '/libm\.so\.6/ { print $NF; exit }')
-cp "$libm" "$dir"
-LD_PRELOAD="$dir/libm.so.6" sleep infinity & pids="$pids $!"
+
+exe_pid=
+cp /usr/bin/sleep "$dir/sleep"
+if can_execute "$dir/sleep" 0; then
+	"$dir/sleep" infinity & exe_pid=$!
+	pids="$pids $exe_pid"
+else
+	rm "$dir/sleep"
+	echo 'SKIP: executable protection (/tmp does not permit executing the copied sleep)'
+fi
+
+# A data mapping works on noexec mounts. Close even Python's duplicate fd so
+# descriptor protection alone cannot keep the mapped file.
+map_source=
+map_pid=
+if command -v python3 >/dev/null; then
+	map_source=$cfg/map-data
+	printf 'mapped data\n' > "$map_source"
+	cat > "$cfg/hold-map" <<'PY'
+#!/usr/bin/env python3
+import mmap, os, signal, sys
+with open(sys.argv[1], "rb") as source:
+    region = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+signal.pause()
+PY
+elif [ -n "$exe_pid" ]; then
+	# Keep the library mapping case on executable mounts without Python.
+	map_source=$(ldconfig -p 2>/dev/null | awk '/libm\.so\.6/ { print $NF; exit }')
+	cat > "$cfg/hold-map" <<'SH'
+#!/bin/sh
+LD_PRELOAD=$1 exec sleep infinity
+SH
+fi
+if [ -f "$map_source" ]; then
+	chmod +x "$cfg/hold-map"
+	cp "$map_source" "$dir/mapped"
+	"$cfg/hold-map" "$dir/mapped" & map_pid=$!
+	pids="$pids $map_pid"
+else
+	echo 'SKIP: mapping protection (need python3 or a loadable libm under /tmp)'
+fi
+
+has_mapping() {
+	# The pathname starts at the first slash and may contain spaces or backslashes.
+	sed 's|^[^/]*||' "$1" 2>/dev/null | grep -Fxq -- "$2"
+}
 waited=0
-until [ -n "$(find /proc/[0-9]*/cwd -maxdepth 0 -lname "$dir/workdir" 2>/dev/null)" ] && \
-      [ -n "$(find /proc/[0-9]*/fd -maxdepth 1 -lname "$dir/open a%b.txt" 2>/dev/null)" ] && \
-      [ -n "$(find /proc/[0-9]*/fd -maxdepth 1 -lname "$utf8" 2>/dev/null)" ] && \
-      [ -n "$(find /proc/[0-9]*/exe -maxdepth 0 -lname "$dir/sleep" 2>/dev/null)" ] && \
-      [ -n "$(find /proc/[0-9]*/map_files -maxdepth 1 -lname "$dir/libm.so.6" 2>/dev/null)" ]; do
+until [ "/proc/$workdir_pid/cwd" -ef "$dir/workdir" ] &&
+      [ "/proc/$held_pid/fd/0" -ef "$dir/open a%b.txt" ] &&
+      [ "/proc/$utf8_pid/fd/0" -ef "$utf8" ] &&
+      { [ -z "$exe_pid" ] || [ "/proc/$exe_pid/exe" -ef "$dir/sleep" ]; } &&
+      { [ -z "$map_pid" ] || has_mapping "/proc/$map_pid/maps" "$dir/mapped"; }; do
 	if [ "$waited" -ge 100 ]; then
 		echo "FAIL: timed out waiting for background jobs"
 		exit 1
@@ -615,12 +679,12 @@ until [ -n "$(find /proc/[0-9]*/cwd -maxdepth 0 -lname "$dir/workdir" 2>/dev/nul
 	waited=$((waited + 1))
 	sleep 0.1
 done
-old "$dir/sleep"
-old "$dir/libm.so.6"
+[ -z "$exe_pid" ] || old "$dir/sleep"
+[ -z "$map_pid" ] || old "$dir/mapped"
 
 # A process confined to a root under /tmp protects files outside its cwd.
 rootfs_running=0
-if unshare -rm true 2>/dev/null; then
+if [ -n "$exe_pid" ] && unshare -rm true 2>/dev/null; then
 	mkdir -p "$dir/rootfs/bin" "$dir/rootfs/data"
 	cp /usr/bin/sleep /usr/bin/env "$dir/rootfs/bin"
 	ldd /usr/bin/sleep /usr/bin/env |
@@ -646,31 +710,44 @@ if unshare -rm true 2>/dev/null; then
 	done
 	rootfs_running=1
 else
-	echo "SKIP: rootfs protection (unshare -r is not permitted or unavailable)"
+	echo 'SKIP: chroot executable fixture (needs executable /tmp and unshare -rm)'
 fi
 
 # The same files reached through a bind mount outside /tmp stay protected.
 bind_running=0
 if unshare -rm true 2>/dev/null; then
-	bindpoint=$(mktemp -d '/var/tmp/tmpcleaner-test\040.XXXXXX')
+	bindpoint=$(outside_tmpdir 'tmpcleaner-test\040')
 	mkdir -p "$dir/work/cwd"
-	# Copy from the originals: reading $dir/sleep or $dir/libm.so.6 would renew
-	# their access time and hide whether the direct cases are really protected.
-	cp /usr/bin/sleep "$libm" "$dir/work"
 	touch "$dir/work/f" "$dir/work/unused" "$dir/work/cwd/f"
-	# shellcheck disable=SC2016 # $1 and $2 are expanded by the inner sh
-	unshare -rm sh -ec '
-		mount --bind "$1/work" "$2"
-		cd "$2/cwd"
-		LD_PRELOAD="$2/libm.so.6" exec "$2/sleep" infinity < "$2/f"
-	' sh "$dir" "$bindpoint" &
+	via_bind() {
+		# shellcheck disable=SC2016 # the inner shell enters the bind mount
+		exec unshare -rm sh -ec '
+			mount --bind "$1" "$2"
+			cd "$2/cwd"
+			exec 0< "$2/f"
+			shift 2
+			exec "$@"
+		' sh "$dir/work" "$bindpoint" "$@"
+	}
+	bind_sleep=/usr/bin/sleep
+	if [ -n "$exe_pid" ]; then
+		cp /usr/bin/sleep "$dir/work/sleep"
+		bind_sleep=$bindpoint/sleep
+	fi
+	via_bind "$bind_sleep" infinity &
 	bind_pid=$!
 	pids="$pids $bind_pid"
+	if [ -n "$map_pid" ]; then
+		# Reading the direct fixture would refresh its access time.
+		cp "$map_source" "$dir/work/mapped"
+		via_bind "$cfg/hold-map" "$bindpoint/mapped" & bind_map_pid=$!
+		pids="$pids $bind_map_pid"
+	fi
 	waited=0
-	until [ "$(readlink "/proc/$bind_pid/fd/0" 2>/dev/null)" = "$bindpoint/f" ] && \
-	      [ "$(readlink "/proc/$bind_pid/cwd" 2>/dev/null)" = "$bindpoint/cwd" ] && \
-	      [ "$(readlink "/proc/$bind_pid/exe" 2>/dev/null)" = "$bindpoint/sleep" ] && \
-	      readlink /proc/"$bind_pid"/map_files/* 2>/dev/null | grep -Fxq "$bindpoint/libm.so.6"; do
+	until [ "$(readlink "/proc/$bind_pid/fd/0" 2>/dev/null)" = "$bindpoint/f" ] &&
+	      [ "$(readlink "/proc/$bind_pid/cwd" 2>/dev/null)" = "$bindpoint/cwd" ] &&
+	      { [ -z "$exe_pid" ] || [ "$(readlink "/proc/$bind_pid/exe" 2>/dev/null)" = "$bind_sleep" ]; } &&
+	      { [ -z "$map_pid" ] || has_mapping "/proc/$bind_map_pid/maps" "$bindpoint/mapped"; }; do
 		if [ "$waited" -ge 100 ]; then
 			echo "FAIL: timed out waiting for bind-mounted process"
 			exit 1
@@ -678,8 +755,9 @@ if unshare -rm true 2>/dev/null; then
 		waited=$((waited + 1))
 		sleep 0.1
 	done
-	old "$dir/work/f" "$dir/work/unused" "$dir/work/cwd/f" \
-	    "$dir/work/sleep" "$dir/work/libm.so.6" "$dir/work/cwd" "$dir/work"
+	old "$dir/work/f" "$dir/work/unused" "$dir/work/cwd/f" "$dir/work/cwd" "$dir/work"
+	[ -z "$exe_pid" ] || old "$dir/work/sleep"
+	[ -z "$map_pid" ] || old "$dir/work/mapped"
 	bind_running=1
 else
 	echo "SKIP: bind-mount protection (unshare -rm is not permitted or unavailable)"
@@ -688,7 +766,7 @@ fi
 # An open fd survives a lazy unmount, but its alias leaves the mount table.
 detached_running=0
 if unshare -rm true 2>/dev/null; then
-	detachpoint=$(mktemp -d '/var/tmp/tmpcleaner-test\040.XXXXXX')
+	detachpoint=$(outside_tmpdir 'tmpcleaner-test\040')
 	mkdir "$dir/detached"
 	touch "$dir/detached/f"
 	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
@@ -1101,7 +1179,7 @@ if [ "$bind_running" = 1 ]; then
 	status=0
 	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
 	# The script is copied first: the new tmpfs hides it when the tree lies in /tmp (a makepkg build dir).
-	TMPDIR=$bindpoint unshare -rm sh -c '
+	TMPDIR=$bindpoint PATH=${PATH#*:} unshare -rm sh -c '
 		cp "$1" "$TMPDIR/tmpcleaner" && set -- "$TMPDIR/tmpcleaner"
 		mount -t tmpfs -o size=64k,nr_inodes=16 tmpfs /tmp || exit 97
 		touch /tmp/stale
@@ -1139,7 +1217,7 @@ if [ "$bind_running" = 1 ]; then
 	# Stage both scripts before the mount hides anything under /tmp.
 	cp "$here/tmpcleaner" "$shimdir/sort" "$shmdir/"
 	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
-	(unset TMPDIR; unshare -rm sh -c '
+	(unset TMPDIR; PATH=${PATH#*:} unshare -rm sh -c '
 		mount -t tmpfs -o size=64k,nr_inodes=128 tmpfs /tmp || exit 97
 		mkdir /tmp/bin && cp "$1/sort" /tmp/bin/ || exit 1
 		touch /tmp/stale
@@ -3606,9 +3684,7 @@ if printf '%s\n' "$filter_rules" | grep -Eq '^[DevqQCRf] ' ||
 	fail=1
 fi
 # Outside fixtures are never passed to a real cleanup backend, even if validation regresses.
-scope_base=$here
-case "$scope_base" in /tmp|/tmp/*) scope_base=/dev/shm ;; esac
-scope_outside=$(mktemp -d "$scope_base/.tmpcleaner-scope.XXXXXX")
+scope_outside=$(outside_tmpdir tmpcleaner-scope)
 printf 'untouched\n' > "$scope_outside/sentinel"
 ln -s "$scope_outside" "$filter_root/outside"
 for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/glob*" \
@@ -3686,9 +3762,7 @@ if [ "$status" -ne 0 ] || [ ! -e "$dropin_root/kept" ] || [ -e "$dropin_root/rem
 	echo 'FAIL: drop-in x rule in 50-keep.conf must keep an old file while other old files are cleaned'
 	fail=1
 fi
-scope_base=$here
-case "$scope_base" in /tmp|/tmp/*) scope_base=/dev/shm ;; esac
-scope_outside=$(mktemp -d "$scope_base/.tmpcleaner-dropin.XXXXXX")
+scope_outside=$(outside_tmpdir tmpcleaner-dropin)
 printf 'untouched\n' > "$scope_outside/sentinel"
 printf 'd %s - - - amM:12h\n' "$scope_outside" > "$cfg/conf.d/70-outside.conf"
 for dropin_mode in real dry check rules raw; do
@@ -4327,14 +4401,13 @@ if [ "$check_out" != "would be removed: $dir/e?[2Jx" ]; then
 	fail=1
 fi
 rm -f -- "$dir/${esc_name:?}"
-cp /usr/bin/sleep "$dir/ctrlparent/$ctrl_name"
-# cp keeps the mode of the existing fixture file, which is not executable.
-chmod u+x "$dir/ctrlparent/$ctrl_name"
-"$dir/ctrlparent/$ctrl_name" infinity < "$dir/ctrlparent/$ctrl_name" &
+cp /usr/bin/sleep "$cfg/$ctrl_name"
+"$cfg/$ctrl_name" infinity < "$dir/ctrlparent/$ctrl_name" &
 ctrl_comm_pid=$!
 pids="$pids $ctrl_comm_pid"
 waited=0
-until [ "$(readlink "/proc/$ctrl_comm_pid/fd/0" 2>/dev/null)" = "$dir/ctrlparent/$ctrl_name" ]; do
+until [ "/proc/$ctrl_comm_pid/exe" -ef "$cfg/$ctrl_name" ] &&
+      [ "/proc/$ctrl_comm_pid/fd/0" -ef "$dir/ctrlparent/$ctrl_name" ]; do
 	if [ "$waited" -ge 100 ]; then
 		echo "FAIL: timed out waiting for control-byte comm holder"
 		exit 1
@@ -5802,7 +5875,9 @@ kept freshdir
 kept "*"; kept "we[i]rd?"; kept "back\\slash*"; kept "new${nl}line"
 kept "c${cr}d"; kept "t${tab}b"; kept "q\"uote"
 kept new.txt; kept krb5cc_1000; kept distro-auth; kept "quoted dir/f"; kept "quoted dir"; kept .X11-unix/X0; kept .X0-lock; kept systemd-private-abc/tmp/f
-kept "open a%b.txt"; kept workdir/f; kept sleep; kept libm.so.6; kept "${utf8#"$dir"/}"
+kept "open a%b.txt"; kept workdir/f; kept "${utf8#"$dir"/}"
+[ -z "$exe_pid" ] || kept sleep
+[ -z "$map_pid" ] || kept mapped
 if [ "$sock_running" = 1 ]; then
 	kept sock; kept "${nlsock#"$dir"/}"; kept sockdir/s; kept dotsock; gone victim/f
 fi
@@ -5822,7 +5897,9 @@ if [ "$rootfs_running" = 1 ]; then
 	kept rootfs/data/state
 fi
 if [ "$bind_running" = 1 ]; then
-	kept work; kept work/f; kept work/cwd/f; kept work/sleep; kept work/libm.so.6
+	kept work; kept work/f; kept work/cwd/f
+	[ -z "$exe_pid" ] || kept work/sleep
+	[ -z "$map_pid" ] || kept work/mapped
 	gone work/unused
 	# Aliases at /tmp paths and nested binds must protect only the backing file.
 	for mode in direct nested; do
@@ -6724,7 +6801,7 @@ fi
 
 # The three-way config upgrade that decides whether a reinstall keeps or replaces
 # an admin's exclusions.
-confdir=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
+confdir=$(mktemp -d "$cfg/install-conf.XXXXXX")
 confsource=$confdir/source
 confdest="$confdir/stage safe"
 confpath="$confdest/target [safe]"
@@ -6946,7 +7023,7 @@ rm -rf "$confdir"
 
 # Staged install (package build): honors DESTDIR, PREFIX and UNITDIR, rewrites
 # ExecStart in the installed unit, and never invokes systemctl.
-staged=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
+staged=$(mktemp -d "$cfg/install.XXXXXX")
 staged_dest="$staged/root safe"
 staged_units="/usr/lib/systemd units"
 mkdir "$staged/fakes"
