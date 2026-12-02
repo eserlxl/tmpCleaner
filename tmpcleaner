@@ -2311,6 +2311,52 @@ function on_mount(path) {
 	do { if (path in mounts) return 1 } while (sub(/\/[^/]*$/, "", path))
 	return 0
 }'
+# Read both NUL-delimited snapshots before interpreting the preview one line at a time.
+removable_preview_awk="$preview_entries_awk"'
+function fragments(path, lines, n, i) {
+	n = split(path, lines, "\n")
+	forged["Would remove \"" lines[1]] = 1
+	forged["Would remove directory \"" lines[1]] = 1
+	for (i = 2; i < n; i++) forged[lines[i]] = 1
+	forged[lines[n] "\""] = 1
+	# Direct removals by aged r/R rules can end with a period.
+	if (suggesting) forged[lines[n] "\"."] = 1
+}
+BEGIN { RS = "\0"; suggesting = (mode == "--suggest-exclusions") }
+FILENAME == ARGV[1] || FILENAME == ARGV[2] {
+	if (FILENAME == ARGV[1]) inventory($0)
+	if (index($0, "\n")) fragments(substr($0, 3))
+	next
+}
+# Each line of a removal message has info priority, including lines inside a name.
+# Debug messages may mention names outside the cleanup roots.
+suggesting && match($0, /^<([0-9]+)>/, priority) {
+	if (priority[1] % 8 != 6) next
+	$0 = substr($0, RLENGTH + 1)
+}
+suggesting && !/^Would remove (directory )?"/ { next }
+$0 in forged { skipped++; next }
+suggesting {
+	sub(/"\.$/, "\"")
+	if ($0 !~ /"$/) { unverified++; next }
+}
+/^Would remove (directory )?"/ && /"$/ {
+	directory = (index($0, "Would remove directory \"") == 1)
+	start = directory ? 25 : 15
+	path = substr($0, start, length($0) - start)
+	if (!(path in before)) {
+		if (suggesting && !on_mount(path)) unverified++
+	} else if (directory) dirs[path] = 1
+	else files[path] = 1
+}
+END {
+	for (path in before) {
+		if ((path in files) || (path in dirs)) continue
+		block_parents(path)
+	}
+	if (skipped) printf "%stmpcleaner: %s skipped %d preview line(s) that a name with a newline could have forged\n", ENVIRON["WARN_TAG"], mode, skipped > "/dev/stderr"
+	if (unverified) printf "%stmpcleaner: %s skipped %d preview line(s) whose path could not be verified against the pre-preview snapshot\n", ENVIRON["WARN_TAG"], mode, unverified > "/dev/stderr"
+}'
 breakdown_awk='
 function track(path, size, rest, slash, key) {
 	if (index(path, "/tmp/") != 1) return
@@ -2440,47 +2486,55 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	snapshot_roots "$@"
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
-	snapshot "$scratch/before" "$sizes_file"
 	# X rules can inherit an age and start a separate walk at each glob match.
 	# Let tmpfiles expand those rules and report the directory of each walk.
 	if grep -q '^[[:space:]]*X' "$scratch/keep-rules"; then
 		tmpfiles_log_level=debug
 	fi
-	# Stream the preview to scratch and check its write independently of the backend status.
-	if ! {
-		status=0
-		parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
-		printf '%s\n' "$status" > "$scratch/preview-status"
-	} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
-		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
-		exit "$errstatus"
-	fi
-	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-		cat "$scratch/preview" >&2
-		exit "$errstatus"
-	fi
-	if [ "$tmpfiles_log_level" = debug ]; then
-		# An X with its own age can clean beyond the literal snapshot roots.
-		# Only widen the inventory to /tmp when such a walk actually ran.
+	tmpfiles_log_target=console-prefixed
+	while :; do
+		snapshot "$scratch/before" "$sizes_file"
+		# Stream the preview to scratch and check its write independently of the backend status.
+		if ! {
+			status=0
+			parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
+			printf '%s\n' "$status" > "$scratch/preview-status"
+		} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
+			echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
+			exit "$errstatus"
+		fi
+		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+			LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
+			exit "$errstatus"
+		fi
+		[ "$tmpfiles_log_level" = debug ] || break
+		# If an X walked outside the snapshot roots, rerun the preview with a
+		# wider pre-preview snapshot. Only the final preview supplies suggestions.
 		extra_root=$(SUGGEST_ROOTS=$scratch/suggest-roots LC_ALL=C awk '
 			FILENAME == ARGV[1] { gsub(/\/+/, "/"); sub(/\/$/, ""); walked[$0] = 1; next }
+			match($0, /^<([0-9]+)>/, priority) {
+				if (priority[1] % 8 != 7) next
+				$0 = substr($0, RLENGTH + 1)
+			}
 			/^Cleanup threshold for directory "/ {
 				root = $0
 				sub(/^Cleanup threshold for directory "/, "", root)
 				if (!sub(/" is [^"]*$/, "", root) || (root != "/tmp" && index(root, "/tmp/") != 1)) next
-				printf "%s%c%c", root, 0, 0 >> ENVIRON["SUGGEST_ROOTS"]
+				roots[root] = 1
 				while (!(root in walked) && sub(/\/[^/]*$/, "", root)) {}
 				if (!(root in walked)) extra = 1
 			}
-			END { if (extra) print "/tmp" }
+			END {
+				if (extra) print "/tmp"
+				else for (root in roots) printf "%s%c%c", root, 0, 0 >> ENVIRON["SUGGEST_ROOTS"]
+			}
 		' "$scratch/roots" "$scratch/preview") || exit "$errstatus"
-		if [ -n "$extra_root" ]; then
-			printf '%s\n' "$extra_root" >> "$scratch/roots"
-			snapshot "$scratch/before" "$sizes_file"
-		fi
-	fi
-	ROOTS=$scratch/suggest-roots BEFORE=$scratch/before COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
-		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk "$preview_entries_awk"'
+		[ -n "$extra_root" ] || break
+		printf '%s\n' "$extra_root" >> "$scratch/roots"
+	done
+	snapshot "$scratch/after-preview"
+	ROOTS=$scratch/suggest-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
+		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk -v mode=--suggest-exclusions "$removable_preview_awk"'
 	function suggest(path, size, parent, child, rule) {
 		if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) return
 		if (path in direct) {
@@ -2501,7 +2555,6 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 	}
 	BEGIN {
-		RS = "\0"
 		roots_file = ENVIRON["ROOTS"]
 		while ((got = (getline root < roots_file)) > 0) {
 			if ((getline rule < roots_file) != 1) exit 1
@@ -2509,7 +2562,6 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			if (rule ~ /^[[:space:]]*[rR]/ && !(root in direct)) direct[root] = rule
 		}
 		if (got < 0 || close(roots_file) != 0) exit 1
-		load_before(ENVIRON["BEFORE"])
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") {
 			while ((getline record < sizes_file) > 0) {
@@ -2519,25 +2571,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			}
 			close(sizes_file)
 		}
-		RS = "\n"
-	}
-	# Direct removals by aged r/R rules end with a period.
-	/^Would remove / { sub(/"\.$/, "\"") }
-	/^Would remove directory "/ && /"$/ {
-		path = substr($0, 25, length($0) - 25)
-		dirs[path] = 1
-		next
-	}
-	/^Would remove "/ && /"$/ {
-		path = substr($0, 15, length($0) - 15)
-		files[path] = 1
-		next
 	}
 	END {
-		for (path in before) {
-			if ((path in files) || (path in dirs)) continue
-			block_parents(path)
-		}
 		for (path in files) suggest(path, sizes[path])
 		for (path in dirs) if (!(path in blocked)) suggest(path, 0)
 		by_bytes = (ENVIRON["TOP"] == "bytes")
@@ -2566,7 +2601,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 		if (close(comments) != 0 || close(paths) != 0) exit 1
 	}
-	' "$scratch/preview" &&
+	' "$scratch/before" "$scratch/after-preview" 'RS=\n' "$scratch/preview" &&
 		escape_x_rules "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
 		COMMENTS=$scratch/suggest-comments RULES=$scratch/suggest-rules LC_ALL=C awk '
 			BEGIN {
@@ -2628,49 +2663,12 @@ for arg do
 				}
 			' "$scratch/rules" || :
 			snapshot "$scratch/after-preview"
-			BEFORE=$scratch/before AFTER=$scratch/after-preview WARN_TAG=$warn_tag LC_ALL=C awk "$preview_entries_awk"'
-			function fragments(path, lines, n, i) {
-				n = split("Would remove \"" path "\"", lines, "\n")
-				for (i = 1; i <= n; i++) forged[lines[i]] = 1
-				n = split("Would remove directory \"" path "\"", lines, "\n")
-				for (i = 1; i <= n; i++) forged[lines[i]] = 1
-			}
-			function load(file, keep, record, path) {
-				while ((getline record < file) > 0) {
-					if (length(record) <= 2) continue
-					path = substr(record, 3)
-					if (keep) inventory(record)
-					if (index(path, "\n")) fragments(path)
-				}
-				close(file)
-			}
-			BEGIN {
-				RS = "\0"
-				load(ENVIRON["BEFORE"], 1)
-				load(ENVIRON["AFTER"], 0)
-				RS = "\n"
-			}
-			$0 in forged { skipped++; next }
-			/^Would remove directory "/ && /"$/ {
-				path = substr($0, 25, length($0) - 25)
-				if (path in before) dirs[path] = 1
-				next
-			}
-			/^Would remove "/ && /"$/ {
-				path = substr($0, 15, length($0) - 15)
-				if (path in before) files[path] = 1
-				next
-			}
+			WARN_TAG=$warn_tag LC_ALL=C awk -v mode="$arg" "$removable_preview_awk"'
 			END {
-				for (path in before) {
-					if ((path in files) || (path in dirs)) continue
-					block_parents(path)
-				}
 				for (path in files) printf "%s%c", path, 0
 				for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0
-				if (skipped) printf "%stmpcleaner: --print-removable0 skipped %d preview line(s) that a name with a newline could have forged\n", ENVIRON["WARN_TAG"], skipped > "/dev/stderr"
 			}
-			' "$scratch/stderr" > "$scratch/removable" || exit "$errstatus"
+			' "$scratch/before" "$scratch/after-preview" 'RS=\n' "$scratch/stderr" > "$scratch/removable" || exit "$errstatus"
 			LC_ALL=C sort -zu -T "$scratch" "$scratch/removable" || exit "$errstatus"
 			exit "$status"
 		fi

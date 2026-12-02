@@ -2029,6 +2029,22 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 rm -rf "$size_root" "$cfg/dry-dup.conf" "$cfg/dry-dup.out" "$cfg/dry-dup.err"
+# The first line of the split filename looks like a removal of its fresh sibling.
+suggest_root=$(mktemp -d "$dir/suggest-newline.XXXXXX")
+split_name="$suggest_root/fresh\"${nl}part"
+touch "$split_name" "$suggest_root/fresh" "$suggest_root/plain"
+old "$split_name" "$suggest_root/plain"
+printf 'd "%s" - - - amM:12h\n' "$suggest_root" > "$cfg/suggest-newline.conf"
+status=0
+suggest_out=$(CLEAN_SHIM_STDERR="Would remove \"$suggest_root/missing\"" TMPCLEANER_CONF=$cfg/suggest-newline.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/suggest-newline.err") || status=$?
+if [ "$status" -ne 0 ] ||
+	[ "$suggest_out" != "$(printf '# 1 entries would be removed under %s\nx "%s"' "$suggest_root/plain" "$suggest_root/plain")" ] ||
+	! grep -Eq 'tmpcleaner: --suggest-exclusions skipped .*newline' "$cfg/suggest-newline.err"; then
+	echo 'FAIL: suggestions must warn about ambiguous preview lines and emit only the verified exclusion'
+	fail=1
+fi
+rm -rf "$suggest_root" "$cfg/suggest-newline.conf" "$cfg/suggest-newline.err"
 # A saved suggestion must protect its entries even when a nested rule walks them directly.
 suggest_root=$(mktemp -d "$dir/suggest.XXXXXX")
 cache="$suggest_root/build/cache dir"
@@ -2094,8 +2110,8 @@ suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
 suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
 touch "$suggest_plain/a" "$suggest_plain/b" "$suggest_awkward/c" "$suggest_kept/fresh"
 old "$suggest_plain/a" "$suggest_plain/b" "$suggest_plain" "$suggest_awkward/c" "$suggest_awkward" "$suggest_kept"
-# Keep the /tmp preview from entering the host marker directory.
-printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\n' > "$cfg/suggest.conf"
+# Keep this ranking preview out of the host marker directory and the newline fixtures.
+printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\nx "%s"\n' "$dir" > "$cfg/suggest.conf"
 status=0
 suggest_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_awkward_escaped=$(printf '%s' "$suggest_awkward" | sed -e 's/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
