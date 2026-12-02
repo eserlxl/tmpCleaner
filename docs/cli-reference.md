@@ -20,7 +20,12 @@ Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
 - `--check0`: Judge NUL-terminated `/tmp` paths from standard input in one scan and print `removed\0PATH\0` or `kept\0PATH\0` records without deleting anything (`find /tmp/my-job -print0 | sudo tmpcleaner --check0`). Like `--check`, run as root so other users' `/proc` entries and root-only directories are visible to protection checks.
 - `--dry-run`, `--prefix=PATH`, `--exclude-prefix=PATH`, `--exclude-from0=FILE`: `--dry-run` previews what would be removed without deleting and prints a summary (`tmpcleaner: would remove N files and M directories (about B bytes)`, where B estimates the summed apparent size of non-directory entries that would be removed, followed by up to 10 top-level `/tmp` entries ordered by descending count then name as `tmpcleaner:   <count> under <path>`, or with `TMPCLEANER_TOP=bytes` by descending summed apparent bytes as `tmpcleaner:   <count> (<B> bytes) under <path>`, with control bytes in `<path>` printed as `?`; a directory that keeps an entry the preview does not remove is announced by the preview but left out of the counts) to stderr (run as root: without root, other users' `/proc` entries and root-only directories are omitted, and `--dry-run` exits `73` if any directory cannot be opened); `--prefix=PATH` only applies rules with that prefix (passed to `systemd-tmpfiles`); `--exclude-prefix=PATH` (absolute path, `=` form only; parent directories are canonicalized so `..` components and symlinked parents still match, and a PATH that does not resolve to `/tmp` or below it is rejected with `tmpcleaner: --exclude-prefix must be under /tmp: PATH` before anything is cleaned, exit 1, or exit 2 with `--check`/`--check0`) keeps PATH and everything below it, in addition to the in-use protection, and never lets a path that is in use be removed (`sudo tmpcleaner --dry-run --exclude-prefix=/tmp/my-job`); `--exclude-from0=FILE` (absolute FILE, or `-` to read from standard input once outside `--check0`, `=` form only) applies the same rules to every NUL-terminated path in FILE, which must be a readable regular file (or `-` for standard input), so automation can protect many exact paths without one argument per path or shell quoting (`sudo tmpcleaner --exclude-from0=/run/my-job.keep` or `find /tmp/my-job -print0 | sudo tmpcleaner --dry-run --exclude-from0=-`); a missing or non-regular FILE, `--exclude-from0=-` with `--check0` or specified more than once (exit 2), a final record without its NUL, a record holding a newline or carriage return, or a path outside `/tmp` (`tmpcleaner: --exclude-from0 must be under /tmp: PATH`) aborts before anything is cleaned with the same exit status as `--exclude-prefix`; any other argument (for example `--remove`, `--create`, `--purge`, `--boot`, `--root=...`, `--replace=...`, or a positional config file) exits 2 before any config is read or anything is cleaned.
 
-`--check PATH` requires an existing absolute path under `/tmp`. It prints
+`--check PATH` requires an existing absolute path under `/tmp`. A trailing slash
+requires a directory. If `link` is a symlink, `link/` checks its target directory,
+which must resolve below `/tmp`. The spelling `link` checks the symlink itself,
+even when its target is missing.
+
+`--check` prints
 `would be removed: PATH` (exit 0) or `kept: PATH` (exit 1, only) on stdout, using the
 same age, pressure and in-use rules as a real run; when a path is kept, it also
 prints one reason line to stderr (`tmpcleaner: in use by a running process: PID ... (...)`
@@ -62,9 +67,10 @@ applies when `--check` previews again without an exclusion to explain a kept pat
 
 Exit 1 always means "kept". The checker reads the preview's text, which a
 crafted file name can imitate, so it may raise a false "would be removed" but
-never a false "kept"; paths containing newlines (LF) or carriage returns (CR),
-directories holding such names, and paths whose directories cannot be read
-cannot be judged and exit 2.
+never a false "kept". Both check modes reject newlines (LF) and carriage returns
+(CR) in the supplied path before resolving it. They also exit 2 if the resolved
+path contains either byte, a checked directory holds such names, or a directory
+needed for the check cannot be read.
 
 `--check0` reads NUL-terminated paths from standard input, validates every one
 with the same rules as `--check` (any invalid path exits 2 naming it, before any

@@ -2942,6 +2942,58 @@ if [ "$(stat -c '%n:%X' "$dir/broken-old.lnk" "$dir/live-old.lnk")" != "$lnk_ati
 	fail=1
 fi
 rm -f "$dir/broken-old.lnk" "$dir/live-old.lnk" "$dir/broken-new.lnk"
+# A fresh link stays, but a trailing slash selects its old directory target.
+spellings=$(mktemp -d "$dir/check-spellings.XXXXXX")
+mkdir "$spellings/old" "$spellings/target${nl}dir"
+touch "$spellings/old/file"
+old "$spellings/old/file" "$spellings/old"
+ln -s old "$spellings/link"
+for target in "$spellings/old/" "$spellings/link//" "$spellings/link"; do
+	case "$target" in
+		*/) expected_status=0 expected="would be removed: $target" ;;
+		*) expected_status=1 expected="kept: $target" ;;
+	esac
+	status=0
+	check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$target" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ "$check_out" != "$expected" ]; then
+		echo "FAIL: --check should judge the entry selected by $target"
+		fail=1
+	fi
+done
+status=0
+printf '%s\0' "$spellings/old/" "$spellings/link//" "$spellings/link" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0removed\0%s\0kept\0%s\0' "$spellings/old/" "$spellings/link//" "$spellings/link" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 should distinguish a leaf link from its directory target and preserve each spelling'
+	fail=1
+fi
+ln -s /dev "$spellings/outside"
+ln -s old "$spellings/parent${nl}link"
+ln -s old "$spellings/parent${cr}link"
+ln -s "target${nl}dir" "$spellings/hidden"
+for spelling in file-slash outside-slash lf-parent cr-parent resolved-lf; do
+	diagnostic='contains a newline or carriage return'
+	case "$spelling" in
+		file-slash) target=$spellings/old/file/; diagnostic="path does not exist: $target" ;;
+		outside-slash) target=$spellings/outside/; diagnostic="path must be under /tmp: $target" ;;
+		lf-parent) target=$spellings/parent${nl}link/file ;;
+		cr-parent) target=$spellings/parent${cr}link/missing ;;
+		resolved-lf) target=$spellings/hidden/ ;;
+	esac
+	for mode in --check --check0; do
+		set -- "$mode"
+		[ "$mode" != --check ] || set -- "$mode" "$target"
+		status=0
+		printf '%s\0' "$spellings/old/file" "$target" |
+			TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! grep -Fq "$diagnostic" "$cfg/check0.err"; then
+			echo "FAIL: $mode should reject $spelling before printing a verdict"
+			fail=1
+		fi
+	done
+done
+rm -rf "$spellings"
 # --exclude-from0 keeps every NUL-terminated path in its file like --exclude-prefix.
 from0=$(mktemp -d "$dir/from0.XXXXXX")
 touch "$from0/a b" "$from0/p%q" "$from0/plain" "$from0/gone" "$from0/keep"

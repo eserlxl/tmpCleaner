@@ -232,30 +232,37 @@ check0=
 holders_file=
 export_holders=
 [ "${1:-}" != --print-holders0 ] || export_holders=1
+reject_check_line_breaks() {
+	case "$1" in
+		*"$nl"*|*"$cr"*)
+			printf '%s\n' "${err_tag}tmpcleaner: --check cannot match a path that contains a newline or carriage return${check0:+: $shown}" >&2
+			exit 2
+			;;
+	esac
+}
 canonicalize_check() {
 	shown=$(printf '%s' "$requested" | LC_ALL=C tr '\001-\037\177' '[?*]')
+	reject_check_line_breaks "$requested"
 	case "$requested" in
 		/tmp/*) ;;
 		*) printf '%s\n' "${err_tag}tmpcleaner: --check requires an absolute path under /tmp${check0:+: $shown}" >&2; exit 2 ;;
 	esac
-	# Resolve symlinked parent directories (the preview prints real paths) but
-	# keep the last component itself, which systemd-tmpfiles handles as is.
-	# The sentinel keeps trailing newlines that command substitution would strip.
-	path=$requested
-	while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do path=${path%/}; done
-	base=${path##*/}
+	# Resolve directories as the preview does. A trailing slash, "." or ".."
+	# requires a directory. Any other last component keeps its own identity.
+	base=${requested##*/}
 	case "$base" in
-		.|..) parent=$path base= ;;
-		*) parent=${path%/*} ;;
+		''|.|..) parent=$requested base= ;;
+		*) parent=${requested%/*} ;;
 	esac
 	# realpath reports the same failure for a missing path and for an ancestor
 	# the caller cannot search. Walk up to the deepest existing directory
 	# (never above /tmp) and call an unsearchable one unreadable.
-	if [ -n "$check0" ] && [ "${parent:-/}" = "${cached_parent:-}" ] && [ -n "${cached_real_parent:-}" ]; then
+	if [ -n "$check0" ] && [ "$parent" = "$cached_parent" ]; then
 		check=$cached_real_parent
 	else
-		check=$(realpath -e -- "${parent:-/}" 2>/dev/null && printf x) || {
-			dir=${parent:-/}
+		# The sentinel preserves trailing newlines in a resolved directory name.
+		check=$(realpath -e -- "$parent" 2>/dev/null && printf x) || {
+			dir=$parent
 			while [ ! -e "$dir" ] && [ "$dir" != /tmp ]; do
 				dir=${dir%/*}
 			done
@@ -269,7 +276,7 @@ canonicalize_check() {
 		check=${check%x}
 		check=${check%"$nl"}
 		if [ -n "$check0" ]; then
-			cached_parent=${parent:-/}
+			cached_parent=$parent
 			cached_real_parent=$check
 		fi
 	fi
@@ -282,9 +289,7 @@ canonicalize_check() {
 		printf '%s\n' "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
 		exit 2
 	}
-	case "$check" in
-		*"$nl"*|*"$cr"*) printf '%s\n' "${err_tag}tmpcleaner: --check cannot match a path that contains a newline or carriage return${check0:+: $shown}" >&2; exit 2 ;;
-	esac
+	reject_check_line_breaks "$check"
 	case "$check" in
 		/tmp/*) ;;
 		*) printf '%s\n' "${err_tag}tmpcleaner: --check path must be under /tmp: $shown" >&2; exit 2 ;;
@@ -559,6 +564,7 @@ if [ -n "$check0" ]; then
 			exit 2
 		fi
 	fi
+	# Reject line breaks while the original NUL record boundaries are intact.
 	ERR_TAG=$err_tag LC_ALL=C awk '
 		BEGIN { RS = "\0" }
 		/[\n\r]/ {
@@ -567,8 +573,8 @@ if [ -n "$check0" ]; then
 			print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
 			exit 1
 		}
-	' "$scratch/check0-in" || exit 2
-	tr '\0' '\n' < "$scratch/check0-in" > "$scratch/check0-paths" || exit 2
+		{ print }
+	' "$scratch/check0-in" > "$scratch/check0-paths" || exit 2
 	check0_read=0
 	cached_parent=''
 	cached_real_parent=''
