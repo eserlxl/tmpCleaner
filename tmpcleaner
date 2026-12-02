@@ -116,8 +116,9 @@ Options:
                    --exclude-from0=FILE and --with-sources
                    Exit 0 if removed, 1 if kept (only), 2 for an error (invalid
                    path or usage, unreadable config, invalid TMPCLEANER_* value,
-                   missing /proc, a failed in-use scan, or a systemd-tmpfiles
-                   failure other than 73 (permission denied on root-only dirs))
+                   missing /proc, a failed in-use scan, or a backend failure).
+                   With backend exit 73, checks still judge paths kept by a
+                   nested mount or unaffected by directory permission denials.
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and
                    print removed\0PATH\0 or kept\0PATH\0 records
                    Accepts trailing --exclude-prefix=PATH and
@@ -1438,8 +1439,9 @@ filter_rules() {
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
 # line prefixes, colors or hyperlinks would hide or reshape the lines the parsers read.
 tmpfiles_log_level=info
+tmpfiles_log_target=console
 parsed_tmpfiles() {
-	SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_COLOR=0 \
+	SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
@@ -1587,6 +1589,17 @@ nested_mount_root() {
 	' "$scratch/nested-mounts"
 }
 
+refuse_check() {
+	if [ "$check_status" -ne 0 ]; then
+		if [ -n "$preview" ]; then
+			printf '%s\n' "$preview" | LC_ALL=C sed -E 's/^<[0-9]+>//' >&2
+		else
+			echo "${err_tag}tmpcleaner: systemd-tmpfiles preview exited with status $check_status" >&2
+		fi
+	fi
+	exit 2
+}
+
 check_entries() {
 	# A directory goes only if everything beneath it goes too: the preview
 	# announces old directories even when a kept entry will block the rmdir.
@@ -1599,7 +1612,7 @@ check_entries() {
 	start_dir=${nested_root:-$check}
 	dir=${start_dir%/*}
 	while [ -n "$dir" ]; do
-		[ -r "$dir" ] || { printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2; exit 2; }
+		[ -r "$dir" ] || { printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2; refuse_check; }
 		[ "$dir" = /tmp ] && break
 		dir=${dir%/*}
 	done
@@ -1613,12 +1626,12 @@ check_entries() {
 			\( -regex "$mount_re" -prune -printf M -o \( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit -o -printf . \) \
 			-fprint0 "$descendants" 2>/dev/null) || {
 			printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
-			exit 2
+			refuse_check
 		}
 		case "$entries" in
 			*!*)
 				printf '%s\n' "${err_tag}tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}" >&2
-				exit 2
+				refuse_check
 				;;
 			*M*) entries=contains-mount ;;
 			*) entries=${#entries} ;;
@@ -1634,9 +1647,11 @@ prepare_check() {
 }
 
 judge_check() {
+	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
 	verdict=0
 	CHECK0=$check0 DESCENDANTS=$scratch/check-descendants-sorted MOUNTS=$scratch/nested-mounts LC_ALL=C awk '
 		FILENAME == ARGV[1] {
+			sub(/^<[0-9]+>/, "")
 			if ($0 !~ /"$/) next
 			if (index($0, "Would remove \"") == 1) {
 				path = substr($0, 15, length($0) - 15)
@@ -1681,34 +1696,77 @@ judge_check() {
 		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || verdict=$?
 }
 
+unrelated_check_denials() {
+	MOUNT_PATTERN=$mount_re LC_ALL=C awk '
+		BEGIN {
+			RS = "\0"
+			if (ENVIRON["MOUNT_PATTERN"] != "") mount = "^(" ENVIRON["MOUNT_PATTERN"] ")(/|$)"
+		}
+		FILENAME == ARGV[1] {
+			path = $0
+			if ((getline requested) != 1 || (getline entries) != 1) { uncertain = 1; exit }
+			# These verdicts follow from the mount boundary alone.
+			if (entries == "nested" || entries == "contains-mount") next
+			targets[path] = 1
+			while (sub(/\/[^/]*$/, "", path)) ancestors[path] = 1
+			next
+		}
+		function affected(path) {
+			if (path in ancestors) return 1
+			do { if (path in targets) return 1 } while (sub(/\/[^/]*$/, "", path))
+			return 0
+		}
+		!length(targets) { exit }
+		{
+			# Each line of an informational message has severity 6, even across a newline in a name.
+			if (match($0, /^<([0-9]+)>/, priority)) {
+				if (priority[1] % 8 == 6) next
+				$0 = substr($0, RLENGTH + 1)
+			} else if (/^Would remove (directory )?"\/.*"[.]?$/ ||
+				/^Would restore access and modification time on "\/.*": [^,]+, [^,]+$/) next
+			if (match($0, /^Opening directory "(\/tmp\/.+)" failed, ignoring: Permission denied$/, m) ||
+				match($0, /^Failed to open directory "(\/tmp\/.+)": Permission denied$/, m) ||
+				match($0, /^Failed to open directory (\/tmp\/.+): Permission denied$/, m)) {
+				path = m[1]
+				if (path ~ /\/\.\.?($|\/)|\/\/|\/$/ || affected(path)) { uncertain = 1; exit }
+				explained = 1
+				# A walk stops at the mount. Do not resolve names inside it.
+				if (mount == "" || path !~ mount) denied[path] = 1
+				next
+			}
+			uncertain = 1; exit
+		}
+		END {
+			if (uncertain || (length(targets) && !explained)) exit 1
+			for (path in denied) print path
+		}
+	' "$scratch/check-entries" 'RS=\n' "$scratch/preview" > "$scratch/check-denied" || return 1
+	# A symlinked parent in a diagnostic could point back into a requested tree.
+	while IFS= read -r denied; do
+		resolved=$(realpath -- "$denied" 2>/dev/null && printf x) || return 1
+		[ "$resolved" = "$denied${nl}x" ] || return 1
+	done < "$scratch/check-denied"
+}
+
+check_preview() {
+	check_status=0
+	preview=$(tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$1" 2>&1) || check_status=$?
+	# A failed write is an error, not a verdict: only awk's 0 and 1 may answer.
+	printf '%s\n' "$preview" > "$scratch/preview" || {
+		echo "${err_tag}tmpcleaner: cannot write the --check scratch file" >&2
+		refuse_check
+	}
+	case "$check_status" in 0|73) ;; *) refuse_check ;; esac
+}
+
 judge_without() {
-	without_status=0
-	without=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules-without" 2>&1) ||
-		without_status=$?
-	if [ "$without_status" -ne 0 ] && [ "$without_status" -ne 73 ]; then
-		verdict=2
-		return
-	fi
-	printf '%s\n' "$without" > "$scratch/preview" || exit 2
+	check_preview "$scratch/rules-without"
 	judge_check
 }
 
 if [ -n "$check$check0" ]; then
 	generate_rules
-	# 73: an unprivileged check cannot open root-only directories; the rest is valid.
-	status=0
-	# The parser reads info-level lines verbatim: a caller's log level, target
-	# or line prefixes would hide them and turn every answer into "kept".
-	preview=$(parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1) || status=$?
-	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-		printf '%s\n' "$preview" >&2
-		exit "$errstatus"
-	fi
-	# A failed write is an error, not a verdict: only awk's 0 and 1 may answer.
-	printf '%s\n' "$preview" > "$scratch/preview" || {
-		echo "${err_tag}tmpcleaner: cannot write the --check scratch file" >&2
-		exit "$errstatus"
-	}
+	check_preview "$scratch/rules"
 	if [ -n "$check0" ]; then
 		nested_root=
 		if [ -s "$scratch/nested-mounts" ]; then

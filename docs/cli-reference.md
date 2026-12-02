@@ -44,11 +44,19 @@ set and the nearest ancestor directory one or two levels below `/tmp` holds an
 expired regular `.tmpcleaner-keep` file, `--check` also prints
 `tmpcleaner: note: the .tmpcleaner-keep marker in ... expired under TMPCLEANER_MARKER_AGE`
 on stderr. Control bytes in
-these paths and in `--check` and `--check0` error messages are printed as `?`. Every error exits 2: invalid
-paths or missing arguments, unreadable configuration, invalid `TMPCLEANER_*`
-values, missing `/proc`, a failed in-use scan, and a `systemd-tmpfiles` failure
-other than 73 (exit `73` means an unprivileged run could not open root-only
-directories in `/tmp`; readable trees were still scanned). Each prints a message. Exit 1 therefore always means "kept". It reads the preview's text, which a
+these paths and in `--check` and `--check0` error messages are printed as `?`.
+Invalid paths or arguments, unreadable configuration, invalid `TMPCLEANER_*`
+values, missing `/proc`, a failed in-use scan, and backend failures exit 2.
+Paths on a nested `/tmp` mount and directories containing one are kept even when
+the backend returns `73`. For every other requested path, both check modes accept
+`73` only when the backend reports directory permission denials confined to
+unrelated trees. A denial at the path, at an ancestor, or below a checked directory
+blocks its verdict. If any verdict is blocked or depends on a preview that reports
+an unsafe path transition or an unexplained failure, the checker exits 2, prints
+the backend diagnostic on stderr, and withholds the entire batch. The same rule
+applies when `--check` previews again without an exclusion to explain a kept path.
+
+Exit 1 always means "kept". The checker reads the preview's text, which a
 crafted file name can imitate, so it may raise a false "would be removed" but
 never a false "kept"; paths containing newlines (LF) or carriage returns (CR),
 directories holding such names, and paths whose directories cannot be read
@@ -117,5 +125,5 @@ non-zero and nothing is removed).
 - **Normal cleanup run**: `0` on success; `1` on configuration, rule-validation, `/proc`, protection-walk, `TMPCLEANER_*` (including invalid `TMPCLEANER_METRICS` path syntax; post-cleanup metrics write failures only warn and preserve the cleanup exit status), or invalid absolute `--exclude-prefix`/`--exclude-from0` filter path/file errors before cleanup; `2` on unsupported CLI arguments (including malformed `--exclude-prefix` or `--exclude-from0` syntax); `systemd-tmpfiles`' own non-zero exit status on backend failure (including `73` if run without root and a root-only `/tmp` directory cannot be opened); `129`/`130`/`143` on `SIGHUP`/`SIGINT`/`SIGTERM` (see [Status, logs and metrics](status-and-logs.md)).
 - **`--dry-run`, `--print-removable0` and `TMPCLEANER_PREVIEW=1`** (when `TMPCLEANER_PREVIEW=1` wraps a cleanup run; `-h`, `--help`, `--print-*`, `--suggest-exclusions`, `--check`, and `--check0` keep their own modes and exit statuses): `0` when the preview succeeds; `73` when an unprivileged preview cannot open root-only `/tmp` directories while still summarizing readable entries; other `systemd-tmpfiles` non-zero status on backend failures; `1` on configuration, `TMPCLEANER_*`, `/proc` or `df` setup, protection setup, or invalid absolute filter path/file errors; `2` on unsupported CLI arguments.
 - **`--print-rules` and `--suggest-exclusions`**: `0` on success (`--suggest-exclusions` ignores `systemd-tmpfiles` exit `73` so readable entries still emit rules); `1` on configuration, `TMPCLEANER_*`, `/proc`, filter path/file, protection, or non-`73` backend errors; `2` on invalid or extra trailing arguments.
-- **`--check PATH` and `--check0`**: `0` when the path (or all input paths in `--check0`) would be removed; `1` when kept (or any input path is kept); `2` on any error (invalid arguments/paths, empty `--check0` stdin, unreadable or noncanonical configuration, invalid `TMPCLEANER_*`, missing `/proc`, failed in-use scan, or `systemd-tmpfiles` failure other than `73`).
+- **`--check PATH` and `--check0`** return `0` when every requested path would be removed, `1` when any path is kept, and `2` on error (invalid arguments or paths, empty `--check0` stdin, unreadable or noncanonical configuration, invalid `TMPCLEANER_*`, missing `/proc`, failed in-use scan, or failed preview). Backend status `73` permits verdicts when every path is kept by a mount boundary or can be judged despite an unrelated directory permission denial.
 - **`--print-in-use0`, `--print-holders0`, and `--print-markers0`**: `0` on success (omitting other users' `/proc` entries and paths under root-only directories when unprivileged); `1` on configuration, `TMPCLEANER_*`, `/proc`, protection-walk, scan, or sort errors; `2` if any extra argument is passed.

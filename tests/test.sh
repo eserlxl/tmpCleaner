@@ -295,7 +295,10 @@ if [ "\$*" = "--create -" ] || [ "\$*" = "--clean -" ]; then
 fi
 [ -z "\${CLEAN_SHIM_MARKER:-}" ] || printf '%s\n' "\$*" >> "\$CLEAN_SHIM_MARKER"
 [ -z "\${CLEAN_SHIM_DELAY:-}" ] || sleep "\$CLEAN_SHIM_DELAY"
+# Simulate a successful preview until the check drops this exclusion rule.
+if [ -n "\${CLEAN_SHIM_KEEP_RULE:-}" ] && grep -Fxq -- "\$CLEAN_SHIM_KEEP_RULE"; then exit 0; fi
 [ -z "\${CLEAN_SHIM_STDOUT:-}" ] || printf '%s\n' "\$CLEAN_SHIM_STDOUT"
+[ -z "\${CLEAN_SHIM_STDERR:-}" ] || printf '%s\n' "\$CLEAN_SHIM_STDERR" >&2
 [ -z "\${CLEAN_SHIM_STATUS:-}" ] || exit "\$CLEAN_SHIM_STATUS"
 if [ -n "\${CLEAN_SHIM_POST_STATUS:-}" ]; then
 	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
@@ -2386,6 +2389,89 @@ for name in old.txt 'open a%b.txt' new.txt; do
 		fail=1
 	fi
 done
+# A partial preview must account for every verdict that depends on it.
+check_tree=$(mktemp -d "$dir/check-denied.XXXXXX")
+blocked=$check_tree/job/private
+readable=$check_tree/job/private-sibling
+mkdir -p "$blocked" "$readable"
+touch "$blocked/file" "$readable/old" "$readable/fresh"
+old "$blocked/file" "$readable/old"
+ln -s "$blocked" "$check_tree/alias"
+printf 'd %s - - - amM:12h\n' "$check_tree" > "$cfg/check-denied.conf"
+printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.mounts"
+for mode in --check --check0; do
+	for check_case in exact ancestor descendant alias unsafe unexplained unrelated mounted mount-parent mount-sibling; do
+		diagnostic="Opening directory \"$blocked\" failed, ignoring: Permission denied"
+		expected_status=2
+		mount_info=
+		case "$check_case" in
+			exact) target=$blocked; diagnostic="Failed to open directory $blocked: Permission denied" ;;
+			ancestor) target=$check_tree/alias/file ;;
+			descendant) target=$check_tree/job ;;
+			alias) target=$blocked/file; diagnostic="Failed to open directory $check_tree/alias: Permission denied" ;;
+			unsafe)
+				target=$readable/fresh
+				diagnostic="$diagnostic
+Detected unsafe path transition during canonicalization of $target."
+				;;
+			unexplained) target=$readable/old; diagnostic= ;;
+			unrelated) target=$readable/fresh; expected_status=1 ;;
+			mounted) mount_info=$cfg/check-denied.mounts; target=$blocked/file; expected_status=1 ;;
+			mount-parent) mount_info=$cfg/check-denied.mounts; target=$check_tree/job; expected_status=1 ;;
+			mount-sibling)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				[ "$mode" != --check0 ] || target=$blocked/file
+				diagnostic="$diagnostic
+Failed to open directory $readable: Permission denied"
+				;;
+		esac
+		set -- "$mode"
+		[ "$mode" != --check ] || set -- "$mode" "$target"
+		printf '%s\0' "$readable/old" "$target" "$readable/old" > "$cfg/check-denied.paths"
+		: > "$cfg/check-denied.expected"
+		if [ "$expected_status" -eq 1 ]; then
+			if [ "$mode" = --check ]; then
+				printf 'kept: %s\n' "$target" > "$cfg/check-denied.expected"
+			else
+				printf 'removed\0%s\0kept\0%s\0removed\0%s\0' \
+					"$readable/old" "$target" "$readable/old" > "$cfg/check-denied.expected"
+			fi
+		fi
+		status=0
+		CLEAN_SHIM_STDOUT="Would remove \"$readable/old\"" CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=73 \
+			MOUNTINFO_SHIM_FILE=$mount_info TMPCLEANER_CONF=$cfg/check-denied.conf sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
+			> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
+		if [ "$status" -ne "$expected_status" ] || ! cmp -s "$cfg/check-denied.expected" "$cfg/check-denied.out" ||
+			{ [ "$expected_status" = 2 ] && [ -n "$diagnostic" ] && ! grep -Fxq -- "${diagnostic##*"$nl"}" "$cfg/check-denied.err"; }; then
+			echo "FAIL: $mode must judge only paths unaffected by a partial preview ($check_case)"
+			fail=1
+		fi
+	done
+done
+# The preview without a matching exclusion needs the same evidence before naming the rule.
+keep_rule="x $blocked"
+printf '%s\n' "$keep_rule" >> "$cfg/check-denied.conf"
+for failed_dir in "$blocked" "$readable"; do
+	diagnostic="Failed to open directory \"$failed_dir\": Permission denied"
+	status=0
+	check_out=$(CLEAN_SHIM_KEEP_RULE=$keep_rule CLEAN_SHIM_STDOUT="Would remove \"$blocked/file\"" \
+		CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=73 TMPCLEANER_CONF=$cfg/check-denied.conf \
+		sh "$here/tmpcleaner" --check "$blocked/file" 2> "$cfg/check-denied.err") || status=$?
+	if [ "$failed_dir" = "$blocked" ]; then
+		if [ "$status" -ne 2 ] || [ -n "$check_out" ] || ! grep -Fxq -- "$diagnostic" "$cfg/check-denied.err"; then
+			echo 'FAIL: --check must report a blocked rule probe without a verdict'
+			fail=1
+		fi
+	elif [ "$status" -ne 1 ] || [ "$check_out" != "kept: $blocked/file" ] ||
+		[ "$(cat "$cfg/check-denied.err")" != "tmpcleaner: kept by configuration rule: $keep_rule" ]; then
+		echo 'FAIL: --check must name the keeping rule when only an unrelated directory blocks its probe'
+		fail=1
+	fi
+done
+rm -rf "$check_tree"
+rm -f "$cfg/check-denied.conf" "$cfg/check-denied.mounts" "$cfg/check-denied.paths" "$cfg/check-denied.expected" "$cfg/check-denied.out" "$cfg/check-denied.err"
+
 # A separate cleanup root can override an ancestor x exclusion.
 override_root=$dir/check-override
 override_quoted=$override_root/quoted${tab}keep
