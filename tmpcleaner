@@ -3,8 +3,8 @@
 # Runs the /tmp age rules, but first excludes every /tmp path a running process
 # holds open or uses as its working or root directory: systemd-tmpfiles only looks at
 # timestamps, so a long-running job could otherwise lose files under its feet.
-# Only --dry-run and --prefix=PATH are passed through to systemd-tmpfiles to
-# narrow what it applies; --exclude-prefix=PATH adds an exclusion for an
+# --prefix=PATH selects configured rules before generated exclusions are applied.
+# --dry-run previews cleanup. --exclude-prefix=PATH adds an exclusion for an
 # absolute PATH and everything below it, and --exclude-from0=FILE adds one for
 # every NUL-terminated path in FILE.
 set -eu
@@ -132,9 +132,9 @@ Cleanup filters (also accepted after --print-rules, --print-removable0, --sugges
                            whose paths come from stdin) as --exclude-prefix=PATH
                            does
 
-Passed through to systemd-tmpfiles (any other argument is rejected with exit 2):
+Cleanup options (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting
-  --prefix=PATH            Only apply rules with the prefix PATH
+  --prefix=PATH            Select configured rule paths by literal prefix before glob expansion
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory.
 When the in-use scan fails, nothing is removed and every mode exits non-zero.
@@ -517,7 +517,7 @@ if [ "$#" -gt 0 ]; then
 			--prefix=*)
 				include_prefixes=$scratch/include-prefixes
 				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes"
-				set -- "$@" "$arg" ;;
+				;;
 			--exclude-prefix=*) add_exclusion --exclude-prefix "${arg#--exclude-prefix=}" ;;
 			--exclude-from0=*)
 				file=${arg#--exclude-from0=}
@@ -1551,7 +1551,6 @@ rules() {
 	if [ -n "$with_sources" ] && [ -z "$check" ]; then
 		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules-raw" || return 1
 	fi
-	cat "$scratch/excl" >> "$scratch/rules-raw" || return 1
 }
 
 filter_rules() {
@@ -1603,9 +1602,32 @@ filter_rules() {
 			}
 			return "\"" path "\""
 		}
+		function simplify(path) {
+			gsub(/\/+/, "/", path); gsub(/\/(\.\/)+/, "/", path); sub(/\/\.$/, "/", path)
+			if (path != "/") sub(/\/$/, "", path)
+			return path
+		}
 		function included(path, p) {
 			if (!length(includes)) return 1
+			path = simplify(path)
 			for (p in includes) if (under(path, p)) return 1
+			return 0
+		}
+		function keep_included(field, path, p, cmd, status) {
+			if (!length(includes)) return 1
+			path = field
+			if (path ~ /^"[^"]*"$/ || path ~ /^\047[^\047]*\047$/) path = substr(path, 2, length(path) - 2)
+			if (path !~ /["\047\\]/ && (path = expand_tmp(path, 1)) != "") return included(path)
+			# Keep-only rules also accept C escapes and other specifiers. Let tmpfiles
+			# compare these fields. It checks the prefix before parsing the age, so
+			# only a selected path gives EX_DATAERR for the deliberately invalid age.
+			for (p in includes) {
+				cmd = "SYSTEMD_LOG_TARGET=console systemd-tmpfiles --create " quote("--prefix=" p) " - >/dev/null 2>&1"
+				print "x " field " - - - invalid-age" | cmd
+				status = close(cmd)
+				if (status == 65) return 1
+				if (status != 0) refuse("cannot select exclusion with --prefix")
+			}
 			return 0
 		}
 		function refuse(reason) {
@@ -1705,11 +1727,7 @@ filter_rules() {
 			if (got < 0 || close(link_file) != 0) refuse("cannot read symlink paths")
 			include_file = ENVIRON["INCLUDE_PREFIXES"]
 			if (include_file != "") {
-				while ((got = (getline p < include_file)) > 0) {
-					gsub(/\/+/, "/", p); gsub(/\/(\.\/)+/, "/", p); sub(/\/\.$/, "/", p)
-					if (p != "/") sub(/\/$/, "", p)
-					includes[p] = 1
-				}
+				while ((got = (getline p < include_file)) > 0) includes[simplify(p)] = 1
 				if (got < 0 || close(include_file) != 0) refuse("cannot read --prefix filters")
 			}
 			RS = "\n"
@@ -1728,18 +1746,23 @@ filter_rules() {
 			if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")
 		}
 		/^[[:space:]]*(#|$)/ { print; next }
+		# Generated x rules in the second input protect every selected walk.
+		ARGIND == 2 { original++; emit($0); next }
 		{
 			rest = $0; sub(/^[[:space:]]*/, "", rest)
 			type = substr(rest, 1, 1)
 			if (type ~ /^[xX]$/) original++
-			if ($1 ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/) { emit($0); next }
 			# The validator also accepts quoted and C-escaped action letters.
 			if ($1 ~ /^["\047]*(X|\\(130|x58|u0058|U00000058))/) type = "X"
 			else if ($1 ~ /^["\047]*(x|\\(170|x78|u0078|U00000078))/) type = "x"
 			# With an age, lowercase x can start its own cleanup walk.
-			if (type == "x") {
+			boot_only = $1 ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/
+			if (type == "x" || boot_only) {
 				split_rule_fields(f)
-				if (rule_age(f[6]) == "") { emit($0); next }
+				if (boot_only || rule_age(f[6]) == "") {
+					if (keep_included(f[2])) emit($0)
+					next
+				}
 			}
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
 			mark = substr(rest, 1, 1)
@@ -1763,35 +1786,34 @@ filter_rules() {
 				gsub(/%%/, "%", path)
 			}
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
+			# Select the original path. All cleanup roots still need scope checks.
+			selected = included(path)
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 				gsub(/\/+/, "/", path); sub(/\/$/, "", path)
 				literal_targets = ntargets = 0
 				delete targets
 				x_targets("", substr(path, 2))
+				if (!selected) next
 				if (!literal_targets) { emit($0); next }
-				# tmpfiles selects the configured pattern with --prefix before globbing.
-				if (!included(path)) next
 				# Keep new glob matches out of parent walks until the next scan.
 				# Only the checked targets below can start independent cleanup.
 				emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				if (type == "X" && ntargets) narrowed[path] = $0
 				asort(targets)
-				for (i = 1; i <= ntargets; i++) {
-					target = targets[i]
-					if (!included(target)) refuse("cannot narrow " type " glob with this --prefix")
-					emit($1 " " quoted_target(target) rest)
-				}
+				for (i = 1; i <= ntargets; i++) emit($1 " " quoted_target(targets[i]) rest)
 				next
 			}
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?]/) refuse()
-			if (!allowed_root(path)) {
+			allowed = allowed_root(path)
+			if (!selected) next
+			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
 				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				next
 			}
 			# Conservatively include nonstandard spellings of the action letter.
-			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/ && included(lexical)) owners[lexical] = 1
+			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/) owners[lexical] = 1
 			# The preview names lexical paths. Pair each retained age root with its rule for diagnostics.
 			if (suggest_roots != "" && type ~ /^[dDevqQCrR]$/ && $1 !~ /!/ && split(rest, args) >= 4 && args[4] != "-")
 				printf "%s%c%s%c", lexical, 0, $0, 0 > suggest_roots
@@ -1802,7 +1824,7 @@ filter_rules() {
 				$0 = narrowed[pattern]
 				refuse("cannot narrow X glob across a directory age rule")
 			}
-		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
+		}' "$scratch/rules-raw" "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
 }
 
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
@@ -1836,12 +1858,12 @@ generate_rules() {
 		fi
 		exit "$errstatus"
 	}
-	filter_rules "$scratch/sorted" "$scratch/rules-raw" "$scratch/rules" "${1:-}" || {
+	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" "${1:-}" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
 	# Keep the original x/X lines and their source positions for --check.
-	LC_ALL=C awk '{ sub(/\015$/, "") } $1 ~ /^[xX]/' "$scratch/rules-raw" > "$scratch/keep-rules" || {
+	LC_ALL=C awk '{ sub(/\015$/, "") } $1 ~ /^[xX]/' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-rules" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
@@ -1859,7 +1881,7 @@ generate_rules() {
 			next
 		}
 		{ print "" }
-	' "$scratch/rules-raw" > "$scratch/keep-probe" || {
+	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
@@ -1872,7 +1894,7 @@ generate_rules() {
 	fi
 	if [ "$keep_status" -ne 0 ]; then
 		ERR_TAG=$err_tag LC_ALL=C awk '
-			NR == FNR { sub(/\015$/, ""); lines[NR] = $0; next }
+			ARGIND <= 2 { sub(/\015$/, ""); lines[NR] = $0; next }
 			match($0, /<stdin>:[0-9]+:/) {
 				n = substr($0, RSTART + 8, RLENGTH - 9) + 0
 				if (n in lines) {
@@ -1881,7 +1903,7 @@ generate_rules() {
 				}
 			}
 			END { if (!mapped) exit 1 }
-		' "$scratch/rules-raw" "$scratch/keep-errors" >&2 || cat "$scratch/keep-errors" >&2
+		' "$scratch/rules-raw" "$scratch/excl" "$scratch/keep-errors" >&2 || cat "$scratch/keep-errors" >&2
 		echo "${err_tag}tmpcleaner: an exclusion rule failed to parse; nothing was removed" >&2
 		exit "$errstatus"
 	fi
@@ -2484,12 +2506,7 @@ if [ -n "$check$check0" ]; then
 						NR == 1 || index($0, prefix) != 1 { printf "%s%c", $0, 0 }
 					' "$scratch/excludes" > "$scratch/excludes-without" || exit 2
 					build_excl "$scratch/excludes-without" "$scratch/sorted-without" "$scratch/excl-without" || exit 2
-					total_raw=$(wc -l < "$scratch/rules-raw") || exit 2
-					gen_lines=$(wc -l < "$scratch/excl") || exit 2
-					LC_ALL=C awk -v keep="$((total_raw - gen_lines))" 'NR <= keep' \
-						"$scratch/rules-raw" > "$scratch/rules-without" || exit 2
-					cat "$scratch/excl-without" >> "$scratch/rules-without" || exit 2
-					filter_rules "$scratch/sorted-without" "$scratch/rules-without" "$scratch/rules-without" || exit 2
+					filter_rules "$scratch/sorted-without" "$scratch/excl-without" "$scratch/rules-without" || exit 2
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
 						reason='tmpcleaner: kept by an explicit --exclude-prefix'
@@ -2670,31 +2687,15 @@ function print_top(output, i, best, g, shown, by_bytes) {
 	}
 }'
 snapshot_roots() {
-	LC_ALL=C awk -- '
-	function normalize(path) {
-		# A trailing slash makes an exact path and its descendants match on whole components.
-		path = path "/"
-		gsub(/\/+/, "/", path)
-		gsub(/\/(\.\/)+/, "/", path)
-		return path
-	}
-	BEGIN {
-		for (i = 1; i < ARGC; i++) {
-			if (sub(/^--prefix=/, "", ARGV[i])) prefixes[normalize(ARGV[i])] = 1
-			delete ARGV[i]
-		}
-	}
+	LC_ALL=C awk '
 	substr($1, 1, 1) ~ /^[dDevqQCrR]$/ {
 		# A quoted root may hold spaces, so take everything between its quotes.
 		if ($2 ~ /^"/ && match($0, /"[^"]*"/)) root = substr($0, RSTART + 1, RLENGTH - 2)
 		else if ($2 ~ /^\047/ && match($0, /\047[^\047]*\047/)) root = substr($0, RSTART + 1, RLENGTH - 2)
 		else root = $2
 		gsub(/%%/, "%", root)
-		if (!length(prefixes)) { print root; next }
-		path = normalize(root)
-		for (prefix in prefixes)
-			if (index(path, prefix) == 1) { print root; break }
-	}' "$@" < "$scratch/rules" > "$scratch/roots"
+		print root
+	}' < "$scratch/rules" > "$scratch/roots"
 }
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-}
@@ -2770,7 +2771,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
 		}
 	' || :
-	snapshot_roots "$@"
+	snapshot_roots
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
 	# X rules can inherit an age and start a separate walk at each glob match.
@@ -2910,7 +2911,7 @@ fi
 for arg do
 	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
 		generate_rules
-		snapshot_roots "$@"
+		snapshot_roots
 		status=0
 		if [ "$arg" = --print-removable0 ]; then
 			removable_snapshot "$scratch/before" before
@@ -3016,7 +3017,7 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
 	sizes_file=$scratch/sizes
 fi
 before_walk=failed
-if snapshot_roots "$@" && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths"; then
+if snapshot_roots && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths"; then
 	before_walk=$walk_state
 fi
 

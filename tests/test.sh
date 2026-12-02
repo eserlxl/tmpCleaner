@@ -325,9 +325,9 @@ if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	fi
 	exit 0
 fi
-# Only validation uses --create.
+# Rule validation and keep-rule prefix selection use --create.
 case "\$*" in
-	"--create --dry-run -"|"--create -")
+	"--create --dry-run -"|"--create -"|"--create --prefix="*" -")
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
@@ -3861,6 +3861,28 @@ if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$mark
 	echo 'FAIL: narrowing an X glob must not make --prefix select a previously unselected rule'
 	fail=1
 fi
+# The literal prefix selects a final glob and a glob that needs narrowing.
+# Both walks need their generated child exclusions and the selected configured x.
+prefix_root=$(mktemp -d "$dir/prefix-glob.XXXXXX")
+mkdir "$prefix_root/other"
+for suffix in '' /cache; do
+	job=$prefix_root/job-one$suffix
+	mkdir -p "$job"
+	old "$job/held" "$job/keep" "$job/configured" "$job/old" "$prefix_root/other/old"
+	{
+		printf 'X "%s/job-*%s" - - - mM:1h\n' "$prefix_root" "$suffix"
+		printf 'x "%s/j\\x6fb-*%s/configured"\nx "%s/old"\n' "$prefix_root" "$suffix" "$job"
+		printf 'd "%s/other" - - - mM:1h\n' "$prefix_root"
+	} > "$cfg/prefix-glob.conf"
+	if ! FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/prefix-glob.conf sh "$here/tmpcleaner" \
+		"--prefix=$prefix_root/job-*" "--exclude-prefix=$job/keep" 3< "$job/held" ||
+		[ ! -f "$job/held" ] || [ ! -f "$job/keep" ] || [ ! -f "$job/configured" ] ||
+		[ -e "$job/old" ] || [ ! -f "$prefix_root/other/old" ]; then
+		echo "FAIL: --prefix selecting X job-*$suffix must keep its protected children and clean only the eligible sibling"
+		fail=1
+	fi
+done
+rm -rf "$prefix_root" "$cfg/prefix-glob.conf"
 mkdir "$cfg/root-filter.conf.d"
 printf 'd "%s" - - - mM:1h\nX "%s/job-kept/literal" - - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
 printf 'X "%s/job-*/cache" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
