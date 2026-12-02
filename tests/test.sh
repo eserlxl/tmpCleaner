@@ -2,7 +2,8 @@
 # Runs tmpcleaner with tmpcleaner.conf retargeted from /tmp to a scratch dir
 # under /tmp (in-use detection only looks at /tmp paths). Birth and ctime
 # cannot be backdated, so the test drops b/B/c/C from the age-by field and
-# keeps the rest as configured.
+# keeps the rest as configured. Fixtures for unrelated features select directory
+# timestamps explicitly so they can also run without private mount privileges.
 set -eu
 unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -271,6 +272,7 @@ exec "$(command -v mktemp)" "\$@"
 SHIM
 cat > "$shimdir/systemd-tmpfiles" <<SHIM
 #!/bin/sh
+[ "\$*" != --version ] || exec "$(command -v systemd-tmpfiles)" "\$@"
 if [ "\$*" = --cat-config ]; then
 	[ -z "\${CAT_SHIM_FAIL:-}" ] || exit 1
 	# Like the real tool, SYSTEMD_COLORS=1 wraps the file headers in escapes.
@@ -356,7 +358,7 @@ chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimd
 dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
-printf 'X %s/distro-*\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/tmp/other\n' "$dir" "$dir" > "$catout"
+printf 'X %s/distro-* - - - amM:12h\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/tmp/other\n' "$dir" "$dir" > "$catout"
 export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_TEST_PID=$$
 PATH=$shimdir:$PATH
 export PATH
@@ -1007,6 +1009,66 @@ if [ "$bind_running" = 1 ]; then
 		fail=1
 	fi
 fi
+# Listing an idle directory on strictatime must leave it old for the next run.
+if unshare -rm true 2>/dev/null; then
+	status=0
+	# Keep the script accessible even when the new /tmp hides the checkout.
+	# shellcheck disable=SC2016 # the fixture runs inside the private namespace
+	unshare -rm sh -ec '
+		exec 3< "$1"
+		mount -t tmpfs -o strictatime tmpfs /tmp || exit 77
+		work=$(mktemp -d /tmp/dir-atime.XXXXXX)
+		export TMPDIR=$work TMPCLEANER_CONF=$work/conf PATH=${PATH#*:}
+		root="/tmp/age policy"
+		idle=$root/idle
+		mkdir -p "$idle" "$root/recent" "$work/bin" "$work/conf.d"
+		: > "$TMPCLEANER_CONF"
+		printf "#!/bin/sh\nexit 1\n" > "$work/bin/unshare"
+		chmod +x "$work/bin/unshare"
+		touch -a -d "13 hours ago" "$idle"
+		before=$(stat -c %x "$idle")
+		for age in 12h m:12h A:12h; do
+			printf "d \"%s\" - - - %s\n" "$root" "$age" > "$work/conf.d/age.conf"
+			rc=0
+			PATH=$work/bin:$PATH sh /proc/self/fd/3 --check "$idle" > /dev/null 2> "$work/err" || rc=$?
+			[ "$rc" = 2 ] && grep -Fq "cannot preserve directory access time" "$work/err" &&
+				[ "$(stat -c %x "$idle")" = "$before" ] || exit 1
+			for mode in --print-rules --dry-run; do
+				rc=0
+				sh /proc/self/fd/3 "$mode" > /dev/null 2> "$work/err" || rc=$?
+				[ "$(stat -c %x "$idle")" = "$before" ]
+				if [ "$rc" != 0 ]; then
+					[ "$rc" = 1 ] && grep -Fq "cannot preserve directory access time" "$work/err" || exit 1
+				fi
+			done
+		done
+		rc=0
+		sh /proc/self/fd/3 > /dev/null 2> "$work/err" || rc=$?
+		if [ "$rc" = 0 ]; then
+			[ ! -e "$idle" ]
+		else
+			[ "$rc" = 1 ] && grep -Fq "cannot preserve directory access time" "$work/err" &&
+				[ "$(stat -c %x "$idle")" = "$before" ] || exit 1
+		fi
+		# A nodiratime mount supports the policy even without unshare.
+		mount -o remount,bind,nodiratime /tmp /tmp
+		PATH=$work/bin:$PATH
+		printf "D /tmp/other - - - 1h\n" > "$TMPCLEANER_CONF"
+		TMPCLEANER_AGE=8h sh /proc/self/fd/3 --print-rules > "$work/rules" 2> "$work/err"
+		grep -Fxq "D /tmp/other - - - 8h" "$work/rules"
+		mkdir -p "$idle"
+		touch -a -d "13 hours ago" "$idle"
+		sh /proc/self/fd/3 > /dev/null 2> "$work/err"
+		[ ! -e "$idle" ] && [ -d "$root/recent" ]
+	' sh "$here/tmpcleaner" || status=$?
+	case "$status" in
+		0) ;;
+		77) echo 'SKIP: strictatime directory aging (tmpfs mount over /tmp is not permitted)' ;;
+		*) echo 'FAIL: directory access-time policy must age out an idle directory or refuse before walking'; fail=1 ;;
+	esac
+else
+	echo 'SKIP: strictatime directory aging (unshare -rm is not permitted or unavailable)'
+fi
 # With TMPDIR elsewhere (as the service sets it) a full /tmp still gets cleaned.
 if [ "$bind_running" = 1 ]; then
 	status=0
@@ -1130,9 +1192,9 @@ printf '%s\n' "$age_rules" | grep -Eq "^d $dir - - - amM:8h$" || {
 	echo "FAIL: age override should preserve age-by letters and set 8h"
 	fail=1
 }
-printf 'd$ /tmp/a - - - abcmBCM:1h\nD /tmp/b - - - 1h\n' > "$cfg/purge.conf"
+printf 'd$ /tmp/a - - - abcmBCM:1h\nD /tmp/b - - - M:1h\n' > "$cfg/purge.conf"
 purge_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/purge.conf sh "$here/tmpcleaner" --print-rules | grep -E '^d\$ /tmp/a |^D /tmp/b ')
-purge_expected=$(printf 'd$ /tmp/a - - - abcmBCM:8h\nD /tmp/b - - - 8h')
+purge_expected=$(printf 'd$ /tmp/a - - - abcmBCM:8h\nD /tmp/b - - - M:8h')
 [ "$purge_rules" = "$purge_expected" ] || {
 	echo "FAIL: age override should rewrite d\$ and D rules and keep age-by letters"
 	fail=1
@@ -1168,7 +1230,7 @@ fi
 rm -f "$cfg/ws.conf"
 # A double-quoted path with an apostrophe and a space is split; the closer
 # must match the opener or the override writes the age over the group.
-quote_line=$(printf 'D "%s/a'\'' b" - - root 1h' "$dir")
+quote_line=$(printf 'D "%s/a'\'' b" - - root amM:1h' "$dir")
 printf '%s\n' "$quote_line" > "$cfg/quote.conf"
 quote_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/quote.err")
 if ! { printf '%s\n' "$quote_rules" | grep -Fxq "$quote_line" &&
@@ -1194,7 +1256,7 @@ printf 'unchanged\n' > "$raw_open"
 ln "$raw_open" "$raw_root/other-device"
 printf 'unchanged\n' > "$raw_root/closed"
 printf 'unchanged\n' > "$raw_root/static"
-printf 'd %s - - - 12h\nx %s/static\n' "$raw_root" "$raw_root" > "$cfg/raw.conf"
+printf 'd %s - - - amM:12h\nx %s/static\n' "$raw_root" "$raw_root" > "$cfg/raw.conf"
 ln -s "$raw_tmp" "$cfg/raw-tmp"
 # shellcheck disable=SC2217 # sleep holds the file open for the in-use scan
 (cd "$raw_cwd" && exec sleep infinity < "$raw_open") & raw_pid=$!; pids="$pids $raw_pid"
@@ -1380,7 +1442,7 @@ if printf '%s\n' "$rules" | grep -Eq '^[xX][!-]*[[:space:]]+"/tmp/*"$|^[xX][!-]*
 	echo "FAIL: generated rules must not exclude /tmp itself or non-/tmp paths"
 	fail=1
 fi
-printf '%s\n' "$rules" | grep -Fxq "X $dir/distro-*" || {
+printf '%s\n' "$rules" | grep -Fxq "X $dir/distro-* - - - amM:12h" || {
 	echo "FAIL: --print-rules should import /tmp X rules from --cat-config"
 	fail=1
 }
@@ -2180,12 +2242,12 @@ sources_dropin=$(printf '50-keep\r.conf')
 mkdir "$sources_conf.d"
 printf 'd %s - - - amM:12h' "$dir" > "$sources_conf"
 printf 'x %s/source-dropin' "$dir" > "$sources_conf.d/$sources_dropin"
-printf '# /usr/lib/tmpfiles.d/ignored.conf\r\nx /tmp\r\nx /tmp/\r\nx "/tmp/"\r\nx /tmp/\r\r\nx /var/tmp/other\r\n# /usr/lib/tmpfiles.d/package\t.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-package\r\nX %s/source-second\n' \
+printf '# /usr/lib/tmpfiles.d/ignored.conf\r\nx /tmp\r\nx /tmp/\r\nx "/tmp/"\r\nx /tmp/\r\r\nx /var/tmp/other\r\n# /usr/lib/tmpfiles.d/package\t.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-package\r\nX %s/source-second - - - amM:12h\n' \
 	"$dir" "$dir" > "$cfg/sources.cat"
 sources_expected=$(printf '%s\n' \
 	"# source: $cfg/sources???.conf" "d $dir - - - amM:12h" \
 	"# source: $cfg/sources???.conf.d/50-keep?.conf" "x $dir/source-dropin" \
-	'# source: /usr/lib/tmpfiles.d/package?.conf' "x $dir/source-package" "X $dir/source-second" \
+	'# source: /usr/lib/tmpfiles.d/package?.conf' "x $dir/source-package" "X $dir/source-second - - - amM:12h" \
 	'# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)')
 status=0
 sources_out=$(CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
@@ -2478,7 +2540,7 @@ override_quoted=$override_root/quoted${tab}keep
 mkdir -p "$override_root/keep/nested" "$override_root/keep-sibling" "$override_quoted"
 touch "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old"
 old "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old"
-# The literal 1s rule also considers ctime and birth time, which cannot be backdated.
+# The file selector defaults to all timestamps, including ctime and birth time.
 sleep 2
 # An e root at the excluded path honours the x rule, so d, D, v, q, Q and C
 # override it there while e overrides an ancestor x rule at a nested path.
@@ -2486,7 +2548,7 @@ mkdir "$cfg/override-source"
 for cleanup_type in d D v q Q C; do
 	cleanup_arg=
 	[ "$cleanup_type" != C ] || cleanup_arg=" $cfg/override-source"
-	printf 'x %s/keep\n%s %s/keep - - - 1s%s\n%s %s/keep-sibling - - - 1s%s\n' \
+	printf 'x %s/keep\n%s %s/keep - - - M:1s%s\n%s %s/keep-sibling - - - M:1s%s\n' \
 		"$override_root" "$cleanup_type" "$override_root" "$cleanup_arg" \
 		"$cleanup_type" "$override_root" "$cleanup_arg" > "$cfg/check-override.conf"
 	for override_path in keep/old keep/nested/old keep-sibling/old; do
@@ -2504,7 +2566,7 @@ for cleanup_type in d D v q Q C; do
 		fi
 	done
 done
-printf 'x %s/keep\ne %s/keep/nested - - - 1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+printf 'x %s/keep\ne %s/keep/nested - - - M:1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -2514,8 +2576,8 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	fail=1
 fi
 # Name the nested root even when an age-less or older-age outer rule comes first.
-for outer_age in - 30d; do
-	printf 'x %s/keep\nd %s/keep - - - %s\nd %s/keep/nested - - - 1s\n' "$override_root" "$override_root" "$outer_age" "$override_root" > "$cfg/check-override.conf"
+for outer_age in - M:30d; do
+	printf 'x %s/keep\nd %s/keep - - - %s\nd %s/keep/nested - - - M:1s\n' "$override_root" "$override_root" "$outer_age" "$override_root" > "$cfg/check-override.conf"
 	status=0
 	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
 		2> "$cfg/check-override.err") || status=$?
@@ -2534,7 +2596,7 @@ if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check-override.expected" "$cfg/check-ov
 	echo 'FAIL: --check0 should retain its output and omit the overridden-exclusion advisory'
 	fail=1
 fi
-printf 'x %s/keep*\nd %s/keep - - - 1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+printf 'x %s/keep*\nd %s/keep - - - M:1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -2542,7 +2604,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	echo 'FAIL: --check should omit the overridden-exclusion advisory for glob rules'
 	fail=1
 fi
-printf 'x "%s"\nd "%s" - - - 1s\n' "$override_quoted" "$override_quoted" > "$cfg/check-override.conf"
+printf 'x "%s"\nd "%s" - - - M:1s\n' "$override_quoted" "$override_quoted" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_quoted/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -3356,12 +3418,12 @@ done
 rm -rf "$filter_root"
 # Types other than d must not bypass a prefix, while x/X remain unchanged.
 filter_root=$(mktemp -d "$dir/root-filter.XXXXXX")
-printf 'd %s - - - amM:12h\nx %s/keep/guard\nX %s/keep/other\n' "$filter_root" "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
-for rule_type in D e v q Q C R f; do printf '%s %s/keep/%s - - - 12h\n' "$rule_type" "$filter_root" "$rule_type" >> "$cfg/root-filter.conf"; done
+printf 'd %s - - - amM:12h\nx %s/keep/guard\nX %s/keep/other - - - amM:12h\n' "$filter_root" "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+for rule_type in D e v q Q C R f; do printf '%s %s/keep/%s - - - amM:12h\n' "$rule_type" "$filter_root" "$rule_type" >> "$cfg/root-filter.conf"; done
 filter_rules=$(TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$filter_root/keep")
 if printf '%s\n' "$filter_rules" | grep -Eq '^[DevqQCRf] ' ||
 	! printf '%s\n' "$filter_rules" | grep -Fxq "x $filter_root/keep/guard" ||
-	! printf '%s\n' "$filter_rules" | grep -Fxq "X $filter_root/keep/other"; then
+	! printf '%s\n' "$filter_rules" | grep -Fxq "X $filter_root/keep/other - - - amM:12h"; then
 	echo "FAIL: explicit exclusions must filter every non-x/X root type"
 	fail=1
 fi
@@ -3373,7 +3435,7 @@ printf 'untouched\n' > "$scope_outside/sentinel"
 ln -s "$scope_outside" "$filter_root/outside"
 for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/glob*" \
 	"$scope_outside" "/tmp/..$scope_outside" "$filter_root/outside"; do
-	printf 'e "%s" - - - 12h\n' "$bad_root" > "$cfg/root-filter.conf"
+	printf 'e "%s" - - - amM:12h\n' "$bad_root" > "$cfg/root-filter.conf"
 	for filter_mode in real dry check rules unfiltered export prefix; do
 		case "$filter_mode" in
 			real) set -- ;;
@@ -3399,7 +3461,7 @@ for bad_root in "$filter_root/encoded\\x20root" "$filter_root/%T" "$filter_root/
 done
 mkdir "$filter_root/inside"
 ln -s "$filter_root/inside" "$filter_root/alias"
-printf 'd /tmp - - - 12h\nd %s/inside - - - 12h\nd %s/alias - - - 12h\nx %s\nX %s/*\n' \
+printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\nX %s/*\n' \
 	"$filter_root" "$filter_root" "$scope_outside" "$scope_outside" > "$cfg/root-filter.conf"
 if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules > "$cfg/filter.out" ||
 	! grep -Fxq "x $scope_outside" "$cfg/filter.out" || ! grep -Fxq "X $scope_outside/*" "$cfg/filter.out"; then
@@ -3422,12 +3484,12 @@ printf 'x %s/removed\n' "$dropin_root" > "$cfg/conf.d/README"
 # Bare config and drop-in paths can look like awk assignments or cat options.
 stdin_rule="x $dropin_root/from-stdin"
 for relative_conf in policy=jobs.conf -jobs.conf; do
-	printf 'x %s/main-kept\nX %s/main-tree' "$dropin_root" "$dropin_root" > "$cfg/$relative_conf"
+	printf 'x %s/main-kept\nX %s/main-tree - - - amM:12h' "$dropin_root" "$dropin_root" > "$cfg/$relative_conf"
 	ln -s conf.d "$cfg/$relative_conf.d"
 	for override in '' 8h; do
 		set --
 		[ -z "$override" ] || set -- TMPCLEANER_AGE="$override"
-		expected=$(printf '%s\n' "x $dropin_root/main-kept" "X $dropin_root/main-tree" \
+		expected=$(printf '%s\n' "x $dropin_root/main-kept" "X $dropin_root/main-tree - - - amM:12h" \
 			"x $dropin_root/kept" "d $dropin_root - - - amM:${override:-12h}")
 		if ! printf '%s\n' "$stdin_rule" | (
 			cd "$cfg" && env -u LC_ALL LANG=C.UTF-8 "$@" TMPCLEANER_CONF="$relative_conf" \
@@ -3450,7 +3512,7 @@ scope_base=$here
 case "$scope_base" in /tmp|/tmp/*) scope_base=/dev/shm ;; esac
 scope_outside=$(mktemp -d "$scope_base/.tmpcleaner-dropin.XXXXXX")
 printf 'untouched\n' > "$scope_outside/sentinel"
-printf 'd %s - - - 12h\n' "$scope_outside" > "$cfg/conf.d/70-outside.conf"
+printf 'd %s - - - amM:12h\n' "$scope_outside" > "$cfg/conf.d/70-outside.conf"
 for dropin_mode in real dry check rules raw; do
 	case "$dropin_mode" in
 		real) set -- ;;
@@ -3645,14 +3707,14 @@ rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cf
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
 mkdir "$unread_root/private-abc"
 chmod 000 "$unread_root/private-abc"
-printf 'X %s/private-*\n' "$unread_root" > "$cfg/unread.cat"
+printf 'X %s/private-* - - - amM:12h\n' "$unread_root" > "$cfg/unread.cat"
 status=0
 CAT_SHIM_OUT=$cfg/unread.cat TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules \
 	> "$cfg/unread.out" 2> "$cfg/unread.err" || status=$?
 chmod 700 "$unread_root/private-abc"
 if [ "$status" -ne 0 ] ||
 	grep -Fq 'an exclusion rule failed to parse' "$cfg/unread.err" ||
-	! grep -Fxq "X $unread_root/private-*" "$cfg/unread.out"; then
+	! grep -Fxq "X $unread_root/private-* - - - amM:12h" "$cfg/unread.out"; then
 	echo 'FAIL: unreadable glob keep target must not fail a preview as a parse error'
 	fail=1
 fi
@@ -3701,7 +3763,7 @@ for path in "$root/tmpfs" "$root/tmpfs/missing/deeper" "$bind_dir" "$root/bind-f
 		}
 	done
 done
-printf 'd /tmp - - - 12h\nx %s/tmpfs\n' "$root" > "$cfg/mount.conf"
+printf 'd /tmp - - - amM:12h\nx %s/tmpfs\n' "$root" > "$cfg/mount.conf"
 TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out"
 grep -Fxq "x $root/tmpfs" "$cfg/mount.out"
 [ "$(cat "$root/tmpfs/held")" = held ]
@@ -3774,7 +3836,7 @@ ln "$dir/open a%b.txt" "$marker_sibling/held"
 printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
 	"2 1 0:1 /source $marker_mount rw - tmpfs tmpfs rw" \
 	"3 1 0:1 /file $dir/scan'\040\134040\011\012/.tmpcleaner-keep rw - tmpfs tmpfs rw" > "$cfg/mount.walks"
-printf 'd /tmp - - - 12h\n' > "$cfg/mount.conf"
+printf 'd /tmp - - - amM:12h\n' > "$cfg/mount.conf"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-in-use0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
 	! grep -Fzxq "$marker_sibling/held" "$cfg/mount.out" || grep -Fzxq "$marker_mount/held" "$cfg/mount.out"; then
@@ -3927,7 +3989,7 @@ for summary in '' json; do
 	fi
 done
 ln -s . "$nested_tree/alias"
-printf 'd %s/alias/parent - - - 12h\n' "$nested_tree" > "$cfg/nested-check.conf"
+printf 'd %s/alias/parent - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
 touch "$nested_sim/submount/disappears"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf TMPCLEANER_LIST=nul \
 	CLEAN_SHIM_POST_UNLINK=$nested_sim/submount/disappears sh "$here/tmpcleaner" "--prefix=$nested_tree/unused" \
@@ -3937,7 +3999,7 @@ if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.con
 fi
 rm -rf "$nested_tree" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
-printf 'd %s - - - 12h\n' "$dir" > "$cfg/mount.conf"
+printf 'd %s - - - amM:12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
 head -n 1 /proc/self/mountinfo > "$cfg/mount.truncated"
 printf '1 2 0:1 / /tmp/truncated rw - tmpfs\n' >> "$cfg/mount.truncated"
@@ -3967,7 +4029,7 @@ done
 printf '1 2 0:1 / /tmp rw - tmpfs  rw\n' > "$cfg/mount.emptysrc"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.emptysrc TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" ||
-	! grep -Fq "d $dir - - - 12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
+	! grep -Fq "d $dir - - - amM:12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
 	echo 'FAIL: empty mount_source record in mountinfo must be accepted'
 	fail=1
 fi
@@ -3988,7 +4050,7 @@ printf '%s\n' '1 2 0:1 / / rw - tmpfs tmpfs rw' \
 	> "$cfg/mount.nsfs"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nsfs TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" ||
-	! grep -Fq "d $dir - - - 12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
+	! grep -Fq "d $dir - - - amM:12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
 	echo 'FAIL: nsfs mountinfo root net:[N] must be accepted'
 	fail=1
 fi
@@ -5752,12 +5814,12 @@ printf 'kept\n' > "$dir/rulekeep/xonly"
 printf 'kept\n' > "$dir/rulekeep/overridden/sub/f"
 old "$dir/rulekeep/xonly" "$dir/rulekeep/overridden/sub/f" "$dir/rulekeep/overridden/sub" "$dir/rulekeep/overridden"
 printf 'd %s/rulekeep - - - amM:12h\n' "$dir" > "$cfg/rulekeep-xonly.conf"
-printf 'X %s/rulekeep/xonly\nX %s/rulekeep/xonly\n' "$dir" "$dir" > "$cfg/rulekeep.cat"
+printf 'X %s/rulekeep/xonly - - - amM:12h\nX %s/rulekeep/xonly - - - amM:12h\n' "$dir" "$dir" > "$cfg/rulekeep.cat"
 status=0
 check_out=$(CAT_SHIM_OUT=$cfg/rulekeep.cat TMPCLEANER_CONF=$cfg/rulekeep-xonly.conf sh "$here/tmpcleaner" \
 	--check "$dir/rulekeep/xonly" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/xonly" ] ||
-	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: X $dir/rulekeep/xonly" ]; then
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: X $dir/rulekeep/xonly - - - amM:12h" ]; then
 	echo 'FAIL: --check must name a duplicate package X rule'
 	fail=1
 fi

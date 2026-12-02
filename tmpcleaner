@@ -807,7 +807,7 @@ in_use() {
 		# A group can still be listed when its exited leader hides the task directory.
 		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
-	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk PROC_ERRORS=$scratch/proc-errors MOUNT_PATTERN=$mount_re \
+	} | HOLDERS=$holders_file PARTIAL_WALK=$scratch/partial-protection-walk PROC_ERRORS=$scratch/proc-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
 		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
 		BEGIN {
 			RS = "\0"
@@ -1141,6 +1141,7 @@ in_use() {
 			if (!nwanted && !unlisted) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = "find /tmp -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>/dev/null"
+			if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" " cmd
 			keep_sockets = -1
 			while ((cmd | getline line) > 0) {
 				n = index(line, " ")
@@ -1181,7 +1182,7 @@ build_excl() {
 	rm -f "$3.z"
 }
 
-rules() {
+configured_rules() {
 	dropins
 	set -- "$conf"
 	if [ -d "$conf.d" ]; then
@@ -1307,6 +1308,101 @@ rules() {
 			}
 		}
 	' "$scratch/cat" || return 1
+}
+
+atime_walk=''
+walk_command() {
+	if [ -n "$atime_walk" ]; then set -- sh "$atime_walk" "$@"; fi
+	"$@"
+}
+
+prepare_walk() {
+	# Inspect the same fields that will reach tmpfiles, after duration overrides
+	# and distro imports. With no uppercase selector, tmpfiles defaults to ABM.
+	dir_atime=$(LC_ALL=C awk '
+		/^[ \t]*(#|$)/ { next }
+		{
+			sub(/\015$/, "")
+			# Blanks inside quoted or escaped fields belong to the same word.
+			patsplit($0, f, /([^ \t"\047\\]|\\.|"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047)+/)
+			type = f[1]; gsub(/["\047]/, "", type)
+			if (type ~ /!/ || (type !~ /^[dDevqQCrRxX][-=?~^+$]*$/ && !index(type, "\\"))) next
+			age = f[6]; gsub(/["\047]/, "", age)
+			path = f[2]; gsub(/["\047]/, "", path); gsub(/\/+/, "/", path); sub(/\/$/, "", path)
+			if (age == "" || age == "-") {
+				if (type ~ /^X/ || index(type, "\\")) inherit[path] = 1
+				next
+			}
+			# A finite duration contains a digit. Let tmpfiles diagnose bad ages.
+			if (age !~ /[0-9\\]/) next
+			if (type ~ /^[dDvqQ]/ || index(type, "\\")) owner[path] = 1
+			if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\]/ || selector[1] !~ /[BCM]/) {
+				needs_atime = 1
+				exit
+			}
+		}
+		END {
+			if (needs_atime) { print 1; exit }
+			# Older tmpfiles copies only the duration from an owning directory to X.
+			if (length(owner)) for (p in inherit) {
+				path = p
+				do {
+					if (path in owner || path ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }
+				} while (sub(/\/[^/]*$/, "", path))
+			}
+		}
+	' "$1") || return 1
+	[ -n "$dir_atime" ] || return 0
+	if [ "$dir_atime" = inherit ] && systemd-tmpfiles --version | LC_ALL=C awk '
+		NR == 1 && $1 == "systemd" && $2 + 0 >= 262 { inherits_selector = 1 }
+		END { exit !inherits_selector }
+	'; then
+		return 0
+	fi
+	atime_walk=$scratch/atime-walk
+	cat > "$atime_walk" <<'EOF' || return 1
+mount_info() {
+	# Read the visible mount ID without enumerating /tmp. Stacked mounts can
+	# have identical mountpoints and different atime settings.
+	LC_ALL=C awk '
+		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
+		$1 == id && ($5 == "/" || $5 == "/tmp") { print $5, $6; found = 1; exit }
+		END { if (!found) exit 1 }
+	' /proc/self/mountinfo < /tmp
+}
+preserves_atime() {
+	case ",${info#* }," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac
+}
+info=$(mount_info) || exit 125
+ready=${0%/*}/atime-ready
+if ! preserves_atime; then
+	if [ "$1" != --private ]; then
+		# Distinguish namespace setup failures from find's partial-walk status 1.
+		: > "$ready" || exit 125
+		unshare --mount --propagation private sh "$0" --private "$@"
+		status=$?
+		[ -s "$ready" ] || exit 125
+		exit "$status"
+	fi
+	# A bind remount preserves submounts and changes only this private mount.
+	mount -in -o "remount,bind,${info#* },nodiratime" -- "${info%% *}" "${info%% *}" || exit 125
+	info=$(mount_info) && preserves_atime || exit 125
+fi
+if [ "$1" = --private ]; then
+	shift
+	printf x > "$ready" || exit 125
+fi
+exec "$@"
+EOF
+	walk_command true 2>/dev/null
+}
+
+rules() {
+	configured_rules > "$scratch/rules" || return 1
+	if ! prepare_walk "$scratch/rules"; then
+		echo "${err_tag}tmpcleaner: cannot preserve directory access time for this age policy; refusing before the protection walk" >&2
+		exit "$errstatus"
+	fi
 	# File names are untrusted (any user can hold a file open), so each must
 	# match only itself. NUL-separated, so a newline in a name cannot start a
 	# new rule. tmpfiles treats a path with * ? [ as a glob: there, escape the
@@ -1325,7 +1421,7 @@ rules() {
 		set -- -mmin "-$marker_age_minutes"
 	fi
 	# A mount at depth one must reach -prune, including in the active marker walk.
-	LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 3 -regextype posix-extended -regex "$mount_re" -prune -o \
+	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 3 -regextype posix-extended -regex "$mount_re" -prune -o \
 		! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f "$@" -printf '%h\0' \
 		> "$scratch/markers" 2>/dev/null || {
 		[ "$?" -eq 1 ] || return 1
@@ -1335,7 +1431,7 @@ rules() {
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
 	if [ -z "${markers_warned:-}" ]; then
 		markers_warned=1
-		LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 6 -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
+		walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 6 -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
 			\( -path /tmp/.tmpcleaner-keep -o -path '/tmp/*/*/*/.tmpcleaner-keep' \) -print0 2>/dev/null |
 			LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
 			WARN_TAG=$warn_tag LC_ALL=C awk '
@@ -1356,9 +1452,9 @@ rules() {
 	fi
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || return 1
 	if [ -n "$with_sources" ]; then
-		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' || return 1
+		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules" || return 1
 	fi
-	cat "$scratch/excl" || return 1
+	cat "$scratch/excl" >> "$scratch/rules" || return 1
 }
 
 filter_rules() {
@@ -1441,7 +1537,7 @@ filter_rules() {
 tmpfiles_log_level=info
 tmpfiles_log_target=console
 parsed_tmpfiles() {
-	SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
+	walk_command env SYSTEMD_LOG_LEVEL=$tmpfiles_log_level SYSTEMD_LOG_TARGET=$tmpfiles_log_target SYSTEMD_LOG_COLOR=0 \
 		SYSTEMD_LOG_LOCATION=0 SYSTEMD_LOG_TIME=0 SYSTEMD_LOG_TID=0 \
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
@@ -1455,7 +1551,7 @@ generate_rules() {
 	scan_failed='' walk_incomplete=''
 	saved_with_sources=$with_sources
 	[ -z "$check" ] || with_sources=
-	rules > "$scratch/rules" || {
+	rules || {
 		with_sources=$saved_with_sources
 		if [ "$walk_incomplete" = 1 ]; then
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
@@ -1622,7 +1718,7 @@ check_entries() {
 	elif [ ! -L "$check" ] && [ -d "$check" ]; then
 		descendants=$scratch/check-descendants
 		[ -z "$check0" ] || descendants=/dev/null
-		entries=$(LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 -regextype posix-extended \
+		entries=$(walk_command env LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 -regextype posix-extended \
 			\( -regex "$mount_re" -prune -printf M -o \( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit -o -printf . \) \
 			-fprint0 "$descendants" 2>/dev/null) || {
 			printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
@@ -2017,10 +2113,11 @@ if [ -n "$check$check0" ]; then
 						gsub(/%%/, "%", rule)
 						for (p = target; p != ""; sub(/\/[^\/]*$/, "", p)) {
 							if (escaped ? rule == p : glob_matches(rule, p)) {
-								rule = type " " (escaped ? quoted : rule)
-								gsub(/[\001-\037\177]/, "?", rule)
-								print i " " rule > ENVIRON["CANDIDATES"]
-								if (first == "") first = i " " configured " " rule
+								# Report the full configured line, including any age on an X rule.
+								line = lines[i]
+								gsub(/[\001-\037\177]/, "?", line)
+								print i " " line > ENVIRON["CANDIDATES"]
+								if (first == "") first = i " " configured " " line
 								break
 							}
 							if (type !~ /^x/) break
@@ -2162,7 +2259,7 @@ if [ -n "$check$check0" ]; then
 			printf '%s\n' "$reason" >&2
 			if [ -n "$with_sources" ] && [ -n "$named_rule" ]; then
 				with_sources=1
-				rules > "$scratch/rules-sources" || exit 2
+				configured_rules > "$scratch/rules-sources" || exit 2
 				# keep-rules holds verbatim copies of the x/X rule lines, so the named
 				# rule's own line finds its labelled block in the --with-sources listing.
 				N=$named_rule KEEP_RULES=$scratch/keep-rules LC_ALL=C awk '
@@ -2280,7 +2377,7 @@ snapshot() {
 		fi
 		# Only a preview needs a record for the mount that blocks its parents.
 		[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
-		LC_ALL=C find "$root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
+		walk_command env LC_ALL=C find "$root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
 			[ ! -e "$root" ] || : > "$scratch/walk-failed"
 		}
 		[ -z "$snapshot_sizes" ] || cat "$scratch/root-sizes" >> "$snapshot_sizes"
@@ -2632,9 +2729,9 @@ if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then
 	}
 fi
 if [ "${TMPCLEANER_LIST:-}" = nul ]; then
-	systemd-tmpfiles --clean "$@" - < "$scratch/rules" >&2 || status=$?
+	walk_command systemd-tmpfiles --clean "$@" - < "$scratch/rules" >&2 || status=$?
 else
-	systemd-tmpfiles --clean "$@" - < "$scratch/rules" || status=$?
+	walk_command systemd-tmpfiles --clean "$@" - < "$scratch/rules" || status=$?
 fi
 [ "$status" -eq 0 ] || failure=backend
 

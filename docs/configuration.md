@@ -129,6 +129,22 @@ Preview a one-off override without editing the config:
 sudo env TMPCLEANER_AGE=12h tmpcleaner --dry-run
 ```
 
+## Age directories by access time
+
+`A:12h` makes an empty directory eligible once its last access is 12 hours old.
+A bare duration such as `12h`, or a selector with only lowercase letters such
+as `m:12h`, uses the default directory selector `ABM`, which also checks access
+time. The shipped `abcmBCM:12h` rule checks birth, status-change and modification
+times for directories. See the [tmpfiles.d age selectors](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#Age).
+
+When a policy uses directory access time, tmpcleaner preserves it during
+protection scans, previews and cleanup. A read-only, `noatime` or `nodiratime`
+mount already preserves it. Otherwise tmpcleaner uses `unshare` and `mount`
+from util-linux to set `nodiratime` on the mount containing `/tmp` in a private
+mount namespace. If it cannot establish that view, it reports
+`cannot preserve directory access time` before the protection walk and exits
+with status 1 (2 for `--check` and `--check0`).
+
 ## Expire abandoned markers
 
 Set `TMPCLEANER_MARKER_AGE` to a positive integer of at most six digits
