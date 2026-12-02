@@ -5342,6 +5342,68 @@ if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN
 	echo 'FAIL: duration calculation failure must retain other gauges and status without a warning'
 	fail=1
 fi
+# Hold the first writer at rename until the second waits for its lock or
+# finishes its own rename. Without the lock the first writer publishes last.
+metrics_race=$(mktemp -d "$cfg/metrics-race.XXXXXX")
+cat > "$metrics_race/wait-for-metrics" <<'SHIM'
+#!/bin/sh
+exec timeout 15 sh -c 'until [ -f "$1" ]; do sleep 0.01; done' sh "$1"
+SHIM
+cat > "$metrics_race/flock" <<SHIM
+#!/bin/sh
+if [ "\$METRICS_WRITER" = second ]; then
+	"$(command -v flock)" -n "\$@" && exit 0
+	: > "\${TMPCLEANER_METRICS%/*}/release"
+fi
+exec "$(command -v flock)" "\$@"
+SHIM
+cat > "$metrics_race/mv" <<SHIM
+#!/bin/sh
+set -eu
+src= dest=
+for arg do src=\$dest; dest=\$arg; done
+[ "\$dest" = "\$TMPCLEANER_METRICS" ] || exec "$(command -v mv)" "\$@"
+gate=\${dest%/*}
+cp -- "\$src" "\$gate/\$METRICS_WRITER.staged"
+cp -- "\$dest" "\$gate/\$METRICS_WRITER.seen"
+if [ "\$METRICS_WRITER" = first ]; then
+	: > "\$gate/ready"
+	wait-for-metrics "\$gate/release"
+fi
+"$(command -v mv)" "\$@"
+[ "\$METRICS_WRITER" != second ] || : > "\$gate/release"
+SHIM
+chmod +x "$metrics_race/wait-for-metrics" "$metrics_race/flock" "$metrics_race/mv"
+metrics_writer() {
+	PATH="$metrics_race:$PATH" METRICS_WRITER=$1 CLEAN_SHIM_STATUS=$2 DATE_SHIM_VALUE=$3 \
+		FIND_SHIM_ROOT=$dir/duration TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$gate/run.prom \
+		sh "$here/tmpcleaner" >/dev/null 2>&1
+}
+for order in 42:0 0:42; do
+	gate=$metrics_race/${order%:*}
+	mkdir "$gate"
+	cp "$cfg/duration.prom" "$gate/run.prom"
+	metrics_writer first "${order%:*}" 2000000001 &
+	writer_pid=$!
+	pids="$pids $writer_pid"
+	"$metrics_race/wait-for-metrics" "$gate/ready" || { echo 'FAIL: timed out waiting for the first metrics writer'; exit 1; }
+	first_status=0 second_status=0
+	metrics_writer second "${order#*:}" 2000000002 || second_status=$?
+	wait "$writer_pid" || first_status=$?
+	forget_pid "$writer_pid"
+	expected_success=2000000001
+	[ "${order#*:}" != 0 ] || expected_success=2000000002
+	if [ "$first_status:$second_status" != "$order" ] ||
+		! grep -Fxq "tmpcleaner_last_success_timestamp_seconds $expected_success" "$gate/run.prom" ||
+		! grep -Fxq "tmpcleaner_last_exit_status $second_status" "$gate/run.prom" ||
+		! cmp -s "$cfg/duration.prom" "$gate/first.seen" ||
+		! cmp -s "$gate/first.staged" "$gate/second.seen" ||
+		! cmp -s "$gate/second.staged" "$gate/run.prom"; then
+		echo "FAIL: concurrent metrics writers must preserve the success timestamp, complete files and cleanup statuses ($order)"
+		fail=1
+	fi
+done
+rm -rf "$metrics_race"
 rm -f "$cfg/duration.called"
 shim env DURATION_SHIM_MARKER=$cfg/duration.called CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/duration.conf \
 	sh "$here/tmpcleaner" >/dev/null 2>&1

@@ -362,8 +362,14 @@ write_metrics() {
 			print formatted
 		}' /proc/uptime 2>/dev/null) || metric_duration=NaN
 	mdir=${TMPCLEANER_METRICS%/*}
+	# Keep the lock directory across publications so waiters share one inode.
+	mlock=${TMPCLEANER_METRICS%.prom}.lck
 	# A metrics failure is logged, never turned into the run's exit status.
-	if [ ! -d "$TMPCLEANER_METRICS" ] && now=$(date +%s 2>/dev/null) && mtmp=$(mktemp "${mdir:-/}/.tmpcleaner.XXXXXX" 2>/dev/null) && {
+	if [ ! -d "$TMPCLEANER_METRICS" ] &&
+		{ mkdir -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&
+		mtmp=$(mktemp "${mdir:-/}/.tmpcleaner.XXXXXX" 2>/dev/null) && (
+		flock -x 9 || exit 1
+		now=$(date +%s) || exit 1
 		last_success=0
 		if [ "$exit_status" = 0 ]; then
 			last_success=$now
@@ -432,7 +438,7 @@ tmpcleaner_pressure_mode_active $metric_pressure_active
 # TYPE tmpcleaner_last_run_duration_seconds gauge
 tmpcleaner_last_run_duration_seconds $metric_duration
 EOF
-	} 2>/dev/null; then
+	) 2>/dev/null 9< "$mlock/"; then
 		:
 	else
 		rm -f "${mtmp:-}" 2>/dev/null || :
