@@ -133,7 +133,19 @@ endif
 uninstall:
 	$(call check_install_paths,$(program_paths) $(if $(filter 0,$(KEEP_CONFIG)),$(local_config_paths)))
 ifeq ($(DESTDIR),)
-	-systemctl disable --now tmpcleaner.timer
+# Separate stop jobs report each failure and wait for the unit to finish stopping.
+	@unit_file_missing() { \
+		load_state=$$(systemctl show -p LoadState --value "$$1") && [ "$$load_state" = not-found ]; \
+	}; \
+	systemctl disable tmpcleaner.timer || unit_file_missing tmpcleaner.timer || exit 1; \
+	for unit in tmpcleaner.timer tmpcleaner.service; do \
+		systemctl stop "$$unit" || unit_file_missing "$$unit" || exit 1; \
+		active_state=$$(systemctl show -p ActiveState --value "$$unit") || exit 1; \
+		case "$$active_state" in \
+			inactive|failed) ;; \
+			*) echo "make uninstall: $$unit is $$active_state after stop" >&2; exit 1 ;; \
+		esac; \
+	done
 endif
 	rm -f -- $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.service) $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.timer)
 	rm -f -- $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.default)

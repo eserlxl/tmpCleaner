@@ -45,7 +45,16 @@ On a running system the first cleanup starts as soon as the timer is enabled (th
 
 **Migrating from a source install:** run `sudo make uninstall KEEP_CONFIG=1` from your source checkout, then install the package. Older checkouts default to removing the configuration, so pass `KEEP_CONFIG=1` explicitly. Uninstall then keeps `/etc/tmpcleaner/tmpcleaner.conf`, its `.new` copy and the `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins, and removes the `.default` comparison copy. Pacman keeps the existing `tmpcleaner.conf` and writes new defaults as `.pacnew`. Removing the source units also prevents units left in `/etc/systemd/system` from shadowing the packaged ones in `/usr/lib/systemd/system`.
 
-Package installation and upgrades warn if `/usr/local/bin/tmpcleaner`, `/etc/systemd/system/tmpcleaner.service` or `/etc/systemd/system/tmpcleaner.timer` remain from a source install, listing each leftover path and how to remove it. The source units override the packaged ones, so package upgrades do not update the running copy. The warning only prints instructions: run `sudo make uninstall KEEP_CONFIG=1` from the source checkout, or disable the timer with `sudo systemctl disable --now tmpcleaner.timer`, delete the listed files and run `sudo systemctl daemon-reload`. Then run `sudo systemctl enable --now tmpcleaner.timer` if it was enabled before migration.
+Package installation and upgrades warn if `/usr/local/bin/tmpcleaner`,
+`/etc/systemd/system/tmpcleaner.service` or `/etc/systemd/system/tmpcleaner.timer`
+remain from a source install, listing each leftover path and how to remove it.
+The source units override the packaged ones, so package upgrades do not update the
+running copy. Run `sudo make uninstall KEEP_CONFIG=1` from the source checkout.
+For manual removal, run `sudo systemctl disable tmpcleaner.timer`,
+`sudo systemctl stop tmpcleaner.timer` and `sudo systemctl stop tmpcleaner.service`
+in order. Once both units have stopped, delete the listed files and run
+`sudo systemctl daemon-reload`. Then run `sudo systemctl enable --now tmpcleaner.timer`
+if it was enabled before migration.
 
 ### From source
 
@@ -86,8 +95,7 @@ sudo make install ENABLE_TIMER=1
 `ENABLE_TIMER` accepts only `0` or `1` (default `0`). Value `0` still reloads
 systemd after installation but does not stop an already running timer; value `1`
 also runs `systemctl enable --now tmpcleaner.timer`.
-Staged installs skip all service actions with either value; uninstall still
-disables and stops the timer when `DESTDIR` is empty.
+Staged installs skip all service actions with either value.
 
 `make install` checks the destination paths and generates the service unit before updating the configuration. Run `sudo make install-conf` to update the configuration alone.
 
@@ -115,8 +123,10 @@ Targets: `preview` (dry-run to `preview.txt`), `install`, `install-conf`, `unins
 ### Arch Linux (AUR)
 
 ```sh
-sudo systemctl disable --now tmpcleaner.timer
-sudo pacman -R linux-tmpcleaner
+sudo systemctl disable tmpcleaner.timer &&
+  sudo systemctl stop tmpcleaner.timer &&
+  sudo systemctl stop tmpcleaner.service &&
+  sudo pacman -R linux-tmpcleaner
 ```
 
 Pacman preserves an edited `/etc/tmpcleaner/tmpcleaner.conf` as `/etc/tmpcleaner/tmpcleaner.conf.pacsave`.
@@ -127,9 +137,13 @@ Pacman preserves an edited `/etc/tmpcleaner/tmpcleaner.conf` as `/etc/tmpcleaner
 sudo make uninstall
 ```
 
+A live uninstall disables and stops `tmpcleaner.timer`, then stops `tmpcleaner.service`.
+It waits for both units to be inactive or absent before removing the unit files, binary
+or configuration. If systemd fails to disable or stop a present unit, or cannot confirm
+its state, uninstall exits with the files in place.
+
 By default (`KEEP_CONFIG=1`), `make uninstall` keeps `tmpcleaner.conf`, its `.new`
-copy, and the `tmpcleaner.conf.d` drop-ins (the local exclusions), while disabling and
-stopping the timer and removing the binary and systemd units.
+copy, and the `tmpcleaner.conf.d` drop-ins (the local exclusions).
 Uninstall always removes the `.default` comparison copy, so a later `make install`
 over an edited config writes a `.new` once, even if the shipped defaults are unchanged.
 
@@ -143,9 +157,8 @@ sudo make uninstall KEEP_CONFIG=0
 and the `tmpcleaner.conf.d` drop-ins (the local exclusions), while keeping anything
 else in the directory (removing `CONFDIR` itself only when empty); back up your rules first.
 
-`KEEP_CONFIG` accepts only `0` or `1` (default `1`). It changes only configuration
-removal; the binary and units are still removed and the timer is stopped and
-disabled. Staged uninstall still skips service actions.
+`KEEP_CONFIG` accepts only `0` or `1` (default `1`) and controls only configuration
+removal. A staged uninstall (non-empty `DESTDIR`) skips all service actions.
 
 **Migration note:** Earlier versions defaulted to `ENABLE_TIMER=1` (enabling the timer
 during `make install`) and `KEEP_CONFIG=0` (removing the configuration during

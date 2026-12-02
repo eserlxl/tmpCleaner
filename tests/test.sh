@@ -6458,7 +6458,32 @@ staged=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
 staged_dest="$staged/root safe"
 staged_units="/usr/lib/systemd units"
 mkdir "$staged/fakes"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/systemctl.log"\n' "$staged" > "$staged/fakes/systemctl"
+cat > "$staged/fakes/systemctl" <<'SHIM'
+#!/bin/sh
+set -eu
+staged=${0%/fakes/systemctl}
+printf '%s\n' "$*" >> "$staged/systemctl.log"
+[ "$*" != "${SYSTEMCTL_FAIL:-}" ] || exit 1
+case "$*" in
+	'disable tmpcleaner.timer') [ "$2" != "${SYSTEMCTL_ABSENT:-}" ] || exit 1 ;;
+	'disable --now tmpcleaner.timer'|'stop tmpcleaner.timer'|'stop tmpcleaner.service')
+		unit=${3:-$2}
+		[ "$unit" != "${SYSTEMCTL_ABSENT:-}" ] || exit 5
+		if [ "$unit" = tmpcleaner.service ] && [ -e "$staged/$unit.active" ]; then
+			# An active cleaner must still have its files when its stop job completes.
+			[ ! -e "$staged/tmpcleaner.timer.active" ] && [ -x "$BINDIR/tmpcleaner" ] &&
+				[ -f "$UNITDIR/tmpcleaner.service" ] && [ -f "$UNITDIR/tmpcleaner.timer" ] &&
+				[ -f "$CONFDIR/tmpcleaner.conf.default" ] || exit 1
+		fi
+		rm -f "$staged/$unit.active" ;;
+	'show -p LoadState --value '*)
+		if [ "$5" = "${SYSTEMCTL_ABSENT:-}" ]; then echo not-found; else echo loaded; fi ;;
+	'show -p ActiveState --value '*)
+		if [ -e "$staged/$5.active" ]; then echo active; else echo inactive; fi ;;
+	daemon-reload|'enable --now tmpcleaner.timer') ;;
+	*) exit 64 ;;
+esac
+SHIM
 chmod +x "$staged/fakes/systemctl"
 PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged_dest" PREFIX=/usr UNITDIR="$staged_units" >/dev/null
 [ -x "$staged_dest/usr/bin/tmpcleaner" ] || {
@@ -6811,30 +6836,51 @@ for invalid_keep in '' 2 yes '0 1' '1 0' 00; do
 		fail=1
 	fi
 done
+for failed_action in 'disable tmpcleaner.timer' 'stop tmpcleaner.timer' 'stop tmpcleaner.service' \
+	'show -p ActiveState --value tmpcleaner.service'; do
+	: > "$staged/systemctl.log"
+	touch "$staged/tmpcleaner.timer.active" "$staged/tmpcleaner.service.active"
+	status=0
+	PATH="$staged/fakes:$PATH" SYSTEMCTL_FAIL="$failed_action" make -s -C "$here" uninstall KEEP_CONFIG=0 \
+		BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/failed-stop.log" 2>&1 || status=$?
+	if [ "$status" -eq 0 ] || ! grep -Fxq "$failed_action" "$staged/systemctl.log" ||
+		grep -Fxq daemon-reload "$staged/systemctl.log" || [ ! -x "$custom_bin/tmpcleaner" ] ||
+		[ ! -f "$custom_units/tmpcleaner.service" ] || [ ! -f "$custom_units/tmpcleaner.timer" ] ||
+		! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null; then
+		echo "FAIL: uninstall must preserve files and skip daemon-reload when systemctl $failed_action fails"
+		fail=1
+	fi
+done
+uninstall_actions=$(printf '%s\n' 'disable tmpcleaner.timer' 'stop tmpcleaner.timer' 'stop tmpcleaner.service' daemon-reload)
 rm "$staged/custom-config.expected/tmpcleaner.conf.default"
 : > "$staged/systemctl.log"
+touch "$staged/tmpcleaner.timer.active" "$staged/tmpcleaner.service.active"
 PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall \
 	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ -e "$custom_bin/tmpcleaner" ] || [ -e "$custom_units/tmpcleaner.service" ] ||
 	[ -e "$custom_units/tmpcleaner.timer" ] || ! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null ||
-	[ "$(cat "$staged/systemctl.log")" != "$(printf 'disable --now tmpcleaner.timer\ndaemon-reload')" ]; then
-	echo 'FAIL: unstaged uninstall must preserve the config tree except .default by default while removing binary/units and stopping the timer'
+	[ -e "$staged/tmpcleaner.timer.active" ] || [ -e "$staged/tmpcleaner.service.active" ] ||
+	[ "$(sed '/^show /d' "$staged/systemctl.log")" != "$uninstall_actions" ]; then
+	echo 'FAIL: unstaged uninstall must stop the timer and active cleaner before removal and preserve the config tree except .default'
 	fail=1
 fi
 PATH="$staged/fakes:$PATH" make -s -C "$here" install \
 	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 : > "$staged/systemctl.log"
-PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall KEEP_CONFIG=1 \
+touch "$staged/tmpcleaner.service.active"
+PATH="$staged/fakes:$PATH" SYSTEMCTL_ABSENT=tmpcleaner.timer make -s -C "$here" uninstall KEEP_CONFIG=1 \
 	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ -e "$custom_bin/tmpcleaner" ] || [ -e "$custom_units/tmpcleaner.service" ] ||
 	[ -e "$custom_units/tmpcleaner.timer" ] || ! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null ||
-	[ "$(cat "$staged/systemctl.log")" != "$(printf 'disable --now tmpcleaner.timer\ndaemon-reload')" ]; then
-	echo 'FAIL: unstaged KEEP_CONFIG=1 must preserve the config tree except .default while removing binary/units and stopping the timer'
+	[ -e "$staged/tmpcleaner.service.active" ] ||
+	[ "$(sed '/^show /d; /tmpcleaner\.timer$/d' "$staged/systemctl.log")" != "$(printf 'stop tmpcleaner.service\ndaemon-reload')" ]; then
+	echo 'FAIL: with an absent timer, KEEP_CONFIG=1 must still stop the cleaner and preserve the config tree except .default'
 	fail=1
 fi
 rm -rf "$custom_conf/local dir"
 : > "$staged/systemctl.log"
-PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall \
+touch "$staged/tmpcleaner.timer.active"
+PATH="$staged/fakes:$PATH" SYSTEMCTL_ABSENT=tmpcleaner.service make -s -C "$here" uninstall \
 	ENABLE_TIMER=0 KEEP_CONFIG=0 \
 	PREFIX="$staged/prefix" \
 	BINDIR="$make_bin" \
@@ -6847,9 +6893,9 @@ if [ -e "$custom_bin/tmpcleaner" ] ||
 	echo "FAIL: unstaged uninstall with KEEP_CONFIG=0 should remove binary, units, and custom CONFDIR"
 	fail=1
 fi
-if [ ! -f "$staged/systemctl.log" ] ||
-	[ "$(cat "$staged/systemctl.log")" != "$(printf 'disable --now tmpcleaner.timer\ndaemon-reload')" ]; then
-	echo "FAIL: unstaged uninstall should run disable --now tmpcleaner.timer then daemon-reload"
+if [ -e "$staged/tmpcleaner.timer.active" ] ||
+	[ "$(sed '/^show /d; /tmpcleaner\.service$/d' "$staged/systemctl.log")" != "$(printf 'disable tmpcleaner.timer\nstop tmpcleaner.timer\ndaemon-reload')" ]; then
+	echo 'FAIL: with an absent service, uninstall must still disable and stop the timer before reloading systemd'
 	fail=1
 fi
 grep -Fxq 'ExecStart=/usr/local/bin/tmpcleaner' "$here/tmpcleaner.service" || {
