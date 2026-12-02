@@ -366,9 +366,11 @@ write_metrics() {
 	mlock=${TMPCLEANER_METRICS%.prom}.lck
 	# A metrics failure is logged, never turned into the run's exit status.
 	if [ ! -d "$TMPCLEANER_METRICS" ] &&
-		{ mkdir -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&
+		{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&
+		[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] &&
 		mtmp=$(mktemp "${mdir:-/}/.tmpcleaner.XXXXXX" 2>/dev/null) && (
-		flock -x 9 || exit 1
+		# Another holder must not stall the run: give up on metrics after 10 s.
+		flock -w 10 -x 9 || exit 1
 		now=$(date +%s) || exit 1
 		last_success=0
 		if [ "$exit_status" = 0 ]; then
