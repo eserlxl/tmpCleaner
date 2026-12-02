@@ -1402,10 +1402,7 @@ prepare_walk() {
 		}
 	' "$1") || return 1
 	[ -n "$dir_atime" ] || return 0
-	if [ "$dir_atime" = inherit ] && systemd-tmpfiles --version | LC_ALL=C awk '
-		NR == 1 && $1 == "systemd" && $2 + 0 >= 262 { inherits_selector = 1 }
-		END { exit !inherits_selector }
-	'; then
+	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 262 ]; then
 		return 0
 	fi
 	atime_walk=$scratch/atime-walk
@@ -1452,8 +1449,8 @@ rules() {
 		keep_sources=$scratch/keep-sources
 		: > "$keep_sources" || return 1
 	fi
-	configured_rules > "$scratch/rules" || return 1
-	if ! prepare_walk "$scratch/rules"; then
+	configured_rules > "$scratch/rules-raw" || return 1
+	if ! prepare_walk "$scratch/rules-raw"; then
 		echo "${err_tag}tmpcleaner: cannot preserve directory access time for this age policy; refusing before the protection walk" >&2
 		exit "$errstatus"
 	fi
@@ -1506,14 +1503,14 @@ rules() {
 	fi
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || return 1
 	if [ -n "$with_sources" ] && [ -z "$check" ]; then
-		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules" || return 1
+		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules-raw" || return 1
 	fi
-	cat "$scratch/excl" >> "$scratch/rules" || return 1
+	cat "$scratch/excl" >> "$scratch/rules-raw" || return 1
 }
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 PROTECTED=$1 MOUNTS=$scratch/nested-mounts SUGGEST_ROOTS=${3:-} ERR_TAG=$err_tag LC_ALL=C awk '
+	CHECKING=$check$check0 PROTECTED=$1 MOUNTS=$scratch/nested-mounts SUGGEST_ROOTS=${4:-} ERR_TAG=$err_tag LC_ALL=C awk '
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1549,6 +1546,8 @@ filter_rules() {
 		}
 		{
 			sub(/\015$/, "")
+			# tmpfiles also treats a raw NUL as a line ending.
+			if (sub(/\0.*/, "")) refuse("raw NUL in rule")
 			if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")
 		}
 		/^[[:space:]]*(#|$)/ { print; next }
@@ -1584,7 +1583,7 @@ filter_rules() {
 			if (suggest_roots != "" && type ~ /^[dDevqQCrR]$/ && $1 !~ /!/ && split(rest, args) >= 4 && args[4] != "-")
 				printf "%s%c%s%c", lexical, 0, $0, 0 > suggest_roots
 			print
-		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$2"
+		}' "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
 }
 
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
@@ -1604,6 +1603,10 @@ generate_rules() {
 		exit "$errstatus"
 	}
 	scan_failed='' walk_incomplete=''
+	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C awk '
+		NR == 1 && $1 == "systemd" { version = int($2) }
+		END { print version + 0 }
+	') || tmpfiles_version=0
 	rules || {
 		if [ "$walk_incomplete" = 1 ]; then
 			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
@@ -1614,31 +1617,43 @@ generate_rules() {
 		fi
 		exit "$errstatus"
 	}
-	if [ -n "$check" ]; then
-		cp "$scratch/rules" "$scratch/rules-raw" || {
-			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
-			exit "$errstatus"
-		}
-	fi
-	filter_rules "$scratch/sorted" "$scratch/rules" "${1:-}" || {
+	filter_rules "$scratch/sorted" "$scratch/rules-raw" "$scratch/rules" "${1:-}" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
-	# A skipped keep rule would let the cleanup rule remove what it was meant to keep.
+	# Keep the original literal x/X lines used by --check and --suggest-exclusions.
 	LC_ALL=C awk '$1 ~ /^[xX]/' "$scratch/rules" > "$scratch/keep-rules" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
-	# x/X have no create action. This checks every field without cleaning an X
-	# rule with its own age. A non-matching --prefix would skip field validation.
+	set --
+	[ "$tmpfiles_version" -lt 256 ] || set -- --dry-run
+	# A non-matching --prefix skips user and age checks. Parse the full fields,
+	# including when the action is quoted or C-escaped (X = 0x58, x = 0x78).
+	# Blank lines preserve the backend's line numbers for the original rules.
+	LC_ALL=C awk -v dry_run="$#" '
+		{ sub(/\015$/, "") }
+		match($0, /^([ \t]*["\047]*)([xX]|\\(130|170|x[57]8|u00[57]8|U000000[57]8))/, head) {
+			# x and X parse the same fields. Only the inert x goes to a live probe.
+			if (dry_run) print
+			else print head[1] "x" substr($0, RLENGTH + 1)
+			next
+		}
+		{ print "" }
+	' "$scratch/rules-raw" > "$scratch/keep-probe" || {
+		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
+		exit "$errstatus"
+	}
 	keep_status=0
-	parsed_tmpfiles --create - < "$scratch/keep-rules" 2> "$scratch/keep-errors" || keep_status=$?
-	if [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
+	parsed_tmpfiles --create "$@" - < "$scratch/keep-probe" 2> "$scratch/keep-errors" || keep_status=$?
+	# Without --dry-run an unprivileged probe cannot open root-only directories:
+	# status 73 with no <stdin>:N: diagnostic is that, not a parse failure.
+	if [ "$#" -eq 0 ] && [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
 		keep_status=0
 	fi
 	if [ "$keep_status" -ne 0 ]; then
 		ERR_TAG=$err_tag LC_ALL=C awk '
-			NR == FNR { lines[NR] = $0; next }
+			NR == FNR { sub(/\015$/, ""); lines[NR] = $0; next }
 			match($0, /<stdin>:[0-9]+:/) {
 				n = substr($0, RSTART + 8, RLENGTH - 9) + 0
 				if (n in lines) {
@@ -1647,7 +1662,7 @@ generate_rules() {
 				}
 			}
 			END { if (!mapped) exit 1 }
-		' "$scratch/keep-rules" "$scratch/keep-errors" >&2 || cat "$scratch/keep-errors" >&2
+		' "$scratch/rules-raw" "$scratch/keep-errors" >&2 || cat "$scratch/keep-errors" >&2
 		echo "${err_tag}tmpcleaner: an exclusion rule failed to parse; nothing was removed" >&2
 		exit "$errstatus"
 	fi
@@ -2244,7 +2259,7 @@ if [ -n "$check$check0" ]; then
 					LC_ALL=C awk -v keep="$((total_raw - gen_lines))" 'NR <= keep' \
 						"$scratch/rules-raw" > "$scratch/rules-without" || exit 2
 					cat "$scratch/excl-without" >> "$scratch/rules-without" || exit 2
-					filter_rules "$scratch/sorted-without" "$scratch/rules-without" || exit 2
+					filter_rules "$scratch/sorted-without" "$scratch/rules-without" "$scratch/rules-without" || exit 2
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
 						reason='tmpcleaner: kept by an explicit --exclude-prefix'

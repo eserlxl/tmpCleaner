@@ -300,6 +300,16 @@ exec "$(command -v mktemp)" "\$@"
 SHIM
 cat > "$shimdir/systemd-tmpfiles" <<SHIM
 #!/bin/sh
+if [ -n "\${TMPFILES_SHIM_255_PROBE:-}" ]; then
+	[ "\$*" != --version ] || { echo 'systemd 255'; exit 0; }
+	for arg do
+		[ "\$arg" != --dry-run ] || { echo "systemd-tmpfiles: unrecognized option '--dry-run'" >&2; exit 1; }
+	done
+	if [ "\$*" = "--create -" ]; then
+		cat > "\$TMPFILES_SHIM_255_PROBE" || exit 1
+		exec < "\$TMPFILES_SHIM_255_PROBE"
+	fi
+fi
 [ "\$*" != --version ] || exec "$(command -v systemd-tmpfiles)" "\$@"
 if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	[ -z "\${CAT_SHIM_FAIL:-}" ] || exit 1
@@ -315,12 +325,19 @@ if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	fi
 	exit 0
 fi
-if [ "\$*" = "--create -" ] || [ "\$*" = "--clean -" ]; then
+# Only validation uses --create.
+case "\$*" in
+	"--create --dry-run -"|"--create -")
+		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
+		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
+esac
+# A keep-only probe that regressed to --clean must reach the real backend, so
+# the aged X tests see what it would delete.
+if [ "\$*" = "--clean -" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
-	# The keep-rule parse probe (x/X lines only) gets the real parser.
-	if LC_ALL=C awk '\$1 !~ /^[xX]/ { exit 1 }' "\$shim_in"; then
+	if LC_ALL=C awk '\$1 !~ /^[xX]/ && NF { exit 1 }' "\$shim_in"; then
 		rm -f "\$shim_in"
 		exec "$(command -v systemd-tmpfiles)" "\$@"
 	fi
@@ -3981,21 +3998,71 @@ if [ "$status" -ne 1 ] ||
 	fail=1
 fi
 rm -rf "$dropin_root" "$cfg/conf.d" "$cfg/badkeep.conf" "$cfg/badkeep.conf.d" "$cfg/dropin.out" "$cfg/dropin.err" "$cfg/dropin.clean"
+# An aged X can clean its old child even in a probe containing only exclusions.
+aged_root=$(mktemp -d "$dir/aged-X.XXXXXX")
+aged_dir="$aged_root/aged directory"
+mkdir "$aged_dir" "$aged_root/clean"
+aged_rule="X \"$aged_dir\" - - - amM:12h"
+printf 'd "%s" - - - amM:12h\n%s\n' "$aged_root" "$aged_rule" > "$cfg/aged-X.conf"
+printf '%s\0' "$aged_dir/old" > "$cfg/aged-X.in"
+for mode in --dry-run preview --check --check0 --print-rules rules-255 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
+	old "$aged_dir/old"
+	preview_option='' legacy_probe=''
+	set -- "$mode"
+	case "$mode" in
+		preview) set --; preview_option=1 ;;
+		--check) set -- --check "$aged_dir/old" ;;
+		rules-255) set -- --print-rules; legacy_probe=$cfg/aged-X.probe ;;
+	esac
+	status=0
+	TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_255_PROBE=$legacy_probe TMPCLEANER_CONF=$cfg/aged-X.conf \
+		sh "$here/tmpcleaner" "$@" < "$cfg/aged-X.in" > "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+	if [ "$status" -ne 0 ] || [ ! -f "$aged_dir/old" ] ||
+		{ [ "${1:-}" = --print-rules ] && ! grep -Fxq "$aged_rule" "$cfg/aged-X.out"; } ||
+		{ [ "$mode" = --print-removable0 ] && ! cmp -s "$cfg/aged-X.in" "$cfg/aged-X.out"; }; then
+		echo "FAIL: $mode must leave the aged X child in place during rule generation"
+		fail=1
+	fi
+done
+# A real run on a backend without --dry-run may clean only the selected sibling.
+printf 'd "%s" - - - amM:12h\n' "$aged_root/clean" >> "$cfg/aged-X.conf"
+old "$aged_root/clean/old" "$aged_dir/old"
+: > "$cfg/aged-X.probe"
+status=0
+TMPFILES_SHIM_255_PROBE=$cfg/aged-X.probe TMPCLEANER_CONF=$cfg/aged-X.conf sh "$here/tmpcleaner" "--prefix=$aged_root/clean" \
+	> "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$aged_root/clean/old" ] || [ ! -f "$aged_dir/old" ] ||
+	grep -Fxq "$aged_rule" "$cfg/aged-X.probe"; then
+	echo 'FAIL: systemd 255 cleanup must honor its prefix and keep the aged X rule out of live validation'
+	fail=1
+fi
+status=0
+KEEP_SHIM_STATUS=73 CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/aged-X.clean TMPCLEANER_CONF=$cfg/aged-X.conf \
+	sh "$here/tmpcleaner" > "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/aged-X.clean" ] || [ ! -f "$aged_dir/old" ]; then
+	echo 'FAIL: a validation failure without a line number must stop cleanup'
+	fail=1
+fi
+rm -rf "$aged_root" "$cfg/aged-X.conf" "$cfg/aged-X.in" "$cfg/aged-X.out" "$cfg/aged-X.err" "$cfg/aged-X.probe" "$cfg/aged-X.clean"
 # A non-matching probe prefix used to skip user and age checks on keep lines.
 field_root=$(mktemp -d "$dir/keep-field.XXXXXX")
 mkdir "$field_root/keep"
 old "$field_root/keep"
 printf 'd %s - - - amM:12h\n' "$field_root" > "$cfg/field.conf"
 mkdir -p "$cfg/field.conf.d"
-for bad_line in "x $field_root/keep - nosuchuser - -" "x $field_root/keep - - - badage"; do
+for bad_line in "x $field_root/keep - nosuchuser - -" "x $field_root/keep - - - badage" \
+	"X \"$field_root/keep\" - nosuchuser - amM:12h" "X \"$field_root/keep\" - - - badage" \
+	"\"X\" $field_root/keep - - - badage" "\\x58 $field_root/keep - nosuchuser - amM:12h"; do
 	printf '%s\n' "$bad_line" > "$cfg/field.conf.d/50-bad.conf"
-	for field_mode in rules real; do
+	for field_mode in rules real filtered-255; do
+		legacy_probe=
 		case "$field_mode" in
 			rules) set -- --print-rules ;;
 			real) set -- ;;
+			filtered-255) set -- "--exclude-prefix=$field_root/keep"; legacy_probe=$cfg/field.probe ;;
 		esac
 		status=0
-		TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" "$@" \
+		TMPFILES_SHIM_255_PROBE=$legacy_probe TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" "$@" \
 			> "$cfg/field.out" 2> "$cfg/field.err" || status=$?
 		if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
 			[ ! -d "$field_root/keep" ] ||
@@ -4006,7 +4073,16 @@ for bad_line in "x $field_root/keep - nosuchuser - -" "x $field_root/keep - - - 
 		fi
 	done
 done
-rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cfg/field.err"
+# A raw NUL would let tmpfiles read a second record from one probe line.
+printf 'x %s/keep\0# second record\n' "$field_root" > "$cfg/field.conf.d/50-bad.conf"
+status=0
+TMPFILES_SHIM_255_PROBE=$cfg/field.probe CLEAN_SHIM_MARKER=$cfg/field.clean TMPCLEANER_CONF=$cfg/field.conf \
+	sh "$here/tmpcleaner" > "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/field.clean" ] || ! grep -Fq 'raw NUL in rule' "$cfg/field.err"; then
+	echo 'FAIL: an exclusion with an ambiguous record boundary must stop cleanup'
+	fail=1
+fi
+rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cfg/field.err" "$cfg/field.probe" "$cfg/field.clean"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
