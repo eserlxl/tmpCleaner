@@ -3881,41 +3881,53 @@ fi
 chmod 700 "$filter_root/private"
 rm -rf "$scope_outside" "$filter_root" "$cfg/root-filter.conf" "$cfg/filter.err" "$cfg/filter.out" "$cfg/filter.clean" "$cfg/filter.walks"
 scope_outside=
-# A parent x keeps the jobs out of its walk. An aged x or X can still clean
-# their cache directories. X can also inherit the parent's age.
+# The x on job-* keeps the parent d from walking the jobs. An aged x or X
+# can still clean their cache directories.
 marker_top=$(mktemp -d /tmp/tmpcleaner-X.XXXXXX)
 special_job=$marker_top/'job-*?[ab]{x,y} "50%\done'
+literal_dir=$marker_top/job-free/literal
 mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$special_job/cache" \
-	"$marker_top/job-kept/literal" "$marker_top/job-free/literal"
+	"$marker_top/job-kept/literal" "$literal_dir"
 touch "$marker_top/job-kept/.tmpcleaner-keep"
 backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
-for rule in 'x mM:0' 'X mM:1h' 'X -'; do
+# Use the documented one-hour owner and seven-day X on the fixture paths.
+owner_age=$(awk '$1 == "d" && $2 == "/tmp/jobs" { print $6 }' "$here/docs/configuration.md")
+x_age=$(awk '$1 == "X" && $2 == "/tmp/jobs/cache" { print $6 }' "$here/docs/configuration.md")
+for rule in 'x mM:0' 'X -' "X $x_age"; do
 	rule_type=${rule%% *}
 	age=${rule#* }
 	# Older tmpfiles inherits the duration alone. Its default ctime cannot be backdated.
 	[ "$age" != - ] || [ "$backend_major" -ge 262 ] || continue
 	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$special_job/cache/old" \
-		"$marker_top/job-kept/literal/old" "$marker_top/job-free/literal/old"
+		"$marker_top/job-kept/literal/old" "$literal_dir/old"
 	touch "$marker_top/job-free/cache/recent"
 	{
-		printf 'd "%s" - - - mM:1h\nx "%s/job-*"\n' "$marker_top" "$marker_top"
-		# This directory has no age of its own for the narrowed X to inherit.
-		printf 'd "%s/job-free" 0755 - - -\n' "$marker_top"
+		printf 'd "%s" - - - %s\nx "%s/job-*"\n' "$marker_top" "$owner_age" "$marker_top"
+		# Give the explicit X a single owner. Other cases also cross an unaged d.
+		[ "$rule" = "X $x_age" ] || printf 'd "%s/job-free" 0755 - - -\n' "$marker_top"
 		printf '%s "%s/job-kept/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
-		printf '%s "%s/job-free/literal" - - - %s\n' "$rule_type" "$marker_top" "$age"
+		printf '%s "%s" - - - %s\n' "$rule_type" "$literal_dir" "$age"
 		printf '%s "%s/job-*/cache" - - - %s\n' "$rule_type" "$marker_top" "$age"
 	} > "$cfg/root-filter.conf"
 	if ! FIND_SHIM_RACE=1 TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
 		[ ! -f "$marker_top/job-kept/cache/old" ] || [ ! -f "$marker_top/job-kept/literal/old" ] ||
 		{ [ "$rule_type" = X ] && [ ! -f "$marker_top/job-free/cache/recent" ]; } ||
-		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$marker_top/job-free/literal/old" ] ||
+		[ -e "$marker_top/job-free/cache/old" ] || [ -e "$literal_dir/old" ] ||
 		[ -e "$special_job/cache/old" ] || [ ! -d "$marker_top/job-free/cache" ]; then
-		echo "FAIL: $rule_type must clean only the unmarked jobs (age $age)"
+		echo "FAIL: $rule_type must clean only the unmarked jobs (rule age $age, directory age $owner_age)"
 		fail=1
 	fi
 done
+# Select the same literal X without its owner. Only the older file exceeds seven days.
+old "$literal_dir/old"
+touch -d '8 days ago' "$literal_dir/older"
+if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$literal_dir" ||
+	[ ! -f "$literal_dir/old" ] || [ -e "$literal_dir/older" ]; then
+	echo "FAIL: X alone must keep the 13-hour-old file and clean the 8-day-old file (age $x_age)"
+	fail=1
+fi
 rm -f "$marker_top/job-free/cache/recent"
-old "$marker_top/job-free/cache/old"
+touch -d '8 days ago' "$marker_top/job-free/cache/old"
 if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$marker_top/job-free/cache" ||
 	[ ! -f "$marker_top/job-free/cache/old" ]; then
 	echo 'FAIL: narrowing an X glob must not make --prefix select a previously unselected rule'

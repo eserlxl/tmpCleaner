@@ -101,8 +101,16 @@ in-use protection keeps its own reason. Other trailing options, including
 
 In-use paths, marker directories and explicit exclusions protect contents even
 when a rule starts cleanup at or below the protected path. This includes `X`
-with an explicit or inherited age. Cleanup rule paths must be absolute and may
-be unquoted or simply single- or double-quoted. `%%` denotes a literal percent.
+with an explicit or inherited age.
+
+A selected owning directory rule with an age overrides the duration shown on
+an `X` line in `--print-rules`. With a one-hour `d /tmp/jobs` and a seven-day
+`X /tmp/jobs/cache`, `--dry-run --prefix=/tmp/jobs` uses one hour for the
+cache's children. `--dry-run --prefix=/tmp/jobs/cache` selects only `X` and
+uses seven days. See the [configuration example](configuration.md#exclusion-rules).
+
+Cleanup rule paths must be absolute and may be unquoted or simply single- or
+double-quoted. `%%` denotes a literal percent.
 Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may contain literal glob
 characters, including braces. Recursive `x` exclusions retain their tmpfiles syntax.
 

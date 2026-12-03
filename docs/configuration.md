@@ -2,6 +2,8 @@
 
 The exclusion list, service environment variables, age overrides, pressure mode, and removal listings.
 
+## Exclusion rules
+
 Anything that must survive even while no program uses it goes into the
 exclusion list in `/etc/tmpcleaner/tmpcleaner.conf` or a `*.conf` drop-in file
 in `/etc/tmpcleaner/tmpcleaner.conf.d` (format: `man tmpfiles.d`);
@@ -33,11 +35,24 @@ can still clean its contents. Giving `x` an explicit age such as `mM:1h` lets
 the rule start its own cleanup walk inside each matching directory.
 See [how to keep something](what-gets-deleted.md#how-to-keep-something).
 
-Uppercase `X` keeps the matching directory entry. Its children are eligible for
-cleanup using the rule's age or an age inherited from a directory rule. This
-also applies when the age field is omitted or set to `-`. For both an aged `x`
-and an `X`, tmpcleaner suppresses cleanup at or below an in-use directory, a
-marked directory or a CLI exclusion. Other matches can still clean their children.
+Uppercase `X` keeps the matching directory entry. When `systemd-tmpfiles`
+selects an owning directory rule with an age, the owner's duration governs
+cleanup of the children even if `X` specifies a different duration. Without
+an owner supplying an age, `X` uses its own duration. An `X` with its age
+omitted or set to `-` needs an age from its owner to clean its children.
+
+```text
+d /tmp/jobs - - - mM:1h
+X /tmp/jobs/cache - - - mM:7d
+```
+
+With both rules, the one-hour duration applies inside `/tmp/jobs/cache`, so a
+file last modified 13 hours ago is eligible for cleanup. With the `X` rule
+alone, the seven-day duration applies and the same file stays.
+
+For both an aged `x` and an `X`, tmpcleaner suppresses cleanup at or below
+an in-use directory, a marked directory or a CLI exclusion. Other matches
+can still clean their children.
 See [systemd's definition of X](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#X).
 
 For every cleanup root, including an aged `x` or an active `X`, both the
