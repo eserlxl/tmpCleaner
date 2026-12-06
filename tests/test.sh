@@ -358,6 +358,7 @@ if [ "\$1" = /tmp ]; then
 				walk) exit 1 ;;
 				walk-partial|walk-killed)
 					"$(command -v find)" /tmp -maxdepth 0 -printf '%D:%i %y %p\0'
+					[ -z "\${FIND_SHIM_WALK_ERR:-}" ] || printf '%s\n' "\$FIND_SHIM_WALK_ERR" >&2
 					[ "\$FIND_SHIM_FAIL" != walk-killed ] || kill -KILL \$\$
 					exit 1 ;;
 			esac
@@ -5797,6 +5798,34 @@ for rule_type in x X; do
 		done
 	done
 done
+# Brace globs on X and aged x rules are refused rather than silently misparsed.
+mkdir -p "$filter_root/a" "$filter_root/b" "$filter_root/{a,b}"
+old "$filter_root/a/old" "$filter_root/b/old" "$filter_root/{a,b}/old"
+for bad_brace in "X \"$filter_root/{a,b}\"" "X \"$filter_root/{a,b}\" - - - mM:0" "x \"$filter_root/{a,b}\" - - - mM:0"; do
+	printf '%s\n' "$bad_brace" > "$cfg/root-filter.conf"
+	for mode in real dry rules check; do
+		case "$mode" in
+			real) set -- ;;
+			dry) set -- --dry-run ;;
+			rules) set -- --print-rules ;;
+			check) set -- --check "$dir/old.txt" ;;
+		esac
+		rm -f "$cfg/filter.clean"
+		status=0
+		FIND_SHIM_ROOT=$dir CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean \
+			TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "$@" \
+			> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		expected_status=1
+		[ "$mode" != check ] || expected_status=2
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+			[ ! -f "$filter_root/a/old" ] || [ ! -f "$filter_root/b/old" ] || [ ! -f "$filter_root/{a,b}/old" ] ||
+			! grep -Fq 'ambiguous brace glob' "$cfg/filter.err" ||
+			! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+			echo "FAIL: $mode must refuse brace glob before cleaning ($bad_brace)"
+			fail=1
+		fi
+	done
+done
 unaged_rule="x \"$outside_dir\" - - - \"-\""
 printf 'd /tmp - - - amM:12h\nd %s/inside - - - amM:12h\nd %s/alias - - - amM:12h\nx %s\n%s\nX %s/* - - - mM:1h\n' \
 	"$filter_root" "$filter_root" "$scope_outside" "$unaged_rule" "$filter_root/inside" > "$cfg/root-filter.conf"
@@ -5815,6 +5844,148 @@ if [ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s' "$dir" "$dir")" ]; then
 	fail=1
 fi
 chmod 700 "$filter_root/private"
+# Unreadable directories matching or inside an X glob's parent, and unexpected or
+# quoted find stderr lines in WALK_ERRORS, must force x_targets to re-enumerate.
+dac_drop=
+chmod 000 "$filter_root/private"
+if can_execute ls "$filter_root/private"; then
+	dac_drop=-dac_override,-dac_read_search
+fi
+dac_run() {
+	if [ -n "$dac_drop" ]; then
+		setpriv --bounding-set="$dac_drop" --inh-caps="$dac_drop" "$@"
+	else
+		"$@"
+	fi
+}
+dac_enforced=0
+if ! can_execute dac_run ls "$filter_root/private"; then
+	dac_enforced=1
+fi
+chmod 700 "$filter_root/private"
+if [ "$dac_enforced" = 1 ]; then
+	printf 'd "%s/keep" - - - mM:12h\nX "%s/inside/*" - - - mM:1h\n' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+	mkdir "$filter_root/inside/locked"
+	chmod 000 "$filter_root/inside/locked"
+	: > "$cfg/filter.walks"
+	if ! dac_run env CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+		TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/filter.out" 2> "$cfg/filter.err" ||
+		! grep -Fxq "X \"$filter_root/inside/*\" - - - mM:1h" "$cfg/filter.out" ||
+		[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ]; then
+		echo 'FAIL: an unreadable child matching an X glob must force x_targets to re-enumerate'
+		fail=1
+	fi
+	chmod 700 "$filter_root/inside/locked"
+	rmdir "$filter_root/inside/locked"
+	chmod 000 "$filter_root/inside"
+	for mode in real dry rules check; do
+		case "$mode" in
+			real) set -- "--prefix=$filter_root/keep" ;;
+			dry) set -- --dry-run "--prefix=$filter_root/keep" ;;
+			rules) set -- --print-rules ;;
+			check) set -- --check "$dir/old.txt" ;;
+		esac
+		rm -f "$cfg/filter.clean"
+		: > "$cfg/filter.walks"
+		status=0
+		dac_run env CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		expected_status=1
+		[ "$mode" != check ] || expected_status=2
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+			[ ! -f "$filter_root/keep/old" ] ||
+			[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ] ||
+			! grep -Fq 'cannot enumerate X glob' "$cfg/filter.err" ||
+			! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+			echo "FAIL: unreadable X glob parent must force re-enumeration and stop $mode before cleaning"
+			fail=1
+		fi
+	done
+	chmod 700 "$filter_root/inside"
+	# A search-only ancestor hides symlinks from the /tmp walk; under(base, denied) must still re-walk.
+	mkdir -p "$filter_root/blocked/inside"
+	ln -s "$scope_outside" "$filter_root/blocked/inside/escape"
+	printf 'd "%s/keep" - - - mM:12h\nX "%s/blocked/inside/*" - - - mM:1h\n' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+	chmod 111 "$filter_root/blocked"
+	for mode in real rules check; do
+		case "$mode" in
+			real) set -- "--prefix=$filter_root/keep" ;;
+			rules) set -- --print-rules ;;
+			check) set -- --check "$dir/old.txt" ;;
+		esac
+		rm -f "$cfg/filter.clean"
+		: > "$cfg/filter.walks"
+		status=0
+		dac_run env CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		expected_status=1
+		[ "$mode" != check ] || expected_status=2
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+			[ ! -f "$filter_root/keep/old" ] || [ ! -f "$outside_dir/old" ] ||
+			[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ] ||
+			! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err" ||
+			! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+			echo "FAIL: unreadable ancestor of an X glob parent must force re-enumeration and refuse outside symlink in $mode"
+			fail=1
+		fi
+	done
+	chmod 700 "$filter_root/blocked"
+	# A real GNU find quoted denial on an unrelated directory must disable links_scanned.
+	printf 'X "%s/inside/*" - - - mM:1h\n' "$filter_root" > "$cfg/root-filter.conf"
+	mkdir "$filter_root/priv'dir"
+	chmod 000 "$filter_root/priv'dir"
+	: > "$cfg/filter.walks"
+	if ! dac_run env CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+		TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/filter.out" 2> "$cfg/filter.err" ||
+		! grep -Fxq "X \"$filter_root/inside/*\" - - - mM:1h" "$cfg/filter.out" ||
+		[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ]; then
+		echo 'FAIL: a quoted find denial on an unrelated directory must force x_targets to re-enumerate'
+		fail=1
+	fi
+	chmod 700 "$filter_root/priv'dir"
+fi
+# Unexpected, empty, or quoted WALK_ERRORS lines, as well as parent/child denials,
+# must prevent x_targets from trusting an incomplete /tmp walk and catch an outside symlink.
+ln -s "$scope_outside" "$filter_root/inside/escape"
+printf 'd "%s/keep" - - - mM:12h\nX "%s/inside/*" - - - mM:1h\n' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+for walk_err_case in empty unexpected quoted-esc quoted-dquote denied-parent denied-child; do
+	case "$walk_err_case" in
+		empty) walk_err= ;;
+		unexpected) walk_err="find: '$filter_root/private': Permission denied${nl}find: '$filter_root/private': Input/output error" ;;
+		quoted-esc) walk_err="find: '$filter_root/priv\\'dir': Permission denied" ;;
+		quoted-dquote) walk_err="find: \"$filter_root/priv'dir\": Permission denied" ;;
+		denied-parent) walk_err="find: '$filter_root/inside': Permission denied" ;;
+		denied-child) walk_err="find: '$filter_root/inside/escape': Permission denied" ;;
+	esac
+	for mode in real rules check; do
+		case "$mode" in
+			real) set -- "--prefix=$filter_root/keep" ;;
+			rules) set -- --print-rules ;;
+			check) set -- --check "$dir/old.txt" ;;
+		esac
+		rm -f "$cfg/filter.clean"
+		: > "$cfg/filter.walks"
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_FAIL=walk-partial FIND_SHIM_WALK_ERR=$walk_err \
+			FIND_SHIM_CHECK_LOG=$cfg/filter.walks CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean \
+			TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "$@" \
+			> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		expected_status=1
+		[ "$mode" != check ] || expected_status=2
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+			[ ! -f "$filter_root/keep/old" ] || [ ! -f "$outside_dir/old" ] ||
+			[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n-H' "$dir")" ] ||
+			! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err" ||
+			! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+			echo "FAIL: $walk_err_case WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in $mode"
+			fail=1
+		fi
+	done
+done
 rm -rf "$scope_outside" "$filter_root" "$cfg/root-filter.conf" "$cfg/filter.err" "$cfg/filter.out" "$cfg/filter.clean" "$cfg/filter.walks"
 scope_outside=
 # The x on job-* keeps the parent d from walking the jobs. An aged x or X
@@ -5890,7 +6061,28 @@ for suffix in '' /cache; do
 		fail=1
 	fi
 done
-rm -rf "$prefix_root" "$cfg/prefix-glob.conf"
+# A failing --prefix probe for an escaped x rule must refuse before cleaning.
+old "$job/old"
+for mode in real dry removable0; do
+	case "$mode" in
+		real) set -- ;;
+		dry) set -- --dry-run ;;
+		removable0) set -- --print-removable0 ;;
+	esac
+	rm -f "$cfg/prefix-glob.clean"
+	status=0
+	KEEP_SHIM_STATUS=1 CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/prefix-glob.clean \
+		FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/prefix-glob.conf sh "$here/tmpcleaner" \
+		"$@" "--prefix=$prefix_root/job-*" > "$cfg/prefix-glob.out" 2> "$cfg/prefix-glob.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/prefix-glob.out" ] || [ -e "$cfg/prefix-glob.clean" ] ||
+		[ ! -f "$job/old" ] || [ ! -f "$job/configured" ] || [ ! -f "$prefix_root/other/old" ] ||
+		! grep -Fq 'cannot select exclusion with --prefix' "$cfg/prefix-glob.err" ||
+		! grep -Fq 'nothing was removed' "$cfg/prefix-glob.err"; then
+		echo "FAIL: failing keep_included --prefix probe must stop $mode before cleaning"
+		fail=1
+	fi
+done
+rm -rf "$prefix_root" "$cfg/prefix-glob.conf" "$cfg/prefix-glob.out" "$cfg/prefix-glob.err" "$cfg/prefix-glob.clean"
 # A literal parent retains the final globs. A wildcard for the same parent
 # forces narrowing, with the same old files eligible in both cases.
 glob_root=$(mktemp -d "$dir/glob-locale.XXXXXX")
