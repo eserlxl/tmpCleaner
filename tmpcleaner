@@ -507,13 +507,13 @@ physical_scratch=$(CDPATH='' cd -P -- "$scratch" 2>/dev/null && pwd -P) || {
 }
 lexical_scratch=$scratch
 scratch=$physical_scratch
-printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths"
-: > "$scratch/excludes"
+printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths" || exit "$errstatus"
+printf '' > "$scratch/excludes" || exit "$errstatus"
 include_prefixes=
 add_exclusion() {
 	path=$2
 	while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do path=${path%/}; done
-	excl_shown=$(printf '%s' "$path" | LC_ALL=C tr '\001-\037\177' '[?*]')
+	excl_shown=$(printf '%s' "$path" | LC_ALL=C tr '\001-\037\177' '[?*]') || exit "$errstatus"
 	base=${path##*/}
 	case "$base" in
 		.|..) parent=$path base= ;;
@@ -530,7 +530,7 @@ add_exclusion() {
 		/tmp|/tmp/*) ;;
 		*) printf '%stmpcleaner: %s must be under /tmp: %s\n' "$err_tag" "$1" "$excl_shown" >&2; exit "$errstatus" ;;
 	esac
-	printf '%s\0' "$excl" >> "$scratch/excludes"
+	printf '%s\0' "$excl" >> "$scratch/excludes" || exit "$errstatus"
 }
 if [ "$#" -gt 0 ]; then
 	n=$#
@@ -541,7 +541,7 @@ if [ "$#" -gt 0 ]; then
 		case "$arg" in
 			--prefix=*)
 				include_prefixes=$scratch/include-prefixes
-				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes"
+				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes" || exit "$errstatus"
 				;;
 			--exclude-prefix=*) add_exclusion --exclude-prefix "${arg#--exclude-prefix=}" ;;
 			--exclude-from0=*)
@@ -581,13 +581,13 @@ if [ "$#" -gt 0 ]; then
 					case "$record" in
 						/*) ;;
 						*)
-							shown=$(printf '%s' "$record" | LC_ALL=C tr '\001-\037\177' '?')
+							shown=$(printf '%s' "$record" | LC_ALL=C tr '\001-\037\177' '?') || exit "$errstatus"
 							printf '%stmpcleaner: --exclude-from0 record must be an absolute path: %s\n' "$err_tag" "$shown" >&2
 							exit "$errstatus"
 							;;
 					esac
 					add_exclusion --exclude-from0 "$record"
-				done < "$scratch/exclude-from0-paths"
+				done < "$scratch/exclude-from0-paths" || exit "$errstatus"
 				;;
 			*) set -- "$@" "$arg" ;;
 		esac

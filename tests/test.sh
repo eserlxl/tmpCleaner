@@ -402,6 +402,18 @@ case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 		printf '%s\n' "\$d"
 		exit 0
 		;;
+	full-scratch-paths:-d|full-scratch-paths:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
+		ln -s /dev/full "\$d/scratch-paths" || exit 1
+		printf '%s\n' "\$d"
+		exit 0
+		;;
+	full-excludes:-d|full-excludes:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
+		ln -s /dev/full "\$d/excludes" || exit 1
+		printf '%s\n' "\$d"
+		exit 0
+		;;
 esac
 exec "$(command -v mktemp)" "\$@"
 SHIM
@@ -3529,6 +3541,28 @@ for target in "$dir/old.txt" "$dir/new.txt"; do
 		fail=1
 	fi
 done
+printf '%s\0' "$dir/old.txt" > "$cfg/check-excl.from0"
+for early_case in full-scratch-paths full-excludes-prefix full-excludes-from0; do
+	case "$early_case" in
+		full-scratch-paths) mkfail=full-scratch-paths; excl_opt= ;;
+		full-excludes-prefix) mkfail=full-excludes; excl_opt="--exclude-prefix=$dir/old.txt" ;;
+		full-excludes-from0) mkfail=full-excludes; excl_opt="--exclude-from0=$cfg/check-excl.from0" ;;
+	esac
+	for mode in --check --check0; do
+		set -- "$mode"
+		[ "$mode" != --check ] || set -- "$mode" "$dir/old.txt"
+		[ -z "$excl_opt" ] || set -- "$@" "$excl_opt"
+		status=0
+		printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+			MKTEMP_SHIM_FAIL=$mkfail TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" \
+			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
+			echo "FAIL: $mode must exit 2 with empty stdout when early scratch write fails ($early_case)"
+			fail=1
+		fi
+	done
+done
+rm -f "$cfg/check-excl.from0"
 # Broken and live leaf symlinks are judged by their own timestamps without disturbing atime.
 ln -s "$dir/missing-target" "$dir/broken-old.lnk"
 ln -s "$dir/old.txt" "$dir/live-old.lnk"
