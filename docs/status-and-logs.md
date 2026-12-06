@@ -259,10 +259,12 @@ Environment=TMPCLEANER_METRICS=/var/lib/node_exporter/textfile_collector/tmpclea
 ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
 
-The service sets `RuntimeDirectory=tmpcleaner` and `Environment=TMPDIR=/run/tmpcleaner`
-so its scratch files live outside `/tmp` and a full `/tmp` still gets cleaned.
-For manual runs where `TMPDIR` is unset, `tmpcleaner` falls back to a private
-scratch directory under `/dev/shm` when `/tmp` is full.
+The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
+scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch
+files live outside `/tmp`, a full `/tmp` still gets cleaned, and `%T`
+exclusions keep resolving to `/tmp`. For manual runs where `TMPDIR` is unset,
+`tmpcleaner` falls back to a private scratch directory under `/dev/shm` when
+`/tmp` is full.
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
 in a drop-in add to the shipped ones. An empty `OnUnitActiveSec=` clears both

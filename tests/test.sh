@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM
+unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -24,7 +24,8 @@ suggest_kept=
 lowscratch=
 failscratch=
 preview_root=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root"' EXIT
+rt_dir=
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -352,8 +353,10 @@ cat > "$shimdir/mktemp" <<SHIM
 #!/bin/sh
 case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 	primary:-d|both:-d|both:"-d -p /dev/shm") exit 1 ;;
-	readonly:-d)
-		d=\$("$(command -v mktemp)" -d) || exit 1
+	primary:"-d -p /dev/shm"|readonly:"-d -p /dev/shm") ;;
+	primary:"-d -p "*|both:"-d -p "*) exit 1 ;;
+	readonly:-d|readonly:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
 		printf '%s\n' "\$d" > "\$MKTEMP_SHIM_PARTIAL"
 		mkdir "\$d/excludes"
 		printf '%s\n' "\$d"
@@ -1760,6 +1763,117 @@ if ! TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/impor
 	fail=1
 fi
 rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
+# Service runs keep scratch under RUNTIME_DIRECTORY without changing %T exclusions,
+# while manual callers retain their explicit TMPDIR behavior.
+has_scratch_under() {
+	SCRATCH_PREFIX=$1 LC_ALL=C awk '
+		BEGIN { prefix = "x \"" ENVIRON["SCRATCH_PREFIX"] "/" }
+		index($0, prefix) == 1 && substr($0, length($0)) == "\"" {
+			tail = substr($0, length(prefix) + 1, length($0) - length(prefix) - 1)
+			if (tail ~ /^tmp\.[^/]+$/) { found = 1; exit }
+		}
+		END { exit !found }
+	'
+}
+if ! grep -Fxq 'RuntimeDirectory=tmpcleaner' "$here/tmpcleaner.service" ||
+	grep -Eq '^Environment=([[:space:]]*|.*[[:space:]"])TMPDIR=' "$here/tmpcleaner.service"; then
+	echo 'FAIL: tmpcleaner.service must set RuntimeDirectory=tmpcleaner without exporting TMPDIR'
+	fail=1
+fi
+rt_root=$dir/runtime-t
+rt_dir=$(outside_tmpdir tmpcleaner-runtime)
+mkdir -p "$rt_root/manual"
+printf 'job\n' > "$rt_root/job"
+printf 'sibling\n' > "$rt_root/sibling"
+old "$rt_root/job" "$rt_root/sibling"
+printf 'd %s - - - amM:12h\n' "$rt_root" > "$cfg/rt.conf"
+rt_rule="x %T/${rt_root#/tmp/}/job"
+printf '%s\n' "$rt_rule" > "$cfg/rt.cat"
+rt_preview=$(env -u TMPDIR -u TEMP -u TMP -u RUNTIME_DIRECTORY CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+	sh "$here/tmpcleaner" --dry-run 2>&1) || fail=1
+if printf '%s\n' "$rt_preview" | grep -Fq "\"$rt_root/job\"" ||
+	! printf '%s\n' "$rt_preview" | TARGET="$rt_root/sibling" LC_ALL=C awk '
+		$0 == "Would remove \"" ENVIRON["TARGET"] "\"" || $0 == "Would remove file \"" ENVIRON["TARGET"] "\"" { found = 1; exit }
+		END { exit !found }
+	'; then
+	echo 'FAIL: default manual preview must protect the %T exclusion and select its sibling'
+	fail=1
+fi
+for rt_env in "$rt_dir" "$rt_dir:/nonexistent-runtime"; do
+	rt_rules=$(env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY="$rt_env" CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+		sh "$here/tmpcleaner" --print-rules) || fail=1
+	if ! printf '%s\n' "$rt_rules" | grep -Fxq "$rt_rule" ||
+		! printf '%s\n' "$rt_rules" | has_scratch_under "$rt_dir" ||
+		[ -n "$(find "$rt_dir" -mindepth 1 -print -quit)" ]; then
+		echo "FAIL: RUNTIME_DIRECTORY=$rt_env must place scratch under $rt_dir without dropping %T exclusions"
+		fail=1
+	fi
+done
+if ! env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY="$rt_dir" CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 ||
+	[ ! -f "$rt_root/job" ] || [ -e "$rt_root/sibling" ] ||
+	[ -n "$(find "$rt_dir" -mindepth 1 -print -quit)" ]; then
+	echo 'FAIL: service-like RUNTIME_DIRECTORY cleanup must keep %T/job, remove its sibling, and leave scratch clean'
+	fail=1
+fi
+printf 'manual-job\n' > "$rt_root/manual/job"
+printf 'manual-sibling\n' > "$rt_root/manual/sibling"
+old "$rt_root/manual/job" "$rt_root/manual/sibling"
+printf 'd %s/manual - - - amM:12h\n' "$rt_root" > "$cfg/rt-manual.conf"
+printf 'x %%T/job\n' > "$cfg/rt-manual.cat"
+rt_manual_rules=$(TMPDIR="$rt_root/manual" RUNTIME_DIRECTORY="$rt_dir" CAT_SHIM_OUT=$cfg/rt-manual.cat TMPCLEANER_CONF=$cfg/rt-manual.conf \
+	sh "$here/tmpcleaner" --print-rules) || fail=1
+if ! printf '%s\n' "$rt_manual_rules" | grep -Fxq 'x %T/job' ||
+	! printf '%s\n' "$rt_manual_rules" | has_scratch_under "$rt_root/manual" ||
+	printf '%s\n' "$rt_manual_rules" | has_scratch_under "$rt_dir"; then
+	echo 'FAIL: explicit TMPDIR must take precedence over RUNTIME_DIRECTORY for scratch and %T'
+	fail=1
+fi
+if ! TMPDIR="$rt_root/manual" RUNTIME_DIRECTORY="$rt_dir" CAT_SHIM_OUT=$cfg/rt-manual.cat TMPCLEANER_CONF=$cfg/rt-manual.conf \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 ||
+	[ ! -f "$rt_root/manual/job" ] || [ -e "$rt_root/manual/sibling" ]; then
+	echo 'FAIL: explicit TMPDIR cleanup must keep %T/job and clean its sibling'
+	fail=1
+fi
+rt_outside_rules=$(TMPDIR="$rt_dir" RUNTIME_DIRECTORY="$rt_root/manual" CAT_SHIM_OUT=$cfg/rt-manual.cat TMPCLEANER_CONF=$cfg/rt-manual.conf \
+	sh "$here/tmpcleaner" --print-rules) || fail=1
+if printf '%s\n' "$rt_outside_rules" | grep -Fxq 'x %T/job' ||
+	! printf '%s\n' "$rt_outside_rules" | has_scratch_under "$rt_dir"; then
+	echo 'FAIL: explicit outside TMPDIR must still control scratch and skip outside %T exclusions'
+	fail=1
+fi
+rt_rel_rules=$(env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY=relative-runtime CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+	sh "$here/tmpcleaner" --print-rules) || fail=1
+if ! printf '%s\n' "$rt_rel_rules" | grep -Fxq "$rt_rule" ||
+	! printf '%s\n' "$rt_rel_rules" | has_scratch_under /tmp; then
+	echo 'FAIL: relative RUNTIME_DIRECTORY must be ignored in favor of default /tmp scratch'
+	fail=1
+fi
+: > "$cfg/rt-file"
+rt_fallback_rules=$(env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY="$cfg/rt-file" CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+	sh "$here/tmpcleaner" --print-rules) || fail=1
+if ! printf '%s\n' "$rt_fallback_rules" | grep -Fxq "$rt_rule" ||
+	! printf '%s\n' "$rt_fallback_rules" | has_scratch_under /dev/shm; then
+	echo 'FAIL: unusable RUNTIME_DIRECTORY must fall back to /dev/shm while keeping %T exclusions'
+	fail=1
+fi
+rm -f "$cfg/partial"
+rt_ro_rules=$(env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY="$rt_dir" MKTEMP_SHIM_FAIL=readonly MKTEMP_SHIM_PARTIAL="$cfg/partial" \
+	CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf sh "$here/tmpcleaner" --print-rules) || fail=1
+rt_partial=$(cat "$cfg/partial" 2>/dev/null || :)
+case "$rt_partial" in
+	"$rt_dir"/*) rt_partial_in_rt=1 ;;
+	*) rt_partial_in_rt=0 ;;
+esac
+if ! printf '%s\n' "$rt_ro_rules" | grep -Fxq "$rt_rule" ||
+	! printf '%s\n' "$rt_ro_rules" | has_scratch_under /dev/shm ||
+	[ "$rt_partial_in_rt" -ne 1 ] || [ -e "$rt_partial" ] || [ -n "$(find "$rt_dir" -mindepth 1 -print -quit)" ]; then
+	echo 'FAIL: unwritable RUNTIME_DIRECTORY scratch must clean up partial directory and fall back to /dev/shm'
+	rm -rf "$rt_partial"
+	fail=1
+fi
+rm -rf "$rt_root" "$rt_dir" "$cfg/rt.conf" "$cfg/rt.cat" "$cfg/rt-manual.conf" "$cfg/rt-manual.cat" "$cfg/rt-file" "$cfg/partial"
+rt_dir=
 # Valid modified, quoted or C-escaped distribution exclusions protect the same aged files
 # as plain x and keep their source attribution; invalid modifiers are not imported.
 act_import_root=$dir/import-actions

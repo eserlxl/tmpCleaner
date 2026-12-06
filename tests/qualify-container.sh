@@ -120,7 +120,8 @@ ReadWritePaths=/var/lib/tmpcleaner-qualify
 DROPIN
 systemctl daemon-reload
 
-rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-fresh
+printf 'x %%T/qualify-job\n' > /usr/lib/tmpfiles.d/zz-tmpcleaner-qualify.conf
+rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-job /tmp/qualify-job-sibling /tmp/qualify-fresh
 printf 'remove-me\n' > /tmp/qualify-unprotected
 printf 'held-open\n' > /tmp/qualify-open
 sleep 300 < /tmp/qualify-open >/dev/null 2>&1 &
@@ -129,6 +130,8 @@ mkdir -p /tmp/qualify-keep
 : > /tmp/qualify-keep/.tmpcleaner-keep
 printf 'kept-by-marker\n' > /tmp/qualify-keep/file
 printf 'kerberos-cache\n' > /tmp/krb5cc_qualify
+printf 'kept-by-percent-t\n' > /tmp/qualify-job
+printf 'remove-sibling\n' > /tmp/qualify-job-sibling
 
 # Keep the fresh control's mtime beyond the service timeout.
 printf 'fresh\n' > /tmp/qualify-fresh
@@ -137,6 +140,12 @@ sleep 3
 
 if [ -n "$svc_err" ]; then
 	:
+elif ! preview_out=$(env -u TMPDIR -u TEMP -u TMP -u RUNTIME_DIRECTORY TMPCLEANER_AGE=2s /usr/local/bin/tmpcleaner --dry-run 2>&1); then
+	svc_err="manual --dry-run failed: $preview_out"
+elif printf '%s\n' "$preview_out" | grep -Fq '"/tmp/qualify-job"'; then
+	svc_err="manual --dry-run did not protect /tmp/qualify-job"
+elif ! printf '%s\n' "$preview_out" | grep -Eq '^Would remove (file )?"/tmp/qualify-job-sibling"$'; then
+	svc_err="manual --dry-run did not select /tmp/qualify-job-sibling for removal"
 elif ! out=$(systemctl start tmpcleaner.service 2>&1); then
 	svc_err="systemctl start failed: $out"
 elif [ -e /tmp/qualify-unprotected ]; then
@@ -149,6 +158,10 @@ elif [ ! -f /tmp/qualify-keep/.tmpcleaner-keep ] || [ ! -f /tmp/qualify-keep/fil
 	svc_err="/tmp/qualify-keep fixture was removed"
 elif [ ! -f /tmp/krb5cc_qualify ]; then
 	svc_err="/tmp/krb5cc_qualify was removed"
+elif [ ! -f /tmp/qualify-job ]; then
+	svc_err="/tmp/qualify-job protected by %T exclusion was removed"
+elif [ -e /tmp/qualify-job-sibling ]; then
+	svc_err="/tmp/qualify-job-sibling was not removed"
 elif [ ! -f /tmp/qualify-fresh ]; then
 	svc_err="/tmp/qualify-fresh was removed"
 elif [ ! -f /var/lib/tmpcleaner-qualify/tmpcleaner.prom ]; then
@@ -168,10 +181,29 @@ else
 	fi
 fi
 
+if [ -z "$svc_err" ]; then
+	rm -f /var/lib/tmpcleaner-qualify/service.rules
+	cat > /etc/systemd/system/tmpcleaner.service.d/qualify.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/tmpcleaner --print-rules
+StandardOutput=file:/var/lib/tmpcleaner-qualify/service.rules
+ReadWritePaths=/var/lib/tmpcleaner-qualify
+DROPIN
+	systemctl daemon-reload
+	if ! out=$(systemctl start tmpcleaner.service 2>&1); then
+		svc_err="service --print-rules failed: $out"
+	elif ! grep -Eq '^x "/run/tmpcleaner/tmp\.[^"/]+"$' /var/lib/tmpcleaner-qualify/service.rules; then
+		svc_err="service did not create scratch under /run/tmpcleaner"
+	elif ! grep -Fxq 'x %T/qualify-job' /var/lib/tmpcleaner-qualify/service.rules; then
+		svc_err="service rules missing distribution %T exclusion"
+	fi
+fi
+
 kill "$holder_pid" 2>/dev/null || :
 wait "$holder_pid" 2>/dev/null || :
-rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-fresh "$extracted_dir"
-rm -rf /etc/systemd/system/tmpcleaner.service.d /var/lib/tmpcleaner-qualify
+rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-job /tmp/qualify-job-sibling /tmp/qualify-fresh "$extracted_dir"
+rm -rf /etc/systemd/system/tmpcleaner.service.d /var/lib/tmpcleaner-qualify /usr/lib/tmpfiles.d/zz-tmpcleaner-qualify.conf
 systemctl daemon-reload
 
 if [ -z "$svc_err" ]; then

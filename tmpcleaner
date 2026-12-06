@@ -479,10 +479,27 @@ esac
 
 # A full /tmp may still hold a new directory but no data: when the default
 # location cannot store a byte, retry once in /dev/shm before aborting.
-scratch=$(mktemp -d 2>/dev/null) && { printf x > "$scratch/excludes"; } 2>/dev/null || {
-	[ -z "$scratch" ] || rm -rf "$scratch"
-	scratch=$(mktemp -d -p /dev/shm 2>/dev/null)
-} || { echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2; exit "$errstatus"; }
+# Under the service, use systemd's RUNTIME_DIRECTORY only for scratch so
+# TMPDIR stays unset and %T exclusions still resolve to /tmp.
+scratch_base=
+if [ -z "${TMPDIR:-}" ]; then
+	case "${RUNTIME_DIRECTORY:-}" in
+		/*) scratch_base=${RUNTIME_DIRECTORY%%:*} ;;
+	esac
+fi
+if [ -n "$scratch_base" ]; then
+	scratch=$(mktemp -d -p "$scratch_base" 2>/dev/null) || scratch=''
+else
+	scratch=$(mktemp -d 2>/dev/null) || scratch=''
+fi
+if [ -z "$scratch" ] || ! { printf x > "$scratch/excludes"; } 2>/dev/null; then
+	[ -z "$scratch" ] || rm -rf "$scratch" 2>/dev/null || :
+	scratch=''
+	scratch=$(mktemp -d -p /dev/shm 2>/dev/null) || {
+		echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2
+		exit "$errstatus"
+	}
+fi
 # Keep using the physical directory even if cleanup removes a symlink in TMPDIR.
 physical_scratch=$(CDPATH='' cd -P -- "$scratch" 2>/dev/null && pwd -P) || {
 	echo "${err_tag}tmpcleaner: cannot canonicalize scratch directory" >&2
