@@ -1760,6 +1760,91 @@ if ! TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/impor
 	fail=1
 fi
 rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
+# Valid modified, quoted or C-escaped distribution exclusions protect the same aged files
+# as plain x and keep their source attribution; invalid modifiers are not imported.
+act_import_root=$dir/import-actions
+act_pkg_root=$cfg/import-actions-root
+act_pkg1=$act_pkg_root/usr/lib/tmpfiles.d/50-mod.conf
+act_pkg2=$act_pkg_root/usr/lib/tmpfiles.d/60-quoted.conf
+mkdir -p "$act_import_root/conf dir" "$act_import_root/quoted dir" "$cfg/import-actions.conf.d" "${act_pkg1%/*}"
+printf 'd %s - - - amM:12h\n"x" "%s/conf dir"\n' "$act_import_root" "$act_import_root" > "$cfg/import-actions.conf"
+printf "'x=' %s/dropin\\n" "$act_import_root" > "$cfg/import-actions.conf.d/50-dropin.conf"
+printf '%s\n' \
+	"x $act_import_root/plain" \
+	"x= $act_import_root/eq" \
+	"x- $act_import_root/minus" \
+	"x+ $act_import_root/plus" \
+	"x~ $act_import_root/tilde" \
+	"x=- $act_import_root/combo" \
+	"x\$ $act_import_root/bad-dollar" \
+	"x-- $act_import_root/bad-dup" \
+	"\"x $act_import_root/bad-unclosed" > "$act_pkg1"
+printf '%s\n' \
+	"\"x\" $act_import_root/dquoted" \
+	"'x' $act_import_root/squoted" \
+	"\"x=\" \"$act_import_root/quoted dir\"" \
+	"\\x78 $act_import_root/hex" \
+	"\"X\" $act_import_root/cap-x - - - amM:12h" > "$act_pkg2"
+for act_name in plain eq minus plus tilde combo dquoted squoted hex cap-x dropin stale bad-dollar bad-dup bad-unclosed 'conf dir/f' 'quoted dir/f'; do
+	printf 'aged\n' > "$act_import_root/$act_name"
+	old "$act_import_root/$act_name"
+done
+old "$act_import_root/conf dir" "$act_import_root/quoted dir"
+status=0
+act_rules=$(CAT_SHIM_ROOT=$act_pkg_root TMPCLEANER_CONF=$cfg/import-actions.conf sh "$here/tmpcleaner" --print-rules --with-sources) || status=$?
+if [ "$status" -ne 0 ] ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "# source: $act_pkg1" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "# source: $act_pkg2" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "x= $act_import_root/eq" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "\"x\" $act_import_root/dquoted" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "\"x=\" \"$act_import_root/quoted dir\"" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "\\x78 $act_import_root/hex" ||
+	printf '%s\n' "$act_rules" | grep -Eq 'bad-dollar|bad-dup|bad-unclosed'; then
+	echo 'FAIL: --print-rules --with-sources should import valid modified and quoted distribution exclusions verbatim with sources and skip invalid ones'
+	fail=1
+fi
+for act_case in \
+	"conf dir/f|\"x\" \"$act_import_root/conf dir\"|$cfg/import-actions.conf" \
+	"dropin|'x=' $act_import_root/dropin|$cfg/import-actions.conf.d/50-dropin.conf" \
+	"plain|x $act_import_root/plain|$act_pkg1" \
+	"eq|x= $act_import_root/eq|$act_pkg1" \
+	"minus|x- $act_import_root/minus|$act_pkg1" \
+	"plus|x+ $act_import_root/plus|$act_pkg1" \
+	"tilde|x~ $act_import_root/tilde|$act_pkg1" \
+	"combo|x=- $act_import_root/combo|$act_pkg1" \
+	"dquoted|\"x\" $act_import_root/dquoted|$act_pkg2" \
+	"squoted|'x' $act_import_root/squoted|$act_pkg2" \
+	"quoted dir/f|\"x=\" \"$act_import_root/quoted dir\"|$act_pkg2" \
+	"hex|\\x78 $act_import_root/hex|$act_pkg2" \
+	"cap-x|\"X\" $act_import_root/cap-x - - - amM:12h|$act_pkg2"; do
+	act_rel=${act_case%%|*}
+	act_rest=${act_case#*|}
+	act_rule=${act_rest%%|*}
+	act_src=${act_rest#*|}
+	status=0
+	act_check_out=$(CAT_SHIM_ROOT=$act_pkg_root TMPCLEANER_CONF=$cfg/import-actions.conf sh "$here/tmpcleaner" \
+		--check "$act_import_root/$act_rel" --with-sources 2>"$cfg/import-actions.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$act_check_out" != "kept: $act_import_root/$act_rel" ] ||
+		[ "$(cat "$cfg/import-actions.err")" != "$(printf 'tmpcleaner: kept by configuration rule: %s\ntmpcleaner: rule source: %s' "$act_rule" "$act_src")" ]; then
+		echo "FAIL: --check --with-sources must attribute equivalent exclusion rule and source ($act_rel)"
+		fail=1
+	fi
+done
+status=0
+CAT_SHIM_ROOT=$act_pkg_root TMPCLEANER_CONF=$cfg/import-actions.conf sh "$here/tmpcleaner" \
+	> "$cfg/import-actions.out" 2> "$cfg/import-actions.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$act_import_root/stale" ] ||
+	[ -e "$act_import_root/bad-dollar" ] || [ -e "$act_import_root/bad-dup" ] || [ -e "$act_import_root/bad-unclosed" ]; then
+	echo 'FAIL: cleanup with valid modified and quoted distribution exclusions must remove unexcluded aged files'
+	fail=1
+fi
+for act_kept in plain eq minus plus tilde combo dquoted squoted hex cap-x dropin 'conf dir/f' 'quoted dir/f'; do
+	if [ ! -f "$act_import_root/$act_kept" ]; then
+		echo "FAIL: valid modified or quoted distribution exclusion must protect $act_kept"
+		fail=1
+	fi
+done
+rm -rf "$act_import_root" "$act_pkg_root" "$cfg/import-actions.conf" "$cfg/import-actions.conf.d" "$cfg/import-actions.out" "$cfg/import-actions.err"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'
@@ -7229,6 +7314,93 @@ done
 kill "$list_pid"; wait "$list_pid" 2>/dev/null || :
 forget_pid "$list_pid"
 rm -rf "$list_root"
+
+# Equivalent quoted, C-escaped and modified directory actions must produce
+# identical removal lists, counts, bytes, suggestions and age overrides as plain d.
+act_dir_root=$(mktemp -d "$dir/action-dir.XXXXXX")
+for act_variant in plain dquoted squoted hex dmod; do
+	act_sub=$act_dir_root/$act_variant
+	case "$act_variant" in
+		plain) act_tok='d' ;;
+		dquoted) act_tok='"d"' ;;
+		squoted) act_tok="'d'" ;;
+		hex) act_tok='\x64' ;;
+		dmod) act_tok='"d-"' ;;
+	esac
+	mkdir -p "$act_sub/gone-dir" "$act_sub/kept-dir"
+	printf 'alpha' > "$act_sub/old-file"
+	printf 'beta12' > "$act_sub/gone-dir/nested"
+	printf 'stay' > "$act_sub/kept-dir/fresh"
+	old "$act_sub/old-file" "$act_sub/gone-dir/nested" "$act_sub/gone-dir" "$act_sub/kept-dir"
+	printf '%s %s - - - amM:12h\n' "$act_tok" "$act_sub" > "$cfg/act-$act_variant.conf"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/act-$act_variant.rem0.raw" 2> "$cfg/act-$act_variant.rem0.err" || status=$?
+	if [ "$status" -ne 0 ]; then
+		echo "FAIL: --print-removable0 failed for directory action spelling $act_variant"
+		fail=1
+	fi
+	tr '\0' '\n' < "$cfg/act-$act_variant.rem0.raw" | sed "s#$act_sub#ROOT#g" > "$cfg/act-$act_variant.rem0"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" sh "$here/tmpcleaner" --dry-run \
+		> /dev/null 2> "$cfg/act-$act_variant.dry.raw" || status=$?
+	if [ "$status" -ne 0 ]; then
+		echo "FAIL: --dry-run failed for directory action spelling $act_variant"
+		fail=1
+	fi
+	grep '^tmpcleaner: would remove ' "$cfg/act-$act_variant.dry.raw" > "$cfg/act-$act_variant.dry"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" sh "$here/tmpcleaner" --suggest-exclusions \
+		> "$cfg/act-$act_variant.sug.raw" 2> "$cfg/act-$act_variant.sug.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/act-$act_variant.sug.err" ]; then
+		echo "FAIL: --suggest-exclusions failed for directory action spelling $act_variant"
+		fail=1
+	fi
+	sed "s#$act_sub#ROOT#g" "$cfg/act-$act_variant.sug.raw" > "$cfg/act-$act_variant.sug"
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/act-$act_variant.conf" sh "$here/tmpcleaner" --print-rules |
+		grep -Fxq "$act_tok $act_sub - - - amM:2h"; then
+		echo "FAIL: TMPCLEANER_AGE must override duration for directory action spelling $act_variant"
+		fail=1
+	fi
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" TMPCLEANER_LIST=nul \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/act-$act_variant.prom" sh "$here/tmpcleaner" \
+		> "$cfg/act-$act_variant.nul.raw" 2> "$cfg/act-$act_variant.json" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$act_sub/old-file" ] || [ -e "$act_sub/gone-dir" ] || [ ! -f "$act_sub/kept-dir/fresh" ]; then
+		echo "FAIL: real cleanup failed for directory action spelling $act_variant"
+		fail=1
+	fi
+	tr '\0' '\n' < "$cfg/act-$act_variant.nul.raw" | sed "s#$act_sub#ROOT#g" > "$cfg/act-$act_variant.nul"
+	grep -E '^tmpcleaner_(removed_files|removed_directories|removed_bytes|counts_available) ' "$cfg/act-$act_variant.prom" > "$cfg/act-$act_variant.metrics"
+	# Also verify prose list mode (TMPCLEANER_LIST=1) produces identical removal lines and summary.
+	mkdir -p "$act_sub/gone-dir"
+	printf 'alpha' > "$act_sub/old-file"
+	printf 'beta12' > "$act_sub/gone-dir/nested"
+	old "$act_sub/old-file" "$act_sub/gone-dir/nested" "$act_sub/gone-dir"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" TMPCLEANER_LIST=1 sh "$here/tmpcleaner" \
+		> "$cfg/act-$act_variant.list.out" 2> "$cfg/act-$act_variant.list.raw" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/act-$act_variant.list.out" ] || [ -e "$act_sub/old-file" ] || [ -e "$act_sub/gone-dir" ]; then
+		echo "FAIL: TMPCLEANER_LIST=1 cleanup failed for directory action spelling $act_variant"
+		fail=1
+	fi
+	sed "s#$act_sub#ROOT#g" "$cfg/act-$act_variant.list.raw" | LC_ALL=C sort > "$cfg/act-$act_variant.list"
+	if [ "$act_variant" = plain ]; then
+		if [ "$(cat "$cfg/act-plain.dry")" != 'tmpcleaner: would remove 2 files and 1 directories (about 11 bytes)' ] ||
+			[ "$(cat "$cfg/act-plain.json")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":2,"removed_directories":1,"removed_bytes":11,"counts_available":true}' ]; then
+			echo 'FAIL: plain directory action baseline did not record expected counts and bytes'
+			fail=1
+		fi
+	else
+		for act_cmp in rem0 dry sug nul json metrics list; do
+			if ! cmp -s "$cfg/act-plain.$act_cmp" "$cfg/act-$act_variant.$act_cmp"; then
+				echo "FAIL: directory action spelling $act_variant differed from plain d ($act_cmp)"
+				fail=1
+			fi
+		done
+	fi
+done
+rm -rf "$act_dir_root" "$cfg"/act-*
 
 # A representable file keeps its own rule, even one byte past the former cutoff.
 deep_root=$dir/deep-cwd

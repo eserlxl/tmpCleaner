@@ -607,25 +607,84 @@ if [ -n "$check0" ]; then
 	[ "$check0_read" = 1 ] || { echo "${err_tag}tmpcleaner: --check0 requires at least one path on stdin" >&2; exit 2; }
 fi
 
+# Decode tmpfiles action words and locate fields while keeping quoted or escaped blanks intact.
+tmpfiles_fields_awk='
+	function split_rule_fields(line, f) {
+		patsplit(line, f, /([^ \t"\047\\]|\\.|"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047)+/)
+	}
+	function decode_action(line, i, c, quote, esc, idx, value, action) {
+		sub(/\015$/, "", line)
+		sub(/^[ \t]+/, "", line)
+		if (line == "" || substr(line, 1, 1) == "#") return ""
+		for (i = 1; i <= length(line); i++) {
+			c = substr(line, i, 1)
+			if (c == "\\") {
+				if (++i > length(line)) return ""
+				esc = substr(line, i, 1)
+				if (match(substr(line, i, 9), /^(x[[:xdigit:]]{2}|[0-3][0-7]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})/)) {
+					esc = substr(line, i, RLENGTH)
+					i += RLENGTH - 1
+					value = strtonum(esc ~ /^[0-3]/ ? "0" esc : "0x" substr(esc, 2))
+					if (value <= 0) return ""
+					c = value < 128 ? sprintf("%c", value) : "\200"
+				} else {
+					idx = index("abfnrtvs\\\"\047", esc)
+					if (!idx) return ""
+					c = substr("\a\b\f\n\r\t\v \\\"\047", idx, 1)
+				}
+			} else if (quote != "") {
+				if (c == quote) { quote = ""; continue }
+			} else if (c == "\"" || c == "\047") {
+				quote = c
+				continue
+			} else if (c ~ /[ \t]/) break
+			action = action c
+		}
+		return quote == "" ? action : ""
+	}
+	function valid_modifiers(mods, allowed, i, c, seen) {
+		for (i = 1; i <= length(mods); i++) {
+			c = substr(mods, i, 1)
+			if (!index(allowed, c) || seen[c]++) return 0
+		}
+		return 1
+	}
+	function keep_action(line, action) {
+		action = decode_action(line)
+		return action ~ /^[xX]/
+	}
+	function import_keep_action(line, action) {
+		action = decode_action(line)
+		return action ~ /^[xX]/ && valid_modifiers(substr(action, 2), "-=~+!")
+	}
+	function rule_age(age) {
+		gsub(/["\047]/, "", age)
+		# A C-escaped dash also leaves the age unset.
+		return age ~ /^(-|\\(055|x2[dD]|u002[dD]|U0000002[dD]))$/ ? "" : age
+	}'
+
 tmp_age_rule() {
-	LC_ALL=C awk '
+	LC_ALL=C awk "$tmpfiles_fields_awk"'
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
-		$1 ~ /^[dDevqQC][-!=~^+$?]*$/ && $1 !~ /!/ {
-			if ($2 ~ /^"[^"]*"$/ || $2 ~ /^\047[^\047]*\047$/) path = substr($2, 2, length($2) - 2)
-			else if ($2 !~ /["\047]/) path = $2
+		{
+			action = decode_action($0)
+			if (action !~ /^[dDevqQC][-!=~^+$?]*$/ || action ~ /!/) next
+			split_rule_fields($0, f)
+			if (f[2] ~ /^"[^"]*"$/ || f[2] ~ /^\047[^\047]*\047$/) path = substr(f[2], 2, length(f[2]) - 2)
+			else if (f[2] !~ /["\047]/) path = f[2]
 			else next
 			sub(/\/+$/, "", path)
 			if (path == "/tmp") {
-				if (substr($1, 1, 1) == "e") {
+				if (substr(action, 1, 1) == "e") {
 					if (!seen_e++) {
 						e_line = $0
-						e_age = (NF >= 6 && $6 != "-")
+						e_age = ((6 in f) && rule_age(f[6]) != "")
 					}
 				} else if (!seen_own++) {
 					own_line = $0
-					own_age = (NF >= 6 && $6 != "-")
+					own_age = ((6 in f) && rule_age(f[6]) != "")
 				}
 			}
 		}
@@ -1313,7 +1372,7 @@ configured_rules() {
 			# Keep quoted durations such as "mM:1h 30m" together in field 6.
 			# Quoted paths containing spaces keep their configured age.
 			AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$cfgfile WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
-				ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk '
+				ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk "$tmpfiles_fields_awk"'
 			function unclosed(field) {
 				return (field ~ /^"/ && field !~ /."$/) || (field ~ /^\047/ && field !~ /.\047$/)
 			}
@@ -1324,13 +1383,14 @@ configured_rules() {
 				keep_sources = ENVIRON["KEEP_SOURCES"]
 				if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
 			}
-			keep_sources != "" && $1 ~ /^[xX]/ { print source >> keep_sources }
+			{ action = decode_action($0) }
+			keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
 			ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
 			{
 				sub(/\015$/, "")
 				if ($0 ~ /[\013\014\015]/) { print ENVIRON["ERR_TAG"] "tmpcleaner: raw CR, FF or VT in rule" > "/dev/stderr"; exit 1 }
 			}
-			$1 !~ /^[dD][-!=~^+$?]*$/ { print; next }
+			action !~ /^[dD][-!=~^+$?]*$/ { print; next }
 			$2 ~ /[ \t]/ || unclosed($2) || unclosed($6) { print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"; print; next }
 			{
 				age = $6
@@ -1354,9 +1414,9 @@ configured_rules() {
 	set -- --cat-config
 	[ -z "$with_sources" ] || set -- --tldr
 	parsed_tmpfiles "$@" > "$scratch/cat" || return 1
-	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources LC_ALL=C awk "$tmp_specifiers_awk"'
+	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function path_field(line, path, quote, i, c, esc, value) {
-			sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)
+			if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)) return ""
 			for (i = 1; i <= length(line); i++) {
 				c = substr(line, i, 1)
 				if (c == "\\") {
@@ -1405,7 +1465,7 @@ configured_rules() {
 			source_printed = 0
 			next
 		}
-		$1 ~ /^[xX][!-]*$/ {
+		import_keep_action($0) {
 			path = expand_tmp(path_field($0))
 			if (below_tmp(path)) {
 				if (ENVIRON["KEEP_SOURCES"] != "") print source >> ENVIRON["KEEP_SOURCES"]
@@ -1422,17 +1482,6 @@ walk_command() {
 	"$@"
 }
 
-# Keep quoted and escaped blanks within tmpfiles fields when locating the age.
-tmpfiles_fields_awk='
-	function split_rule_fields(f) {
-		patsplit($0, f, /([^ \t"\047\\]|\\.|"([^"\\]|\\.)*"|\047([^\047\\]|\\.)*\047)+/)
-	}
-	function rule_age(age) {
-		gsub(/["\047]/, "", age)
-		# A C-escaped dash also leaves the age unset.
-		return age ~ /^(-|\\(055|x2[dD]|u002[dD]|U0000002[dD]))$/ ? "" : age
-	}'
-
 prepare_walk() {
 	# Inspect the same fields that will reach tmpfiles, after duration overrides
 	# and distro imports. With no uppercase selector, tmpfiles defaults to ABM.
@@ -1440,18 +1489,18 @@ prepare_walk() {
 		/^[ \t]*(#|$)/ { next }
 		{
 			sub(/\015$/, "")
-			split_rule_fields(f)
-			type = f[1]; gsub(/["\047]/, "", type)
-			if (type ~ /!/ || (type !~ /^[dDevqQCrRxX][-=?~^+$]*$/ && !index(type, "\\"))) next
+			split_rule_fields($0, f)
+			type = decode_action($0)
+			if (type ~ /!/ || type !~ /^[dDevqQCrRxX][-=~^+$?]*$/) next
 			age = rule_age(f[6])
 			path = f[2]; gsub(/["\047]/, "", path); gsub(/\/+/, "/", path); sub(/\/$/, "", path)
 			if (age == "") {
-				if (type ~ /^X/ || index(type, "\\")) inherit[path] = 1
+				if (type ~ /^X/) inherit[path] = 1
 				next
 			}
 			# A finite duration contains a digit. Let tmpfiles diagnose bad ages.
 			if (age !~ /[0-9\\]/) next
-			if (type ~ /^[dDvqQ]/ || index(type, "\\")) owner[path] = 1
+			if (type ~ /^[dDvqQ]/) owner[path] = 1
 			if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\]/ || selector[1] !~ /[BCM]/) {
 				needs_atime = 1
 				exit
@@ -1658,7 +1707,7 @@ filter_rules() {
 		}
 		function emit(line) {
 			print line
-			if (keep_index != "" && line ~ /^[ \t]*[xX]/) print ($1 ~ /^[xX]/ ? original : 0) > keep_index
+			if (keep_index != "" && keep_action(line)) print (is_keep ? original : 0) > keep_index
 		}
 		# Pair each lexical root with its rule for suggestions. An empty rule requests only a snapshot.
 		function record_root(root, rule) {
@@ -1788,17 +1837,16 @@ filter_rules() {
 		}
 		/^[[:space:]]*(#|$)/ { print; next }
 		# Generated x rules in the second input protect every selected walk.
-		ARGIND == 2 { original++; emit($0); next }
+		ARGIND == 2 { is_keep = 1; original++; emit($0); next }
 		{
 			rest = $0; sub(/^[[:space:]]*/, "", rest)
-			type = substr(rest, 1, 1)
-			if (type ~ /^[xX]$/) original++
-			# The validator also accepts quoted and C-escaped action letters.
-			if ($1 ~ /^["\047]*(X|\\(130|x58|u0058|U00000058))/) type = "X"
-			else if ($1 ~ /^["\047]*(x|\\(170|x78|u0078|U00000078))/) type = "x"
+			action = decode_action($0)
+			is_keep = (action ~ /^[xX]/)
+			if (is_keep) original++
+			type = (is_keep || action ~ /^[A-Za-z][-=~^+$?!]*$/) ? substr(action, 1, 1) : ""
 			# With an age, lowercase x can start its own cleanup walk.
-			boot_only = $1 ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/
-			split_rule_fields(f)
+			boot_only = (action ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/)
+			split_rule_fields($0, f)
 			has_age = (6 in f) && rule_age(f[6]) != ""
 			if (boot_only || (type == "x" && !has_age)) {
 				if (keep_included(f[2])) emit($0)
@@ -1828,7 +1876,7 @@ filter_rules() {
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
 			# Select the original path. All cleanup roots still need scope checks.
 			selected = included(path)
-			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && $1 !~ /!/
+			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && action !~ /!/
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 				gsub(/\/+/, "/", path); sub(/\/$/, "", path)
@@ -1854,11 +1902,11 @@ filter_rules() {
 				next
 			}
 			# The narrowing check includes possible owners with a quoted or escaped dash.
-			if (type ~ /^[dDvqQ"\\\047]$/ && $1 !~ /!/ && (6 in f) && f[6] != "-")
+			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && (6 in f) && f[6] != "-")
 				owners[lexical] = has_age || owners[lexical]
 			if (collect_x) record_x_root(lexical, lexical)
 			if (walk_roots != "" && type ~ /^[dDevqQCrR]$/)
-				record_root(lexical, ($1 !~ /!/ && has_age) ? $0 : "")
+				record_root(lexical, (action !~ /!/ && has_age) ? $0 : "")
 			emit($0)
 		}
 		ENDFILE {
@@ -1923,7 +1971,10 @@ generate_rules() {
 		exit "$errstatus"
 	}
 	# Keep the original x/X lines and their source positions for --check.
-	LC_ALL=C awk '{ sub(/\015$/, "") } $1 ~ /^[xX]/' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-rules" || {
+	LC_ALL=C awk "$tmpfiles_fields_awk"'
+		{ sub(/\015$/, "") }
+		keep_action($0)
+	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-rules" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
@@ -2243,9 +2294,9 @@ judge_without() {
 # A configured X may have zero or several retained targets. Remove the whole
 # original rule for a counterfactual preview and keep its original source index.
 omit_keep_rules() {
-	LC_ALL=C awk -v first="$1" -v last="$2" -v keep="${3:-0}" '
+	LC_ALL=C awk -v first="$1" -v last="$2" -v keep="${3:-0}" "$tmpfiles_fields_awk"'
 		FILENAME == ARGV[1] { original[FNR] = $0; next }
-		$1 ~ /^[xX]/ { n = original[++i]; if (n >= first && n <= last && n != keep) next }
+		keep_action($0) { n = original[++i]; if (n >= first && n <= last && n != keep) next }
 		{ print }
 	' "$check_index" "$check_rules" > "$scratch/rules-without"
 }
@@ -2302,13 +2353,12 @@ if [ -n "$check$check0" ]; then
 	case "$verdict" in
 		0)
 			printf 'would be removed: %s\n' "$shown" || exit 2
-			CHECK=$check SORTED=$scratch/sorted LC_ALL=C awk '
+			CHECK=$check SORTED=$scratch/sorted LC_ALL=C awk "$tmpfiles_fields_awk"'
 				function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
-				function literal_path(line, f, path, specifiers) {
-					split(line, f)
-					if (f[2] ~ /^"/ && match(line, /"[^"]*"/)) path = substr(line, RSTART + 1, RLENGTH - 2)
-					else if (f[2] ~ /^\047/ && match(line, /\047[^\047]*\047/)) path = substr(line, RSTART + 1, RLENGTH - 2)
-					else path = f[2]
+				function literal_path(field, path, specifiers) {
+					if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) path = substr(field, 2, length(field) - 2)
+					else if (field !~ /["\047]/) path = field
+					else return ""
 					specifiers = path; gsub(/%%/, "", specifiers)
 					if (substr(path, 1, 1) != "/" || path ~ /[[*?]/ || index(path, "\\") || index(specifiers, "%")) return ""
 					gsub(/%%/, "%", path)
@@ -2324,15 +2374,17 @@ if [ -n "$check$check0" ]; then
 				FILENAME == ARGV[1] {
 					# Generated protections close keep-rules; only configured x rules advise.
 					total++
-					if ($1 ~ /^x[-=~^+$]*$/) keeps[total] = literal_path($0)
+					if (decode_action($0) ~ /^x[-=~^+$]*$/) {
+						split_rule_fields($0, f)
+						keeps[total] = literal_path(f[2])
+					}
 					next
 				}
-				$1 ~ /^[dDevqQCrR][-=~^+$]*$/ {
+				decode_action($0) ~ /^[dDevqQCrR][-=~^+$]*$/ {
 					# A rule without an age cleans nothing; a quoted path counts as one field.
-					fields = $0
-					gsub(/"[^"]*"|\047[^\047]*\047/, "p", fields)
-					if (split(fields, f) < 6 || f[6] == "-") next
-					root = literal_path($0)
+					split_rule_fields($0, f)
+					if (!(6 in f) || rule_age(f[6]) == "") next
+					root = literal_path(f[2])
 					if (root == "" || !under(ENVIRON["CHECK"], root) || length(root) <= length(best_root)) next
 					for (i = 1; i <= total - generated; i++) {
 						if (keeps[i] == "" || !under(root, keeps[i])) continue
@@ -2377,7 +2429,7 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
-			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk '
+			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk "$tmpfiles_fields_awk"'
 				function holders(target, holders_file, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
 					while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
@@ -2443,17 +2495,17 @@ if [ -n "$check$check0" ]; then
 					close(ENVIRON["KEEP_RULES"]); RS = "\0"
 					configured = total - generated
 					for (i = 1; i <= configured; i++) {
-						split(lines[i], f)
-						type = f[1]
+						type = decode_action(lines[i])
 						# x! applies only at boot; escapes, specifiers, letter ranges and [:class:]
 						# or "/" sets are decoded by tmpfiles in ways this matcher does not copy.
 						# Ascending digit ranges mean the same in every locale.
 						if (type !~ /^[xX][-=~^+$]*$/) continue
+						split_rule_fields(lines[i], f)
 						quoted = ""
-						if (f[2] ~ /^"/ && match(lines[i], /"(\\.|[^"\\])*"/)) {
-							quoted = substr(lines[i], RSTART, RLENGTH)
+						if (f[2] ~ /^"(\\.|[^"\\])*"$/) {
+							quoted = f[2]
 							rule = substr(quoted, 2, length(quoted) - 2)
-						} else if (f[2] ~ /^\047/ && match(lines[i], /\047[^\047]*\047/)) rule = substr(lines[i], RSTART + 1, RLENGTH - 2)
+						} else if (f[2] ~ /^\047[^\047]*\047$/) rule = substr(f[2], 2, length(f[2]) - 2)
 						else rule = f[2]
 						s = rule; gsub(/%%/, "", s)
 						if (index(s, "%")) continue
@@ -2865,7 +2917,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	fi
 	snapshot "$scratch/after-preview"
 	ROOTS=$scratch/walk-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
-		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk -v mode=--suggest-exclusions "$removable_preview_awk"'
+		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk -v mode=--suggest-exclusions "$tmpfiles_fields_awk$removable_preview_awk"'
 	function suggest(path, size, parent, child, rule) {
 		if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) return
 		if (path in direct) {
@@ -2891,7 +2943,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			if ((getline rule < roots_file) != 1) exit 1
 			if (rule == "") continue
 			roots[root] = 1
-			if (rule ~ /^[[:space:]]*[rR]/ && !(root in direct)) direct[root] = rule
+			if (decode_action(rule) ~ /^[rR]/ && !(root in direct)) direct[root] = rule
 		}
 		if (got < 0 || close(roots_file) != 0) exit 1
 		sizes_file = ENVIRON["SIZES"]
