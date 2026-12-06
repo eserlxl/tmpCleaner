@@ -3597,9 +3597,12 @@ rm -f "$cfg/check-denied.conf" "$cfg/check-denied.mounts" "$cfg/check-denied.pat
 # A separate cleanup root can override an ancestor x exclusion.
 override_root=$dir/check-override
 override_quoted=$override_root/quoted${tab}keep
-mkdir -p "$override_root/keep/nested" "$override_root/keep-sibling" "$override_quoted"
-touch "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old"
-old "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old"
+override_boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
+override_boot=$override_root/boot-$override_boot_id
+override_rel=${override_root#/tmp/}
+mkdir -p "$override_root/keep/nested" "$override_root/keep-sibling" "$override_quoted" "$override_boot/nested"
+touch "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old" "$override_boot/nested/old"
+old "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old" "$override_boot/nested/old"
 # The file selector defaults to all timestamps, including ctime and birth time.
 sleep 2
 # An e root at the excluded path honours the x rule, so d, D, v, q, Q and C
@@ -3672,6 +3675,109 @@ override_shown="$override_root/quoted?keep"
 if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_shown/old" ] ||
 	[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_shown is excluded, but the cleanup rule for $override_shown still cleans it" ]; then
 	echo 'FAIL: --check should parse quoted literal rule paths and mask control bytes in its advisory'
+	fail=1
+fi
+for override_type in X x; do
+	printf 'x %s/keep\n%s %s/keep/nested - - - amM:12h\n' "$override_root" "$override_type" "$override_root" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+		[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+		echo "FAIL: --check should advise when a nested aged $override_type rule overrides a literal x exclusion"
+		fail=1
+	fi
+done
+printf 'x %s/keep - - - -\nX %s/keep/nested - - - amM:12h\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+	2> "$cfg/check-override.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+	[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+	echo 'FAIL: --check should treat dash-aged x as an unaged exclusion in override notes'
+	fail=1
+fi
+override_backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+if [ "$override_backend_major" -ge 262 ]; then
+	for owner_type in d D v q Q; do
+		printf '%s %s - - - amM:12h\nx %s/keep\nX %s/keep/nested\n' \
+			"$owner_type" "$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+			2> "$cfg/check-override.err") || status=$?
+		if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+			[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+			echo "FAIL: --check should advise when an unaged X inherits age from an owning $owner_type rule"
+			fail=1
+		fi
+	done
+	# Unaged X with an explicit dash age also inherits from a later owning d rule.
+	printf 'x %s/keep\nX %s/keep/nested - - - -\nd %s - - - amM:12h\n' \
+		"$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+		[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+		echo 'FAIL: --check should advise when an unaged X inherits age from a later owning d rule'
+		fail=1
+	fi
+fi
+printf 'x %%T/%s/keep\nd %s/keep/nested - - - amM:12h\n' "$override_rel" "$override_root" > "$cfg/check-override.conf"
+status=0
+check_out=$(env -u TMPDIR -u TEMP -u TMP TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+	2> "$cfg/check-override.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+	[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+	echo 'FAIL: --check should expand %T in override-note exclusion rules'
+	fail=1
+fi
+for override_type in X x; do
+	printf 'x %%T/%s/boot-%%b\n%s %%T/%s/boot-%%b/nested - - - amM:12h\n' \
+		"$override_rel" "$override_type" "$override_rel" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(env -u TMPDIR -u TEMP -u TMP TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_boot/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_boot/nested/old" ] ||
+		[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_boot is excluded, but the cleanup rule for $override_boot/nested still cleans it" ]; then
+		echo "FAIL: --check should expand %T and %b in $override_type override-note rules"
+		fail=1
+	fi
+done
+if [ "$override_backend_major" -ge 262 ]; then
+	printf 'd %s - - - amM:12h\nx %%T/%s/boot-%%b\nX %%T/%s/boot-%%b/nested\n' \
+		"$override_root" "$override_rel" "$override_rel" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(env -u TMPDIR -u TEMP -u TMP TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_boot/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_boot/nested/old" ] ||
+		[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_boot is excluded, but the cleanup rule for $override_boot/nested still cleans it" ]; then
+		echo 'FAIL: --check should expand %T and %b for inherited-age X override notes'
+		fail=1
+	fi
+fi
+for child_rule in \
+	"d $override_root/keep/nested - - - amM:12h" \
+	"X $override_root/keep/nested - - - amM:12h" \
+	"x $override_root/keep/nested - - - amM:12h" \
+	''; do
+	printf 'x %s/keep - - - amM:12h\n%s\n' "$override_root" "$child_rule" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] || [ -s "$cfg/check-override.err" ]; then
+		echo "FAIL: --check must not treat an aged x ancestor as a protective exclusion ($child_rule)"
+		fail=1
+	fi
+done
+printf 'x %s/keep/nested\nx %s/keep\nX %s/keep/nested - - - amM:12h\nd %s/keep/nested - - - amM:12h\n' \
+	"$override_root" "$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+	2> "$cfg/check-override.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+	[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep/nested is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+	echo 'FAIL: --check should not treat a same-path X shadowed by x as an overriding cleanup root'
 	fail=1
 fi
 rm -rf "$override_root"
