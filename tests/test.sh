@@ -174,7 +174,7 @@ if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
 		if [ "\$arg" = "\$worker_task/fd/8" ]; then
 			case "\$STAT_SHIM_VISIBILITY" in
 				denied|denied-exited)
-					printf "stat: cannot statx '%s': Permission denied\n" "\$arg" >&2
+					printf "stat: cannot statx '%s': %s\n" "\$arg" "\${STAT_SHIM_VERIFY_REASON:-Permission denied}" >&2
 					denied=1 ;;
 			esac
 			case "\$STAT_SHIM_VISIBILITY" in
@@ -203,7 +203,7 @@ if [ -n "\${STAT_SHIM_VERIFY_DENY:-}" ]; then
 				case "\$arg" in
 					"\$STAT_SHIM_VERIFY_DENY"|/proc/"\${STAT_SHIM_VERIFY_WORKER:-}"/task/"\${STAT_SHIM_VERIFY_WORKER:-}"/root"\$STAT_SHIM_VERIFY_DENY")
 						if [ -z "\${STAT_SHIM_VERIFY_ROOT_ONLY:-}" ] || [ "\$arg" != "\$STAT_SHIM_VERIFY_DENY" ]; then
-							printf "stat: cannot statx '%s': Permission denied\n" "\$arg" >&2
+							printf "stat: cannot statx '%s': %s\n" "\$arg" "\${STAT_SHIM_VERIFY_REASON:-Permission denied}" >&2
 							verify_denied=1
 							continue
 						fi ;;
@@ -5661,11 +5661,15 @@ finish_tmpdir_verify_worker() {
 }
 mkdir "$fresh/worker-tmpdir"
 start_tmpdir_verify_worker "$fresh/worker-tmpdir"
-for complete_scan in 1 unset ''; do
+# An unexpected errno for one path (EIO from a user's FUSE mount) is partial visibility, not an abort.
+for complete_scan in 1 unset '' eio; do
+	verify_reason='Permission denied'
+	if [ "$complete_scan" = eio ]; then complete_scan=''; verify_reason='Input/output error'; fi
 	mkdir -p "$fresh/worker-tmpdir"
 	touch "$fresh/old" "$fresh/worker-tmpdir/old"
 	old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
 	set -- env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker-tmpdir" \
+		STAT_SHIM_VERIFY_REASON="$verify_reason" \
 		FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom"

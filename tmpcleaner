@@ -930,9 +930,6 @@ in_use() {
 				reason == "Too many levels of symbolic links" ||
 				reason == "File name too long"
 		}
-		function access_error(reason) {
-			return reason == "Permission denied" || reason == "Operation not permitted"
-		}
 		# Parse one C-locale GNU stat diagnostic: <prog>: cannot stat[x] <quoted-path>: <reason>.
 		function parse_stat_error(line, out, i, n, c, ch, path, esc, idx, oct, end) {
 			if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0
@@ -1352,11 +1349,9 @@ in_use() {
 				err_seen[path]++
 				err_total++
 				if (missing_error(reason)) missing_seen[path]++
-				else if (access_error(reason)) denied_seen[path]++
-				else {
-					err_bad = 1
-					break
-				}
+				# Any other errno, such as EIO from a FUSE mount of another user, leaves only
+				# that path unverified, so no user can abort every run.
+				else denied_seen[path]++
 			}
 			close_rc = close(err_file)
 			RS = saved
