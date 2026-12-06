@@ -8203,6 +8203,114 @@ for scratch_name in . 'scratch[ab]' 'scratch*?' "$(printf 'scratch\001\t\nend')"
 	rm -rf "$dir3" "$cfg/conf3" "$cfg/scratch.prom"
 done
 rm -f "$cfg/scratch-alias"
+# Relative TMPDIR paths (relative directories and relative symlinks to them) must
+# produce valid absolute exclusions, omit scratch from inventories, clean eligible
+# siblings, and remove scratch on exit even when cleanup deletes a relative symlink.
+for rel_case in dot subdir symlink symlink-removed; do
+	dir3=$(mktemp -d "$dir/scratch-rel.XXXXXX")
+	scratch_dir=$dir3/scratch-target
+	mkdir "$scratch_dir"
+	rel_cwd=$(mktemp -d "$dir/scratch-cwd.XXXXXX")
+	printf "d '%s' - - - amM:0\\n" "$dir3" > "$cfg/conf3"
+	touch "$dir3/f"
+	expected_files=1
+	case "$rel_case" in
+		dot)
+			rel_run_cwd=$scratch_dir
+			rel_tmpdir=.
+			expected_lexical=$scratch_dir
+			;;
+		subdir)
+			rel_run_cwd=$rel_cwd
+			rel_tmpdir="../${dir3##*/}/scratch-target"
+			expected_lexical=$scratch_dir
+			;;
+		symlink)
+			ln -s "../${dir3##*/}/scratch-target" "$rel_cwd/scratch-link"
+			rel_run_cwd=$rel_cwd
+			rel_tmpdir=scratch-link
+			expected_lexical=$rel_cwd/scratch-link
+			;;
+		symlink-removed)
+			ln -s scratch-target "$dir3/scratch-link"
+			rel_run_cwd=$rel_cwd
+			rel_tmpdir="../${dir3##*/}/scratch-link"
+			expected_lexical=$dir3/scratch-link
+			expected_files=2
+			;;
+	esac
+	status=0
+	(cd "$rel_run_cwd" && TMPDIR=$rel_tmpdir TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 \
+		sh "$here/tmpcleaner" --print-rules) > "$cfg/scratch.rules" 2> "$cfg/scratch.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/scratch.err" ] ||
+		! has_scratch_under "$expected_lexical" < "$cfg/scratch.rules" ||
+		! has_scratch_under "$scratch_dir" < "$cfg/scratch.rules" ||
+		! LC_ALL=C awk '
+			/^[[:space:]]*[xX][[:space:]]/ {
+				line = $0
+				sub(/^[[:space:]]*[xX][[:space:]]+/, "", line)
+				if (line !~ /^["\047]?\//) bad = 1
+			}
+			END { exit bad }
+		' "$cfg/scratch.rules" ||
+		[ -n "$(find "$scratch_dir" -mindepth 1 -print -quit)" ]; then
+		echo "FAIL: relative TMPDIR ($rel_case) must produce valid absolute exclusions and remove scratch on exit"
+		fail=1
+	fi
+	for inv_opt in --print-in-use0 --print-holders0 --print-markers0 --print-removable0; do
+		status=0
+		(cd "$rel_run_cwd" && TMPDIR=$rel_tmpdir TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 \
+			sh "$here/tmpcleaner" "$inv_opt") > "$cfg/scratch.inv" 2> "$cfg/scratch.err" || status=$?
+		if [ "$status" -ne 0 ] ||
+			{ [ "$inv_opt" != --print-removable0 ] && [ -s "$cfg/scratch.err" ]; } ||
+			{ [ "$inv_opt" = --print-removable0 ] && { grep -Fq "$scratch_dir/" "$cfg/scratch.err" || grep -Fq "$expected_lexical/" "$cfg/scratch.err"; }; } ||
+			! INV_OPT=$inv_opt REL_CASE=$rel_case PHYS=$scratch_dir LEX=$expected_lexical SIBLING=$dir3/f LC_ALL=C awk '
+				BEGIN {
+					RS = "\0"
+					opt = ENVIRON["INV_OPT"]
+					rel_case = ENVIRON["REL_CASE"]
+					phys = ENVIRON["PHYS"]
+					lex = ENVIRON["LEX"]
+					sibling = ENVIRON["SIBLING"]
+				}
+				{
+					if (opt == "--print-holders0" && NR % 2 == 0) next
+					if (substr($0, 1, 1) != "/" ||
+						index($0, phys "/") == 1 ||
+						index($0, lex "/") == 1) bad = 1
+					if ((opt == "--print-in-use0" || opt == "--print-holders0") &&
+						rel_case != "dot" && ($0 == phys || $0 == lex)) bad = 1
+					if ($0 == sibling) saw_sibling = 1
+				}
+				END {
+					if (opt == "--print-holders0" && NR % 2 != 0) bad = 1
+					if (opt == "--print-removable0" && !saw_sibling) bad = 1
+					exit bad
+				}
+			' "$cfg/scratch.inv" ||
+			[ -n "$(find "$scratch_dir" -mindepth 1 -print -quit)" ]; then
+			echo "FAIL: relative TMPDIR ($rel_case) must omit scratch from $inv_opt and remove scratch on exit"
+			fail=1
+		fi
+	done
+	status=0
+	scratch_log=$(cd "$rel_run_cwd" && TMPDIR=$rel_tmpdir TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 \
+		TMPCLEANER_METRICS=$cfg/scratch.prom sh "$here/tmpcleaner" 2>&1) || status=$?
+	if [ "$status" -ne 0 ] ||
+		[ "$scratch_log" != "tmpcleaner: $expected_files files and 0 directories disappeared during the run" ] ||
+		! grep -Fxq 'tmpcleaner_counts_available 1' "$cfg/scratch.prom" ||
+		! grep -Fxq "tmpcleaner_removed_files $expected_files" "$cfg/scratch.prom" ||
+		[ -e "$dir3/f" ] || [ ! -d "$scratch_dir" ] ||
+		[ -n "$(find "$scratch_dir" -mindepth 1 -print -quit)" ]; then
+		echo "FAIL: relative TMPDIR ($rel_case) must clean eligible siblings, publish complete counts, and remove scratch on exit"
+		fail=1
+	fi
+	if [ "$rel_case" = symlink-removed ] && [ -L "$dir3/scratch-link" ]; then
+		echo 'FAIL: cleanup should remove the eligible relative symlink while retaining the physical scratch directory'
+		fail=1
+	fi
+	rm -rf "$dir3" "$rel_cwd" "$cfg/conf3" "$cfg/scratch.prom" "$cfg/scratch.rules" "$cfg/scratch.err" "$cfg/scratch.inv"
+done
 
 # NUL removal listings preserve hostile bytes, directories and overlapping roots.
 list_root=$(mktemp -d "$dir/list-nul.XXXXXX")

@@ -63,7 +63,7 @@ finish() {
 	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
 		write_metrics || :
 	fi
-	[ -z "$scratch" ] || rm -rf "$scratch" || :
+	[ -z "$scratch" ] || rm -rf -- "$scratch" || :
 	exit "$exit_status"
 }
 trap finish EXIT
@@ -493,19 +493,33 @@ else
 	scratch=$(mktemp -d 2>/dev/null) || scratch=''
 fi
 if [ -z "$scratch" ] || ! { printf x > "$scratch/excludes"; } 2>/dev/null; then
-	[ -z "$scratch" ] || rm -rf "$scratch" 2>/dev/null || :
+	[ -z "$scratch" ] || rm -rf -- "$scratch" 2>/dev/null || :
 	scratch=''
 	scratch=$(mktemp -d -p /dev/shm 2>/dev/null) || {
 		echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2
 		exit "$errstatus"
 	}
 fi
-# Keep using the physical directory even if cleanup removes a symlink in TMPDIR.
-physical_scratch=$(CDPATH='' cd -P -- "$scratch" 2>/dev/null && pwd -P) || {
+# Keep using the physical directory even if cleanup removes a symlink in TMPDIR,
+# and resolve the lexical spelling to an absolute path for tmpfiles rules.
+physical_scratch=$(CDPATH='' cd -P -- "$scratch" >/dev/null 2>&1 && pwd -P && printf x) || {
 	echo "${err_tag}tmpcleaner: cannot canonicalize scratch directory" >&2
 	exit "$errstatus"
 }
-lexical_scratch=$scratch
+physical_scratch=${physical_scratch%x}
+physical_scratch=${physical_scratch%"$nl"}
+if lexical_scratch=$(CDPATH='' cd -L -- "$scratch" >/dev/null 2>&1 &&
+	[ "$(pwd -P && printf x)" = "${physical_scratch}${nl}x" ] &&
+	pwd -L && printf x); then
+	lexical_scratch=${lexical_scratch%x}
+	lexical_scratch=${lexical_scratch%"$nl"}
+else
+	lexical_scratch=$physical_scratch
+fi
+case "$lexical_scratch" in
+	/*) ;;
+	*) lexical_scratch=$physical_scratch ;;
+esac
 scratch=$physical_scratch
 printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths" || exit "$errstatus"
 printf '' > "$scratch/excludes" || exit "$errstatus"
