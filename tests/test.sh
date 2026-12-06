@@ -8095,16 +8095,116 @@ if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --print-removabl
 	echo 'FAIL: dual overlapping aliases must export stable pathnames once in --print-removable0'
 	fail=1
 fi
-alias_suggest_expected=$(printf '# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\n# 1 entries (0 bytes) would be removed under %s\nx "%s"\n' \
-	"$alias_root/real/sub/hard" "$alias_root/real/sub/hard" \
-	"$alias_root/real/sub/old" "$alias_root/real/sub/old" \
-	"$alias_root/real/sub/leaf" "$alias_root/real/sub/leaf" \
-	"$alias_root/real/sub/empty" "$alias_root/real/sub/empty")
+alias_suggest_expected=$(printf '# 1 entries (5 bytes) would be removed under %s\nx "%s"\nx "%s"\n# 1 entries (5 bytes) would be removed under %s\nx "%s"\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\nx "%s"\n# 1 entries (0 bytes) would be removed under %s\nx "%s"\nx "%s"\n' \
+	"$alias_root/real/sub/hard" "$alias_root/alias-a/sub/hard" "$alias_root/alias-b/sub/hard" \
+	"$alias_root/real/sub/old" "$alias_root/alias-a/sub/old" "$alias_root/alias-b/sub/old" \
+	"$alias_root/real/sub/leaf" "$alias_root/alias-a/sub/leaf" "$alias_root/alias-b/sub/leaf" \
+	"$alias_root/real/sub/empty" "$alias_root/alias-a/sub/empty" "$alias_root/alias-b/sub/empty")
 status=0
 alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
 	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out" != "$alias_suggest_expected" ]; then
-	echo 'FAIL: dual overlapping aliases must deduplicate counts and bytes in --suggest-exclusions'
+	echo 'FAIL: dual overlapping aliases must deduplicate counts and bytes and emit lexical rules in --suggest-exclusions'
+	fail=1
+fi
+printf '%s\n' "$alias_suggest_out" >> "$cfg/alias-acct.conf"
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/alias-acct.err" ||
+	grep -Fq 'Would remove "' "$cfg/alias-acct.err" || grep -Fq '/empty"' "$cfg/alias-acct.err"; then
+	echo 'FAIL: applying dual-alias suggestions must prevent removals on the next --dry-run'
+	fail=1
+fi
+printf 'd %s/alias-a/sub - - - mM:12h\nd %s/alias-b/sub - - - mM:12h\n%s\n' \
+	"$alias_root" "$alias_root" "$alias_suggest_out" > "$cfg/alias-acct.conf"
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/alias-acct.err" ||
+	grep -Fq 'Would remove "' "$cfg/alias-acct.err" || grep -Fq '/empty"' "$cfg/alias-acct.err" ||
+	! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/alias-acct.err" ||
+	[ ! -f "$alias_root/real/sub/old" ] || [ ! -f "$alias_root/real/sub/hard" ] ||
+	[ ! -L "$alias_root/real/sub/leaf" ] || [ ! -d "$alias_root/real/sub/empty" ] ||
+	[ ! -f "$alias_root/real/sub/blocked/fresh" ]; then
+	echo 'FAIL: applying dual-alias suggestions must keep every entry on mM --dry-run and real cleanup'
+	fail=1
+fi
+printf 'd %s/alias-a/sub - - - mM:12h\n' "$alias_root" > "$cfg/alias-acct.conf"
+alias_single_expected=$(printf '# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\n# 1 entries (0 bytes) would be removed under %s\nx "%s"\n' \
+	"$alias_root/alias-a/sub/hard" "$alias_root/alias-a/sub/hard" \
+	"$alias_root/alias-a/sub/old" "$alias_root/alias-a/sub/old" \
+	"$alias_root/alias-a/sub/leaf" "$alias_root/alias-a/sub/leaf" \
+	"$alias_root/alias-a/sub/empty" "$alias_root/alias-a/sub/empty")
+status=0
+alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out" != "$alias_single_expected" ]; then
+	echo 'FAIL: single-alias d rule must emit lexical exclusion paths in --suggest-exclusions'
+	fail=1
+fi
+printf '%s\n' "$alias_suggest_out" >> "$cfg/alias-acct.conf"
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/alias-acct.err" ||
+	grep -Fq 'Would remove "' "$cfg/alias-acct.err" || grep -Fq '/empty"' "$cfg/alias-acct.err" ||
+	! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/alias-acct.err" ||
+	[ ! -f "$alias_root/real/sub/old" ] || [ ! -f "$alias_root/real/sub/hard" ] ||
+	[ ! -L "$alias_root/real/sub/leaf" ] || [ ! -d "$alias_root/real/sub/empty" ]; then
+	echo 'FAIL: applying single-alias d suggestions must prevent removals on --dry-run and real cleanup'
+	fail=1
+fi
+mkdir -p "$alias_root/real/job-1/logs"
+printf 'abc' > "$alias_root/real/job-1/logs/old"
+old "$alias_root/real/job-1/logs/old" "$alias_root/real/job-1/logs"
+printf 'X %s/alias-a/job-* - - - mM:12h\n' "$alias_root" > "$cfg/alias-acct.conf"
+alias_x_expected=$(printf '# 2 entries (3 bytes) would be removed under %s\nx "%s"\n' \
+	"$alias_root/alias-a/job-1/logs" "$alias_root/alias-a/job-1/logs")
+status=0
+alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out" != "$alias_x_expected" ]; then
+	echo 'FAIL: single-alias X glob rule must emit lexical exclusion paths in --suggest-exclusions'
+	fail=1
+fi
+printf '%s\n' "$alias_suggest_out" >> "$cfg/alias-acct.conf"
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/alias-acct.err" ||
+	grep -q '^Would remove' "$cfg/alias-acct.err" ||
+	! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/alias-acct.err" ||
+	[ ! -f "$alias_root/real/job-1/logs/old" ]; then
+	echo 'FAIL: applying single-alias X glob suggestions must prevent removals on --dry-run and real cleanup'
+	fail=1
+fi
+mkdir -p "$alias_root/real/nest/sub/deep"
+printf '1234' > "$alias_root/real/nest/sub/deep/old"
+old "$alias_root/real/nest/sub/deep/old" "$alias_root/real/nest/sub/deep"
+printf 'd %s/real/nest - - - mM:12h\nd %s/alias-a/nest/sub - - - mM:12h\n' \
+	"$alias_root" "$alias_root" > "$cfg/alias-acct.conf"
+alias_nest_expected=$(printf '# 2 entries (4 bytes) would be removed under %s\nx "%s"\nx "%s"\n' \
+	"$alias_root/real/nest/sub/deep" "$alias_root/alias-a/nest/sub/deep" "$alias_root/real/nest/sub/deep")
+status=0
+alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out" != "$alias_nest_expected" ]; then
+	echo 'FAIL: overlapping nested aliased roots must deduplicate counts and emit both lexical rules'
+	fail=1
+fi
+printf '%s\n' "$alias_suggest_out" >> "$cfg/alias-acct.conf"
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' "$cfg/alias-acct.err" ||
+	grep -q '^Would remove' "$cfg/alias-acct.err" ||
+	! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/alias-acct.err" ||
+	[ ! -f "$alias_root/real/nest/sub/deep/old" ]; then
+	echo 'FAIL: applying overlapping nested aliased suggestions must prevent removals on --dry-run and real cleanup'
 	fail=1
 fi
 mkdir -p "$alias_root/dir-a/nested/sub" "$alias_root/dir-b/nested/sub" "$alias_root/dir-empty"

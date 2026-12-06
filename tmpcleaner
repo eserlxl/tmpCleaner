@@ -3029,8 +3029,13 @@ parse_removal($0, entry) {
 		if (suggesting && !on_mount(path) && !on_mount(stable_path(path))) unverified++
 	} else {
 		key = stable_path(path)
-		if (entry["directory"]) dirs[key] = 1
-		else files[key] = 1
+		if (entry["directory"]) {
+			dirs[key] = 1
+			if (suggesting) dir_paths[key][path] = 1
+		} else {
+			files[key] = 1
+			if (suggesting) file_paths[key][path] = 1
+		}
 	}
 }
 END {
@@ -3257,20 +3262,55 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	fi
 	ROOTS=$scratch/walk-roots ROOTS_MAP=$scratch/before-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
 		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C awk -v mode=--suggest-exclusions "$tmpfiles_fields_awk$removable_preview_awk"'
-	function suggest(path, size, parent, child, rule) {
-		if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) return
-		if (path in direct) {
-			rule = direct[path]
-			gsub(/[\001-\037\177]/, "?", rule)
-			print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
-			return
-		}
-		# The first ancestor that cleans its children determines which x rule will keep them.
+	function lexical_group(path, parent, child) {
 		parent = child = path
 		while (sub(/\/[^/]*$/, "", parent)) {
+			if (parent in lexical_roots) return child
+			child = parent
+		}
+		return ""
+	}
+	function suggest(key, size, paths, n, i, ordered, path, rule, valid, nvalid, parent, child, tail, tlen, lex, added) {
+		if (index(key, "/tmp/") != 1 || key ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(key)) return
+		n = asorti(paths, ordered)
+		nvalid = 0
+		for (i = 1; i <= n; i++) {
+			path = ordered[i]
+			if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) continue
+			if (path in direct) {
+				rule = direct[path]
+				gsub(/[\001-\037\177]/, "?", rule)
+				print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
+				continue
+			}
+			valid[++nvalid] = path
+		}
+		if (!nvalid) return
+		# The first ancestor that cleans its children determines which x rule will keep them.
+		# Keep counts deduplicated by stable pathname while collecting every lexical spelling
+		# systemd-tmpfiles walks so the emitted x rules match during aliased walks.
+		parent = child = key
+		while (sub(/\/[^/]*$/, "", parent)) {
 			if (parent in roots) {
-				group[child]++
-				group_bytes[child] += size
+				tail = substr(key, length(child) + 1)
+				tlen = length(tail)
+				added = 0
+				for (i = 1; i <= nvalid; i++) {
+					path = valid[i]
+					if (tlen == 0) lex = path
+					else if (length(path) > tlen && substr(path, length(path) - tlen + 1) == tail) {
+						lex = substr(path, 1, length(path) - tlen)
+						if (index(lex, "/tmp/") != 1 || stable_path(lex) != child) lex = lexical_group(path)
+					} else lex = lexical_group(path)
+					if (lex != "") {
+						group_paths[child][lex] = 1
+						added = 1
+					}
+				}
+				if (added) {
+					group[child]++
+					group_bytes[child] += size
+				}
 				return
 			}
 			child = parent
@@ -3279,11 +3319,12 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	BEGIN {
 		roots_file = ENVIRON["ROOTS"]
 		while ((got = (getline root < roots_file)) > 0) {
-			if ((getline rule < roots_file) != 1) { failed = 1; exit 1 }
+			if (RT != "\0" || (getline rule < roots_file) != 1 || RT != "\0") { failed = 1; exit 1 }
 			if (rule == "") continue
+			lexical_roots[root] = 1
 			key = stable_path(root)
 			roots[key] = 1
-			if (decode_action(rule) ~ /^[rR]/ && !(key in direct)) direct[key] = rule
+			if (decode_action(rule) ~ /^[rR]/ && !(root in direct)) direct[root] = rule
 		}
 		if (got < 0 || close(roots_file) != 0) { failed = 1; exit 1 }
 		sizes_file = ENVIRON["SIZES"]
@@ -3297,8 +3338,12 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 	}
 	END {
-		for (path in files) suggest(path, sizes[path])
-		for (path in dirs) if (!(path in blocked)) suggest(path, 0)
+		for (path in files) suggest(path, sizes[path], file_paths[path])
+		for (path in dirs) if (!(path in blocked)) suggest(path, 0, dir_paths[path])
+		for (g in group) {
+			n = asorti(group_paths[g], lex_paths)
+			group_label[g] = (n == 1 ? lex_paths[1] : g)
+		}
 		by_bytes = (ENVIRON["TOP"] == "bytes")
 		comments = ENVIRON["COMMENTS"]
 		paths = ENVIRON["PATHS"]
@@ -3310,18 +3355,21 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 				if (best == "") best = g
 				else if (by_bytes && group_bytes[g] != group_bytes[best]) {
 					if (group_bytes[g] > group_bytes[best]) best = g
-				} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
+				} else if (group[g] > group[best] || (group[g] == group[best] && (group_label[g] < group_label[best] || (group_label[g] == group_label[best] && g < best)))) best = g
 			}
 			if (best == "") break
-			shown = best
+			shown = group_label[best]
 			gsub(/[\001-\037\177]/, "?", shown)
+			n = asorti(group_paths[best], lex_paths)
 			if (by_bytes)
-				printf "# %d entries (%.0f bytes) would be removed under %s%c", group[best], group_bytes[best], shown, 0 > comments
+				printf "%d%c# %d entries (%.0f bytes) would be removed under %s%c", n, 0, group[best], group_bytes[best], shown, 0 > comments
 			else
-				printf "# %d entries would be removed under %s%c", group[best], shown, 0 > comments
-			printf "%s%c", best, 0 > paths
+				printf "%d%c# %d entries would be removed under %s%c", n, 0, group[best], shown, 0 > comments
+			for (i = 1; i <= n; i++) printf "%s%c", lex_paths[i], 0 > paths
 			delete group[best]
 			delete group_bytes[best]
+			delete group_label[best]
+			delete group_paths[best]
 		}
 		if (close(comments) != 0 || close(paths) != 0) exit 1
 	}
@@ -3332,9 +3380,13 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 				RS = "\0"
 				comments = ENVIRON["COMMENTS"]
 				rules = ENVIRON["RULES"]
-				while ((c = (getline comment < comments)) > 0) {
-					if ((getline rule < rules) <= 0) exit 1
-					printf "%s\n%s\n", comment, rule
+				while ((c = (getline count < comments)) > 0) {
+					if (RT != "\0" || count !~ /^[1-9][0-9]*$/ || (getline comment < comments) != 1 || RT != "\0") exit 1
+					printf "%s\n", comment
+					for (i = 1; i <= count + 0; i++) {
+						if ((getline rule < rules) != 1 || RT != "\0") exit 1
+						printf "%s\n", rule
+					}
 				}
 				if (c < 0 || (getline rule < rules) != 0 || close(comments) != 0 || close(rules) != 0) exit 1
 			}
