@@ -2328,8 +2328,12 @@ fi
 
 if [ "${1:-}" = --print-markers0 ]; then
 	generate_rules
-	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers"
-	exit
+	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" > "$scratch/markers-sorted" || {
+		echo "${err_tag}tmpcleaner: cannot export marker directories" >&2
+		exit 1
+	}
+	cat "$scratch/markers-sorted"
+	exit 0
 fi
 
 if [ "${1:-}" = --print-holders0 ]; then

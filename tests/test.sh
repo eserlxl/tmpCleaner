@@ -8965,6 +8965,30 @@ for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-markers0 '' p
 		fail=1
 	fi
 done
+mkdir "$cfg/marker-sort-bin"
+cat > "$cfg/marker-sort-bin/sort" <<SHIM
+#!/bin/sh
+for arg do
+	case "\$arg" in
+		*/markers)
+			"$(command -v sort)" "\$@" || exit \$?
+			exit 2
+			;;
+	esac
+done
+exec "$(command -v sort)" "\$@"
+SHIM
+chmod +x "$cfg/marker-sort-bin/sort"
+status=0
+PATH="$cfg/marker-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-export.prom \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/marker.out" ] || [ -e "$cfg/marker-export.prom" ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] ||
+	[ "$(cat "$cfg/marker.err")" != 'tmpcleaner: cannot export marker directories' ]; then
+	echo 'FAIL: --print-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure'
+	fail=1
+fi
+rm -rf "$cfg/marker-sort-bin"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check "$dir/job/old" \
 	"--exclude-prefix=$dir/job" 2>"$cfg/check.err") || status=$?
