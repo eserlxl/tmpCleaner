@@ -435,7 +435,10 @@ if [ -n "\${TMPFILES_SHIM_255_PROBE:-}" ]; then
 		exec < "\$TMPFILES_SHIM_255_PROBE"
 	fi
 fi
-[ "\$*" != --version ] || exec "$(command -v systemd-tmpfiles)" "\$@"
+if [ "\$*" = --version ]; then
+	[ -z "\${TMPFILES_SHIM_VERSION:-}" ] || { printf '%s\n' "\$TMPFILES_SHIM_VERSION"; exit 0; }
+	exec "$(command -v systemd-tmpfiles)" "\$@"
+fi
 if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	[ -z "\${CAT_SHIM_FAIL:-}" ] || exit 1
 	if [ -n "\${CAT_SHIM_ROOT:-}" ]; then
@@ -535,13 +538,18 @@ if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
 		set -- "\$@" "\$arg"
 	done
 fi
-case "\$1" in
-	*'getline line < "/proc/self/mountinfo"'*)
-		if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
+if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
+	case "\$1" in
+		*'getline line < "/proc/self/mountinfo"'*)
 			program=\$(printf '%s' "\$1" | sed "s@/proc/self/mountinfo@\$MOUNTINFO_SHIM_FILE@g")
-			shift; set -- "\$program" "\$@"
-		fi ;;
-esac
+			shift; set -- "\$program" "\$@" ;;
+	esac
+	for arg do
+		[ "\$arg" != /proc/self/mountinfo ] || arg=\$MOUNTINFO_SHIM_FILE
+		shift
+		set -- "\$@" "\$arg"
+	done
+fi
 case "\$*" in
 	*'-v form=rule '*)
 		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != 1 ] || exit 1
@@ -1427,6 +1435,238 @@ if unshare -rm true 2>/dev/null; then
 else
 	echo 'SKIP: strictatime directory aging (unshare -rm is not permitted or unavailable)'
 fi
+# Directory access-time classification and systemd-version X inheritance gating
+# must hold on every host without relying on unshare -rm or host mount options.
+atime_root=$(mktemp -d "$dir/atime-policy.XXXXXX")
+mkdir -p "$atime_root/keep" "$cfg/atime-bin"
+touch "$atime_root/fresh" "$atime_root/keep/fresh"
+cat > "$cfg/atime-bin/unshare" <<'SHIM'
+#!/bin/sh
+[ -z "${UNSHARE_SHIM_LOG:-}" ] || printf '%s\n' "$*" >> "$UNSHARE_SHIM_LOG"
+exit 1
+SHIM
+chmod +x "$cfg/atime-bin/unshare"
+atime_mnt_id=$(LC_ALL=C awk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
+if [ -z "$atime_mnt_id" ]; then
+	echo 'FAIL: cannot read /tmp mount ID from /proc/self/fdinfo/0'
+	fail=1
+fi
+printf '%s 1 0:1 / /tmp rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/atime.relatime"
+printf '%s 1 0:1 / /tmp rw,nodiratime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/atime.nodiratime"
+for atime_age in abcmBCM:12h '~mM:12h' B:12h C:12h; do
+	printf 'd %s - - - %s\n' "$atime_root" "$atime_age" > "$cfg/atime.conf"
+	for atime_mode in rules dry check check0 real; do
+		rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+		status=0
+		case "$atime_mode" in
+			rules) set -- --print-rules; expected_status=0 ;;
+			dry) set -- --dry-run; expected_status=0 ;;
+			check) set -- --check "$atime_root/fresh"; expected_status=1 ;;
+			check0) set -- --check0; expected_status=1 ;;
+			real) set --; expected_status=0 ;;
+		esac
+		if [ "$atime_mode" = check0 ]; then
+			printf '%s\0' "$atime_root/fresh" |
+				PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+				MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 261' \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		else
+			PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+				MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 261' \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		fi
+		if [ "$status" -ne "$expected_status" ] || [ -e "$cfg/atime.unshare" ] ||
+			grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+			{ [ "$atime_mode" = rules ] && ! grep -Fq "d $atime_root - - - $atime_age" "$cfg/atime.out"; } ||
+			{ [ "$atime_mode" = check ] && [ "$(cat "$cfg/atime.out")" != "kept: $atime_root/fresh" ]; } ||
+			{ [ "$atime_mode" = check0 ] && ! printf 'kept\0%s\0' "$atime_root/fresh" | cmp -s - "$cfg/atime.out"; } ||
+			[ ! -f "$atime_root/fresh" ]; then
+			echo "FAIL: non-atime selector $atime_age must not invoke unshare ($atime_mode)"
+			fail=1
+		fi
+	done
+done
+# Explicit directory-atime selectors must refuse before walking even on systemd 262.
+for atime_age in 12h m:12h A:12h AM:12h 'M\x41:12h'; do
+	printf 'd %s - - - %s\n' "$atime_root" "$atime_age" > "$cfg/atime.conf"
+	for atime_mode in real dry rules check check0; do
+		rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.clean" "$cfg/atime.out" "$cfg/atime.err"
+		status=0
+		case "$atime_mode" in
+			real) set --; expected_status=1 ;;
+			dry) set -- --dry-run; expected_status=1 ;;
+			rules) set -- --print-rules; expected_status=1 ;;
+			check) set -- --check "$atime_root/fresh"; expected_status=2 ;;
+			check0) set -- --check0; expected_status=2 ;;
+		esac
+		if [ "$atime_mode" = check0 ]; then
+			printf '%s\0' "$atime_root/fresh" |
+				PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+				MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 262' \
+				FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		else
+			PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+				MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 262' \
+				FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		fi
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/atime.out" ] ||
+			! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+			[ ! -s "$cfg/atime.unshare" ] || [ -e "$cfg/atime.proc" ] || [ -e "$cfg/atime.clean" ]; then
+			echo "FAIL: directory-atime selector $atime_age must refuse before walking ($atime_mode)"
+			fail=1
+		fi
+	done
+done
+# A nodiratime mount satisfies an explicit directory-atime selector without unshare.
+printf 'd %s - - - A:12h\n' "$atime_root" > "$cfg/atime.conf"
+rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+status=0
+PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+	MOUNTINFO_SHIM_FILE=$cfg/atime.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+	! grep -Fq "d $atime_root - - - A:12h" "$cfg/atime.out" ||
+	grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+	echo 'FAIL: nodiratime mount must satisfy A:12h without invoking unshare'
+	fail=1
+fi
+# Unaged X under d ... abcmBCM:12h inherits default directory atime on systemd < 262
+# and inherits the owning selector on systemd >= 262.
+printf 'd %s - - - abcmBCM:12h\nX %s/keep\n' "$atime_root" "$atime_root" > "$cfg/atime.conf"
+for atime_mode in real dry rules check check0; do
+	rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.clean" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	case "$atime_mode" in
+		real) set --; expected_status=1 ;;
+		dry) set -- --dry-run; expected_status=1 ;;
+		rules) set -- --print-rules; expected_status=1 ;;
+		check) set -- --check "$atime_root/fresh"; expected_status=2 ;;
+		check0) set -- --check0; expected_status=2 ;;
+	esac
+	if [ "$atime_mode" = check0 ]; then
+		printf '%s\0' "$atime_root/fresh" |
+			PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 261' \
+			FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+			CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	else
+		PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 261' \
+			FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+			CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	fi
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/atime.out" ] ||
+		! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+		[ ! -s "$cfg/atime.unshare" ] || [ -e "$cfg/atime.proc" ] || [ -e "$cfg/atime.clean" ]; then
+		echo "FAIL: unaged X under abcmBCM:12h must refuse before walking on systemd 261 ($atime_mode)"
+		fail=1
+	fi
+done
+for atime_mode in rules dry check check0 real; do
+	rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	case "$atime_mode" in
+		rules) set -- --print-rules; expected_status=0 ;;
+		dry) set -- --dry-run; expected_status=0 ;;
+		check) set -- --check "$atime_root/fresh"; expected_status=1 ;;
+		check0) set -- --check0; expected_status=1 ;;
+		real) set --; expected_status=0 ;;
+	esac
+	if [ "$atime_mode" = check0 ]; then
+		printf '%s\0' "$atime_root/fresh" |
+			PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 262' \
+			CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	else
+		PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 262' \
+			CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	fi
+	if [ "$status" -ne "$expected_status" ] || [ -e "$cfg/atime.unshare" ] ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+		{ [ "$atime_mode" = rules ] && ! grep -Fq "X $atime_root/keep" "$cfg/atime.out"; } ||
+		{ [ "$atime_mode" = check ] && [ "$(cat "$cfg/atime.out")" != "kept: $atime_root/fresh" ]; } ||
+		{ [ "$atime_mode" = check0 ] && ! printf 'kept\0%s\0' "$atime_root/fresh" | cmp -s - "$cfg/atime.out"; } ||
+		[ ! -f "$atime_root/fresh" ]; then
+		echo "FAIL: unaged X under abcmBCM:12h must succeed without unshare on systemd 262 ($atime_mode)"
+		fail=1
+	fi
+done
+# Explicit dash age on X and specifier-bearing imported X follow the same 261 vs 262 gate.
+printf 'd %s - - - abcmBCM:12h\nX %s/keep - - - -\n' "$atime_root" "$atime_root" > "$cfg/atime.conf"
+for atime_ver in 261 262; do
+	rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+		MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
+		FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=/dev/null \
+		FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$atime_ver" = 261 ]; then
+		if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+			[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+			echo 'FAIL: explicit dash-aged X under abcmBCM:12h must refuse before walking on systemd 261'
+			fail=1
+		fi
+	elif [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+		! grep -Fq "X $atime_root/keep - - - -" "$cfg/atime.out" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+		echo 'FAIL: explicit dash-aged X under abcmBCM:12h must succeed without unshare on systemd 262'
+		fail=1
+	fi
+done
+mkdir -p "$atime_root/owned" "$atime_root/other"
+printf 'd %s/owned - - - abcmBCM:12h\n' "$atime_root" > "$cfg/atime.conf"
+printf 'X %s/spec-%%b/keep\n' "$atime_root" > "$cfg/atime.cat"
+for atime_ver in 261 262; do
+	rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+		MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
+		FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=$cfg/atime.cat \
+		FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$atime_ver" = 261 ]; then
+		if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+			[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+			echo 'FAIL: imported specifier unaged X must refuse before walking on systemd 261'
+			fail=1
+		fi
+	elif [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+		! grep -Fq "X $atime_root/spec-%b/keep" "$cfg/atime.out" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+		echo 'FAIL: imported specifier unaged X must succeed without unshare on systemd 262'
+		fail=1
+	fi
+done
+# Unrelated unaged X outside the owning d and boot-only d! rules must not trigger inheritance or atime.
+printf 'd %s/owned - - - abcmBCM:12h\nX %s/other\nd! %s/other - - - 12h\n' "$atime_root" "$atime_root" "$atime_root" > "$cfg/atime.conf"
+rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+status=0
+PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+	MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+	! grep -Fq "X $atime_root/other" "$cfg/atime.out" ||
+	grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+	echo 'FAIL: unrelated unaged X and boot-only d! rule must not invoke unshare on systemd 261'
+	fail=1
+fi
+rm -rf "$atime_root" "$cfg/atime-bin" "$cfg/atime.relatime" "$cfg/atime.nodiratime" \
+	"$cfg/atime.conf" "$cfg/atime.cat" "$cfg/atime.out" "$cfg/atime.err" \
+	"$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.clean"
 # With TMPDIR elsewhere (as the service sets it) a full /tmp still gets cleaned.
 if [ "$bind_running" = 1 ]; then
 	status=0
@@ -3538,8 +3778,13 @@ ln -s "$scope_outside" "$check_root/out-parent"
 ln -s "$scope_outside/sentinel" "$check_root/out-link"
 ln -s "$check_root/mnt/sub" "$check_root/mnt-link"
 touch -h -d '13 hours ago' "$check_root/job-link" "$check_root/job-dangling" "$check_root/keep/sublink"
-printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
-	"2 1 0:1 /source $check_root/mnt rw - tmpfs tmpfs rw" > "$cfg/check-roots.mounts"
+{
+	LC_ALL=C awk '
+		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
+		$1 == id { print; exit }
+	' /proc/self/mountinfo < /tmp
+	printf '999999 1 0:1 /source %s/mnt rw - tmpfs tmpfs rw\n' "$check_root"
+} > "$cfg/check-roots.mounts"
 check_boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
 printf 'X /tmp/systemd-private-%%b-*/tmp\n' > "$cfg/check-roots.cat"
 printf 'd %s/keep - - - amM:12h\n' "$check_root" > "$cfg/check-roots.conf"
