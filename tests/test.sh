@@ -10997,5 +10997,114 @@ fi
 : > "$doc_dir/empty.md"
 check_doc_links "$doc_readme" || fail=1
 
+# Every mutation anchor in tests/test-mutations.sh must match tmpcleaner
+# exactly once so refactoring tmpcleaner cannot silently break the driver.
+check_mutation_anchors() {
+	MUTATIONS=$1 TARGET=$2 LC_ALL=C awk '
+BEGIN {
+	mutations = ENVIRON["MUTATIONS"]
+	target = ENVIRON["TARGET"]
+	while ((status = (getline line < target)) > 0) buf = buf line "\n"
+	close(target)
+	if (status < 0) {
+		printf "FAIL: cannot read mutation target: %s\n", target
+		exit 1
+	}
+	while ((status = (getline line < mutations)) > 0) {
+		if (!in_cases) {
+			if (line ~ /^cases\(\)[[:space:]]*[{][[:space:]]*$/) {
+				in_cases = 1
+				found_cases++
+			}
+			continue
+		}
+		if (!in_heredoc) {
+			if (line ~ /^[[:space:]]*cat[[:space:]]+<<\047[A-Za-z0-9_]+\047[[:space:]]*$/) {
+				delim = line
+				sub(/.*<<\047/, "", delim)
+				sub(/\047[[:space:]]*$/, "", delim)
+				in_heredoc = 1
+			} else if (line ~ /^[[:space:]]*[}][[:space:]]*$/) {
+				in_cases = 0
+			}
+			continue
+		}
+		if (line == delim) {
+			in_heredoc = 0
+			in_cases = 0
+			closed_cases++
+			continue
+		}
+		if (line == "") continue
+		nf = split(line, field, "\t")
+		name = field[1]
+		old = field[2]
+		rep = field[3]
+		expect = field[4]
+		cases++
+		if (nf != 4 || name == "" || old == "" || rep == "" || expect == "") {
+			printf "FAIL: malformed mutation case in %s: %s\n", mutations, line
+			bad = 1
+			continue
+		}
+		count = 0
+		rest = buf
+		while ((pos = index(rest, old)) > 0) {
+			count++
+			rest = substr(rest, pos + length(old))
+		}
+		if (count != 1) {
+			printf "FAIL: mutation anchor %s matched %d times in %s\n", name, count, target
+			bad = 1
+		}
+	}
+	close(mutations)
+	if (status < 0) {
+		printf "FAIL: cannot read mutation driver: %s\n", mutations
+		exit 1
+	}
+	if (found_cases != 1 || closed_cases != 1 || in_heredoc || cases == 0) {
+		printf "FAIL: could not parse mutation cases from %s\n", mutations
+		bad = 1
+	}
+	exit bad ? 1 : 0
+}
+	'
+}
+# Skip the live anchor check while test-mutations.sh runs a mutated copy so a
+# surviving mutant still exits 0 and is reported as SURVIVED rather than ERROR.
+if [ "${TMPCLEANER_MUTATING:-0}" != 1 ]; then
+	check_mutation_anchors "$here/tests/test-mutations.sh" "$here/tmpcleaner" || fail=1
+fi
+
+mut_dir=$cfg/mutation-anchors
+mkdir "$mut_dir"
+printf 'unique_guard()\ndup_guard()\ndup_guard()\n' > "$mut_dir/target"
+{
+	printf '%s\n' 'cases() {'
+	printf '\t%s\n' "cat <<'CASES'"
+	printf '%s\t%s\t%s\t%s\n' \
+		ok-case 'unique_guard()' false 'FAIL: ok' \
+		missing-case 'absent_guard()' false 'FAIL: missing' \
+		dup-case 'dup_guard()' false 'FAIL: dup'
+	printf '%s\n' 'CASES' '}'
+} > "$mut_dir/driver.sh"
+mut_expected=$(printf '%s\n' \
+	"FAIL: mutation anchor missing-case matched 0 times in $mut_dir/target" \
+	"FAIL: mutation anchor dup-case matched 2 times in $mut_dir/target")
+if mut_out=$(check_mutation_anchors "$mut_dir/driver.sh" "$mut_dir/target") ||
+	[ "$mut_out" != "$mut_expected" ]; then
+	echo 'FAIL: mutation anchor check must report missing and duplicate anchors'
+	fail=1
+fi
+printf 'unique_guard()\nabsent_guard()\ndup_guard()\n' > "$mut_dir/target"
+check_mutation_anchors "$mut_dir/driver.sh" "$mut_dir/target" || fail=1
+: > "$mut_dir/empty.sh"
+if mut_out=$(check_mutation_anchors "$mut_dir/empty.sh" "$mut_dir/target") ||
+	[ "$mut_out" != "FAIL: could not parse mutation cases from $mut_dir/empty.sh" ]; then
+	echo 'FAIL: mutation anchor check must fail when no mutation cases are parsed'
+	fail=1
+fi
+
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"

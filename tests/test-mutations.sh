@@ -19,7 +19,7 @@ in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: a held 1001-byte literal file must survive while its aged sibling is removed
 dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
-root-suppression	if (under(lexical, prefix) || under(canonical, prefix)) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
+root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 exclusion-parse-refusal	if [ "$keep_status" -ne 0 ]; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
 nested-mount-refusal	if (under(lexical, mounts[i]) || under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
@@ -109,7 +109,7 @@ while IFS=$tab read -r name old new expect; do
 	fi
 
 	if [ "$control_ran" -eq 0 ]; then
-		if ! (cd "$workdir" && sh tests/test.sh) > "$workdir/control.out" 2>&1; then
+		if ! (cd "$workdir" && unset TMPCLEANER_MUTATING && sh tests/test.sh) > "$workdir/control.out" 2>&1; then
 			cat "$workdir/control.out" >&2
 			echo 'test-mutations.sh: control suite failed on unchanged copy' >&2
 			exit 1
@@ -121,7 +121,7 @@ while IFS=$tab read -r name old new expect; do
 	rm -f "$workdir/tmpcleaner.mut"
 
 	suite_status=0
-	(cd "$workdir" && sh tests/test.sh) > "$workdir/suite.out" 2>&1 || suite_status=$?
+	(cd "$workdir" && TMPCLEANER_MUTATING=1 sh tests/test.sh) > "$workdir/suite.out" 2>&1 || suite_status=$?
 	if [ "$suite_status" -eq 0 ]; then
 		echo "SURVIVED $name: suite exited 0 (expected: $expect)"
 		survived=$((survived + 1))
