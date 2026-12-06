@@ -4048,6 +4048,59 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
 	echo "FAIL: --check0 should exit 2 with empty stdout on unterminated non-empty stdin"
 	fail=1
 fi
+# --check0 must verify record terminators itself without trusting a tail/od pipeline.
+mkdir "$cfg/check0-unterm"
+for check0_case in direct tail-failure od-failure; do
+	check0_bin=$cfg/check0-unterm/$check0_case
+	mkdir "$check0_bin"
+	check0_path=$PATH
+	if [ "$check0_case" != direct ]; then
+		case "$check0_case" in
+			tail-failure) shim_output='\0'; shim_status=1 ;;
+			od-failure) shim_output=' 00\n'; shim_status=1 ;;
+		esac
+		check0_shim=$check0_bin/${check0_case%%-*}
+		cat > "$check0_shim" <<SHIM
+#!/bin/sh
+: > "\$CHECK0_SHIM_MARKER"
+printf '$shim_output'
+exit $shim_status
+SHIM
+		chmod +x "$check0_shim"
+		check0_path=$check0_bin:$PATH
+	fi
+	status=0
+	printf '%s\0%s' "$dir/old.txt" "$dir/new.txt" |
+		PATH="$check0_path" CHECK0_SHIM_MARKER="$check0_bin/tool.called" CLEAN_SHIM_MARKER="$check0_bin/clean.called" \
+		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 stdin ends with an unterminated record' ] ||
+		[ -e "$check0_bin/tool.called" ] || [ -e "$check0_bin/clean.called" ]; then
+		echo "FAIL: --check0 ($check0_case) must reject an unterminated final path with empty stdout before preview"
+		fail=1
+	fi
+done
+rm -rf "$cfg/check0-unterm"
+check0_bytes=$(mktemp -d "$dir/check0-bytes.XXXXXX")
+check0_bs="$check0_bytes/back\\slash\\"
+check0_space="$check0_bytes/ lead space "
+check0_tab="$check0_bytes/t${tab}b"
+check0_ctrl=$(printf '%s/c\001\177\377x' "$check0_bytes")
+check0_fresh="$check0_bytes/fresh"
+touch "$check0_bs" "$check0_space" "$check0_tab" "$check0_ctrl" "$check0_fresh"
+old "$check0_bs" "$check0_space" "$check0_tab" "$check0_ctrl"
+status=0
+printf '%s\0' "$check0_bs" "$check0_fresh" "$check0_space" "$check0_tab" "$check0_ctrl" "$check0_bs" "$check0_fresh" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0kept\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0kept\0%s\0' \
+	"$check0_bs" "$check0_fresh" "$check0_space" "$check0_tab" "$check0_ctrl" "$check0_bs" "$check0_fresh" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 should preserve input order, duplicate paths, and exact path bytes'
+	fail=1
+fi
+rm -rf "$check0_bytes"
 status=0
 printf '%s/missing-\rpath\0' "$dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
