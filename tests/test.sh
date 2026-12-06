@@ -4207,35 +4207,69 @@ if [ "$status" -ne 0 ] || [ -e "$from0/gone" ] || [ ! -e "$from0/a b" ] || [ ! -
 	echo "FAIL: a real run with --exclude-from0 should keep every listed path and clean the rest"
 	fail=1
 fi
-# Both tail and od can write output before reporting an error.
+# --exclude-from0 must verify record terminators itself without invoking tail or od.
 printf '%s\0%s' "$from0/plain" "$from0/a b" > "$cfg/from0.bad"
-for from0_case in tail-failure od-failure od-empty od-extra; do
-	case "$from0_case" in
-		tail-failure) shim_output='\0'; shim_status=1 ;;
-		od-failure) shim_output=' 00\n'; shim_status=1 ;;
-		od-empty) shim_output=''; shim_status=0 ;;
-		od-extra) shim_output=' ff 00\n'; shim_status=0 ;;
-	esac
+for from0_case in direct tail-failure od-failure; do
 	from0_bin=$cfg/from0.dir/$from0_case
 	mkdir "$from0_bin"
-	from0_shim=$from0_bin/${from0_case%%-*}
-	cat > "$from0_shim" <<SHIM
+	from0_path=$PATH
+	if [ "$from0_case" != direct ]; then
+		case "$from0_case" in
+			tail-failure) shim_output='\0'; shim_status=1 ;;
+			od-failure) shim_output=' 00\n'; shim_status=1 ;;
+		esac
+		from0_shim=$from0_bin/${from0_case%%-*}
+		cat > "$from0_shim" <<SHIM
 #!/bin/sh
 : > "\$FROM0_SHIM_MARKER"
 printf '$shim_output'
 exit $shim_status
 SHIM
-	chmod +x "$from0_shim"
+		chmod +x "$from0_shim"
+		from0_path=$from0_bin:$PATH
+	fi
 	old "$from0/a b"
 	status=0
-	PATH="$from0_bin:$PATH" FROM0_SHIM_MARKER=$from0_bin/tool.called CLEAN_SHIM_MARKER=$from0_bin/clean.called \
-		TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.bad" >/dev/null 2>&1 || status=$?
-	if [ "$status" -ne 1 ] || [ ! -e "$from0_bin/tool.called" ] ||
-		[ -e "$from0_bin/clean.called" ] || [ ! -e "$from0/a b" ]; then
-		echo "FAIL: --exclude-from0 ($from0_case) must stop before cleanup and preserve the final path"
+	PATH="$from0_path" FROM0_SHIM_MARKER=$from0_bin/tool.called CLEAN_SHIM_MARKER=$from0_bin/clean.called \
+		TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.bad" \
+		> "$cfg/from0.out" 2> "$cfg/from0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/from0.out" ] ||
+		[ "$(cat "$cfg/from0.err")" != "tmpcleaner: --exclude-from0 file ends with an unterminated record: $cfg/from0.bad" ] ||
+		[ -e "$from0_bin/tool.called" ] || [ -e "$from0_bin/clean.called" ] || [ ! -e "$from0/a b" ]; then
+		echo "FAIL: --exclude-from0 ($from0_case) must reject an unterminated final path directly before cleanup"
 		fail=1
 	fi
 done
+# Rejecting a relative control-byte record must also avoid tail, od, and tr.
+mkdir "$cfg/from0.dir/tr-failure"
+cat > "$cfg/from0.dir/tr-failure/tr" <<'SHIM'
+#!/bin/sh
+: > "$FROM0_SHIM_MARKER"
+exit 1
+SHIM
+chmod +x "$cfg/from0.dir/tr-failure/tr"
+printf 'ke\tep\0' > "$cfg/from0.bad"
+status=0
+PATH="$cfg/from0.dir/tail-failure:$cfg/from0.dir/od-failure:$cfg/from0.dir/tr-failure:$PATH" \
+	FROM0_SHIM_MARKER=$cfg/from0.dir/rel.called CLEAN_SHIM_MARKER=$cfg/from0.dir/rel-clean.called \
+	TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" "--exclude-from0=$cfg/from0.bad" \
+	> "$cfg/from0.out" 2> "$cfg/from0.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/from0.out" ] ||
+	[ "$(cat "$cfg/from0.err")" != 'tmpcleaner: --exclude-from0 record must be an absolute path: ke?ep' ] ||
+	[ -e "$cfg/from0.dir/rel.called" ] || [ -e "$cfg/from0.dir/rel-clean.called" ] || [ ! -e "$from0/a b" ]; then
+	echo 'FAIL: --exclude-from0 must reject a relative control-byte record directly without invoking tail, od, or tr'
+	fail=1
+fi
+status=0
+CLEAN_SHIM_MARKER=$cfg/from0.dir/dir-clean.called \
+	TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --exclude-from0=- < "$cfg/from0.dir" \
+	> "$cfg/from0.out" 2> "$cfg/from0.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/from0.out" ] ||
+	[ "$(cat "$cfg/from0.err")" != 'tmpcleaner: --exclude-from0 requires a readable regular file: -' ] ||
+	[ -e "$cfg/from0.dir/dir-clean.called" ] || [ ! -e "$from0/a b" ]; then
+	echo 'FAIL: --exclude-from0=- must reject directory stdin before cleanup'
+	fail=1
+fi
 : > "$cfg/from0.dir/empty"
 old "$from0/plain"
 status=0
@@ -4245,7 +4279,7 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/from0.dir/empty.called" ] || [ -e "$from0/p
 	echo 'FAIL: an empty --exclude-from0 list should skip the delimiter check and allow cleanup'
 	fail=1
 fi
-rm -rf "$from0" "$cfg/from0.conf" "$cfg/from0.list" "$cfg/from0.bad" "$cfg/from0.dir"
+rm -rf "$from0" "$cfg/from0.conf" "$cfg/from0.list" "$cfg/from0.bad" "$cfg/from0.out" "$cfg/from0.err" "$cfg/from0.dir"
 # A large batch must read the preview once, with directory counts and duplicates intact.
 batch=$dir/check0-batch
 mkdir -p "$batch/gone/deep" "$batch/partial" "$batch/gone-sibling"

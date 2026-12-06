@@ -564,46 +564,41 @@ if [ "$#" -gt 0 ]; then
 			--exclude-prefix=*) add_exclusion --exclude-prefix "${arg#--exclude-prefix=}" ;;
 			--exclude-from0=*)
 				file=${arg#--exclude-from0=}
-				# Validate a private copy so the file cannot change between the checks and the read.
-				if [ "$file" = - ]; then
-					if ! cat 2>/dev/null > "$scratch/exclude-from0"; then
-						echo "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
-						exit "$errstatus"
-					fi
-				elif [ ! -f "$file" ] || [ ! -r "$file" ] || ! cat 2>/dev/null < "$file" > "$scratch/exclude-from0"; then
+				if { [ "$file" = - ] && [ -d /proc/self/fd/0 ]; } ||
+					{ [ "$file" != - ] && { [ ! -f "$file" ] || [ ! -r "$file" ]; }; }; then
 					echo "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
 					exit "$errstatus"
 				fi
-				[ -s "$scratch/exclude-from0" ] || continue
-				if ! tail -c 1 < "$scratch/exclude-from0" > "$scratch/exclude-from0-last" ||
-					! last_hex=$(LC_ALL=C od -An -tx1 < "$scratch/exclude-from0-last"); then
-					echo "${err_tag}tmpcleaner: cannot verify the final byte of the --exclude-from0 input: $file" >&2
-					exit "$errstatus"
-				fi
-				# od prefixes the hex byte with a space.
-				if [ "${last_hex# }" != 00 ]; then
-					echo "${err_tag}tmpcleaner: --exclude-from0 file ends with an unterminated record: $file" >&2
-					exit "$errstatus"
-				fi
-				ERR_TAG=$err_tag LC_ALL=C awk '
+				# Validate once into scratch so the file cannot change between the checks and the read.
+				from0_awk='
 					BEGIN { RS = "\0" }
-					/[\n\r]/ {
-						shown = $0
-						gsub(/[\001-\037\177]/, "?", shown)
-						print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 cannot hold a path that contains a newline or carriage return: " shown > "/dev/stderr"
+					RT != "\0" {
+						failed = 1
+						print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " ENVIRON["FILE"] > "/dev/stderr"
 						exit 1
 					}
-				' "$scratch/exclude-from0" || exit "$errstatus"
-				tr '\0' '\n' < "$scratch/exclude-from0" > "$scratch/exclude-from0-paths" || exit "$errstatus"
+					/[\n\r]/ || substr($0, 1, 1) != "/" {
+						failed = 1
+						shown = $0
+						gsub(/[\001-\037\177]/, "?", shown)
+						msg = /[\n\r]/ ? "cannot hold a path that contains a newline or carriage return: " : "record must be an absolute path: "
+						print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 " msg shown > "/dev/stderr"
+						exit 1
+					}
+					{ print }
+					END {
+						if (!failed && ERRNO != "") {
+							print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 requires a readable regular file: " ENVIRON["FILE"] > "/dev/stderr"
+							exit 1
+						}
+					}
+				'
+				if [ "$file" = - ]; then
+					ERR_TAG=$err_tag FILE=$file LC_ALL=C awk "$from0_awk" > "$scratch/exclude-from0-paths" || exit "$errstatus"
+				else
+					ERR_TAG=$err_tag FILE=$file LC_ALL=C awk "$from0_awk" < "$file" > "$scratch/exclude-from0-paths" || exit "$errstatus"
+				fi
 				while IFS= read -r record; do
-					case "$record" in
-						/*) ;;
-						*)
-							shown=$(printf '%s' "$record" | LC_ALL=C tr '\001-\037\177' '?') || exit "$errstatus"
-							printf '%stmpcleaner: --exclude-from0 record must be an absolute path: %s\n' "$err_tag" "$shown" >&2
-							exit "$errstatus"
-							;;
-					esac
 					add_exclusion --exclude-from0 "$record"
 				done < "$scratch/exclude-from0-paths" || exit "$errstatus"
 				;;
