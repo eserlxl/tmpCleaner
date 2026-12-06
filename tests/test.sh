@@ -154,8 +154,9 @@ cat > "$shimdir/stat" <<SHIM
 #!/bin/sh
 case "\${STAT_SHIM_FAIL:-}:\$*" in
 	tmp:"-c %d /tmp"|cached:*--cached=always*) exit 1 ;;
-	# Only the socket check in verify(): the in-use batch prints %n as well.
+	# Only the socket/TMPDIR check in verify(): the in-use batch prints %n before %F.
 	verify:*"%d %i %F"*) exit 1 ;;
+	verify-silent:*"%d %i %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /; exit 1 ;;
 	verify-killed:*"%d %i %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /; kill -KILL \$\$ ;;
 	# A sentinel alone cannot explain a silent nonzero exit.
 	silent:*"%n %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %n %F\0' -- /; exit 1 ;;
@@ -193,6 +194,39 @@ if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
 	done
 	if [ "\$denied" = 1 ]; then "$(command -v stat)" "\$@"; exit 1; fi
 fi
+if [ -n "\${STAT_SHIM_VERIFY_DENY:-}" ]; then
+	case "\$*" in
+		*"%d %i %F %u %n"*)
+			verify_denied=
+			for arg do
+				shift
+				case "\$arg" in
+					"\$STAT_SHIM_VERIFY_DENY"|/proc/"\${STAT_SHIM_VERIFY_WORKER:-}"/task/"\${STAT_SHIM_VERIFY_WORKER:-}"/root"\$STAT_SHIM_VERIFY_DENY")
+						if [ -z "\${STAT_SHIM_VERIFY_ROOT_ONLY:-}" ] || [ "\$arg" != "\$STAT_SHIM_VERIFY_DENY" ]; then
+							printf "stat: cannot statx '%s': Permission denied\n" "\$arg" >&2
+							verify_denied=1
+							continue
+						fi ;;
+				esac
+				set -- "\$@" "\$arg"
+			done
+			if [ "\$verify_denied" = 1 ]; then
+				if [ -n "\${STAT_SHIM_VERIFY_COMMAND:-}" ] && [ -n "\${STAT_SHIM_VERIFY_WORKER:-}" ]; then
+					verify_task=/proc/\$STAT_SHIM_VERIFY_WORKER/task/\$STAT_SHIM_VERIFY_WORKER
+					printf 'exited\n' > "\$STAT_SHIM_VERIFY_COMMAND"
+					tries=0
+					while [ -d "\$verify_task" ] && ! grep -Eq '^State:[[:space:]]+[ZX] ' "\$verify_task/status" 2>/dev/null; do
+						tries=\$((tries + 1)); [ "\$tries" -lt 100 ] || exit 1
+						sleep 0.01
+					done
+				fi
+				stat_rc=0
+				"$(command -v stat)" "\$@" || stat_rc=\$?
+				[ "\$stat_rc" -le 1 ] || exit "\$stat_rc"
+				exit 1
+			fi ;;
+	esac
+fi
 if [ -n "\${STAT_SHIM_HIDE_TASKS:-}" ]; then
 	for arg do
 		case "\$arg" in
@@ -205,23 +239,29 @@ fi
 if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
 	case "\$*" in
 		*"%d %i %F %u %n"*)
-			"$(command -v stat)" "\$@" | LC_ALL=C awk '
-				BEGIN {
-					RS = "\0"
-					ORS = "\0"
-					target = ENVIRON["STAT_SHIM_FOREIGN_DIR"]
-					uid = ENVIRON["STAT_SHIM_FOREIGN_UID"]
-				}
-				{
-					path = \$0
-					sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", path)
-					if (split(\$0, f, " ") >= 5 && f[3] == "directory" && (path == target || (index(path, "/proc/") == 1 && length(path) > length(target) && substr(path, length(path) - length(target) + 1) == target && substr(path, 1, length(path) - length(target)) ~ "^/proc/[0-9]+(/task/[0-9]+)?/root$"))) {
-						\$0 = f[1] " " f[2] " " f[3] " " uid " " path
+			exec 4>&1
+			awk_rc=0
+			stat_rc=\$(
+				{ { "$(command -v stat)" "\$@" 3>&- 4>&-; printf '%s\n' \$? >&3; } | LC_ALL=C awk '
+					BEGIN {
+						RS = "\0"
+						ORS = "\0"
+						target = ENVIRON["STAT_SHIM_FOREIGN_DIR"]
+						uid = ENVIRON["STAT_SHIM_FOREIGN_UID"]
 					}
-					print
-				}
-			'
-			exit \$? ;;
+					{
+						path = \$0
+						sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", path)
+						if (split(\$0, f, " ") >= 5 && f[3] == "directory" && (path == target || (index(path, "/proc/") == 1 && length(path) > length(target) && substr(path, length(path) - length(target) + 1) == target && substr(path, 1, length(path) - length(target)) ~ "^/proc/[0-9]+(/task/[0-9]+)?/root$"))) {
+							\$0 = f[1] " " f[2] " " f[3] " " uid " " path
+						}
+						print
+					}
+				' 3>&- >&4; } 3>&1
+			) || awk_rc=\$?
+			exec 4>&-
+			[ "\$awk_rc" -eq 0 ] || exit "\$awk_rc"
+			exit "\${stat_rc:-1}" ;;
 	esac
 fi
 exec "$(command -v stat)" "\$@"
@@ -5386,7 +5426,7 @@ PY
 else
 	echo 'SKIP: listener after network namespace change (needs unshare -rn and Python os.unshare with CLONE_NEWNET)'
 fi
-for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
+for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
 	shim_rules=$(shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
 	if [ "$status" -ne 1 ] || [ -n "$shim_rules" ]; then
@@ -5592,6 +5632,318 @@ for visibility in closed exited denied-exited; do
 	fi
 	finish_scan_worker
 done
+# Verification batches for TMPDIR and Unix sockets must distinguish vanished
+# targets, denied live candidates, and sentinel-only batch truncation.
+start_tmpdir_verify_worker() {
+	exec 7<> "$cfg/worker-command"
+	(
+		cd /
+		TMPDIR=$1 exec sh -c 'IFS= read -r _' <&7 9<&-
+	) >/dev/null 2>&1 &
+	verify_worker=$!
+	pids="$pids $verify_worker"
+	verify_task=/proc/$verify_worker/task/$verify_worker
+	tries=0
+	until TMPDIR_TEST_VALUE=$1 LC_ALL=C awk '
+		BEGIN { RS = "\0" }
+		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
+		END { exit !found }
+	' "$verify_task/environ" 2>/dev/null; do
+		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: TMPDIR verification worker did not publish TMPDIR'; exit 1; }
+		sleep 0.01
+	done
+}
+finish_tmpdir_verify_worker() {
+	printf 'done\n' >&7
+	wait "$verify_worker" 2>/dev/null || :
+	forget_pid "$verify_worker"
+	exec 7>&-
+}
+mkdir "$fresh/worker-tmpdir"
+start_tmpdir_verify_worker "$fresh/worker-tmpdir"
+for complete_scan in 1 unset ''; do
+	mkdir -p "$fresh/worker-tmpdir"
+	touch "$fresh/old" "$fresh/worker-tmpdir/old"
+	old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
+	set -- env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker-tmpdir" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
+		TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+	[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
+	expected_status=0
+	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
+	status=0
+	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
+		! grep -Fq "incomplete visibility into live processes ($verify_task)" "$cfg/complete-scan.err"; then
+		echo "FAIL: denied live TMPDIR check must report partial visibility (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 2 ]; then
+		if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict denied live TMPDIR check must refuse without a verdict'
+			fail=1
+		fi
+		expected_status=1
+	elif [ "$check_out" != "would be removed: $fresh/old" ]; then
+		echo 'FAIL: tolerated denied live TMPDIR check must retain the usual verdict'
+		fail=1
+	fi
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] ||
+		! grep -Fq "incomplete visibility into live processes ($verify_task)" "$cfg/complete-scan.err" ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
+		echo "FAIL: denied live TMPDIR cleanup must mark the scan partial (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 1 ]; then
+		if [ ! -e "$fresh/old" ] || [ ! -e "$fresh/worker-tmpdir/old" ] || [ -e "$cfg/complete-scan.called" ] ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+			! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict denied live TMPDIR cleanup must remove nothing'
+			fail=1
+		fi
+	elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
+		echo 'FAIL: tolerated denied live TMPDIR cleanup must clean old files and keep held files'
+		fail=1
+	fi
+done
+# A sentinel-only verify() exit stops cleanup even in strict mode and leaves completeness unknown.
+mkdir -p "$fresh/worker-tmpdir"
+touch "$fresh/old" "$fresh/worker-tmpdir/old"
+old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
+rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+status=0
+shim env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 \
+	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+	sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -e "$fresh/worker-tmpdir/old" ] || [ -e "$cfg/complete-scan.called" ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk NaN' "$cfg/complete-scan.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+	! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+	echo 'FAIL: sentinel-only TMPDIR verification batch must stop strict cleanup'
+	fail=1
+fi
+finish_tmpdir_verify_worker
+# A denied TMPDIR candidate whose worker exits before recheck remains routine.
+mkdir -p "$fresh/worker-tmpdir"
+touch "$fresh/old" "$fresh/worker-tmpdir/old"
+old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
+start_tmpdir_verify_worker "$fresh/worker-tmpdir"
+rm -f "$cfg/complete-scan.prom"
+status=0
+shim env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker-tmpdir" \
+	STAT_SHIM_VERIFY_COMMAND="$cfg/worker-command" FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+	sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ -e "$fresh/worker-tmpdir/old" ] || [ ! -e "$fresh/held" ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: strict cleanup must tolerate a denied TMPDIR worker exiting during verify()'
+	fail=1
+fi
+finish_tmpdir_verify_worker
+# Confirmed missing TMPDIR targets (ENOENT and ENOTDIR) remain routine in strict mode.
+for vanished_tmpdir in "$fresh/missing-tmpdir" "$fresh/held/child"; do
+	start_tmpdir_verify_worker "$vanished_tmpdir"
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.prom"
+	status=0
+	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo "FAIL: strict cleanup must tolerate a missing TMPDIR candidate ($vanished_tmpdir)"
+		fail=1
+	fi
+	finish_tmpdir_verify_worker
+done
+rm -rf "$fresh/worker-tmpdir"
+if command -v python3 >/dev/null; then
+	(
+		cd /
+		exec python3 -c '
+import signal, socket, sys
+sock = socket.socket(socket.AF_UNIX)
+sock.bind(sys.argv[1])
+sock.listen()
+signal.pause()
+' "$fresh/worker.sock"
+	) </dev/null >/dev/null 2>&1 9<&- &
+	sock_worker=$!
+	pids="$pids $sock_worker"
+	sock_task=/proc/$sock_worker/task/$sock_worker
+	tries=0
+	until [ -S "$fresh/worker.sock" ]; do
+		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: socket verification worker did not bind'; exit 1; }
+		sleep 0.01
+	done
+	touch -h -d '13 hours ago' "$fresh/worker.sock"
+	# Denying only the holder root view while the unconfined host view succeeds stays complete.
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.prom"
+	status=0
+	verify_rules=$(shim env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
+		STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne 0 ] || ! printf '%s\n' "$verify_rules" | grep -Fxq "x \"$fresh/worker.sock\"" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo 'FAIL: --print-rules must protect a live socket inspected through another applicable view'
+		fail=1
+	fi
+	status=0
+	shim env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
+		STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -S "$fresh/worker.sock" ] || [ ! -e "$fresh/held" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo 'FAIL: strict cleanup must succeed when another applicable view inspects the live socket'
+		fail=1
+	fi
+	# Denying every applicable view of the live socket marks the scan partial and blocks strict cleanup.
+	for complete_scan in 1 unset ''; do
+		touch "$fresh/old"
+		old "$fresh/old" "$fresh/held"
+		set -- env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
+			FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+			CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+		[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
+		expected_status=0
+		if [ "$complete_scan" = 1 ]; then expected_status=2; fi
+		status=0
+		check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+		if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
+			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err"; then
+			echo "FAIL: denied live socket check must report partial visibility (complete=$complete_scan)"
+			fail=1
+		fi
+		if [ "$expected_status" = 2 ]; then
+			if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+				echo 'FAIL: strict denied live socket check must refuse without a verdict'
+				fail=1
+			fi
+			expected_status=1
+		elif [ "$check_out" != "would be removed: $fresh/old" ]; then
+			echo 'FAIL: tolerated denied live socket check must retain the usual verdict'
+			fail=1
+		fi
+		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+		status=0
+		shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		if [ "$status" -ne "$expected_status" ] ||
+			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err" ||
+			! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
+			echo "FAIL: denied live socket cleanup must mark the scan partial (complete=$complete_scan)"
+			fail=1
+		fi
+		if [ "$expected_status" = 1 ]; then
+			if [ ! -e "$fresh/old" ] || [ ! -S "$fresh/worker.sock" ] || [ -e "$cfg/complete-scan.called" ] ||
+				! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+				! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+				echo 'FAIL: strict denied live socket cleanup must remove nothing'
+				fail=1
+			fi
+		elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
+			echo 'FAIL: tolerated denied live socket cleanup must clean old files and keep held files'
+			fail=1
+		fi
+	done
+	# Unlink the bound socket pathname while the listener remains open (ENOENT);
+	# strict cleanup must treat the vanished candidate as routine.
+	rm -f "$fresh/worker.sock"
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.prom"
+	status=0
+	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$fresh/worker.sock" ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo 'FAIL: strict cleanup must tolerate an unlinked live socket pathname'
+		fail=1
+	fi
+	# Sentinel-only socket verification batch stops strict cleanup.
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
+		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ -e "$cfg/complete-scan.called" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk NaN' "$cfg/complete-scan.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+		! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+		echo 'FAIL: sentinel-only socket verification batch must stop strict cleanup'
+		fail=1
+	fi
+	kill "$sock_worker" 2>/dev/null || :
+	wait "$sock_worker" 2>/dev/null || :
+	forget_pid "$sock_worker"
+	# A chrooted socket denied inside its jail while absent outside cannot be inspected.
+	if unshare -rmn true 2>/dev/null; then
+		jail_sock=/tmp/verify-jail-$$.sock
+		mkdir -p "$fresh/verify-jail/tmp"
+		unshare -rmn python3 -c '
+import os, signal, socket, sys
+os.chdir("/")
+r, w = os.pipe()
+if os.fork() == 0:
+    os.close(w)
+    os.read(r, 1)
+    sys.exit()
+os.close(r)
+os.chroot(sys.argv[1])
+os.chdir("/")
+sock = socket.socket(socket.AF_UNIX)
+sock.bind(sys.argv[2])
+sock.listen()
+signal.pause()
+' "$fresh/verify-jail" "$jail_sock" </dev/null >/dev/null 2>&1 9<&- &
+		jail_worker=$!
+		pids="$pids $jail_worker"
+		jail_task=/proc/$jail_worker/task/$jail_worker
+		tries=0
+		until [ -S "$fresh/verify-jail$jail_sock" ] &&
+			[ "$(readlink "/proc/$jail_worker/root" 2>/dev/null)" = "$fresh/verify-jail" ]; do
+			tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: chrooted socket verification worker did not bind'; exit 1; }
+			sleep 0.01
+		done
+		touch -h -d '13 hours ago' "$fresh/verify-jail$jail_sock"
+		touch "$fresh/old"
+		old "$fresh/old" "$fresh/held"
+		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+		status=0
+		shim env STAT_SHIM_VERIFY_WORKER="$jail_worker" STAT_SHIM_VERIFY_DENY="$jail_sock" \
+			STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+			TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
+			TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -S "$fresh/verify-jail$jail_sock" ] ||
+			[ -e "$cfg/complete-scan.called" ] ||
+			! grep -Fq "incomplete visibility into live processes ($jail_task)" "$cfg/complete-scan.err" ||
+			! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom" ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom"; then
+			echo 'FAIL: chrooted socket denied inside its jail must block strict cleanup'
+			fail=1
+		fi
+		kill "$jail_worker" 2>/dev/null || :
+		wait "$jail_worker" 2>/dev/null || :
+		forget_pid "$jail_worker"
+		rm -rf "$fresh/verify-jail"
+	fi
+fi
 rm -f "$cfg/worker-command"
 for complete_scan in 0 yes 01; do
 	for scan_mode in clean check; do

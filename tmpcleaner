@@ -911,7 +911,7 @@ in_use() {
 		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
-		PROC_ERRORS=$scratch/proc-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
+		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
 		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk -v tmpdev="$tmpdev" -v devhex="$devhex" '
 		BEGIN {
 			RS = "\0"
@@ -924,6 +924,67 @@ in_use() {
 		}
 		function vanished(reason) {
 			return reason == "No such file or directory" || reason == "No such process"
+		}
+		function missing_error(reason) {
+			return vanished(reason) || reason == "Not a directory" ||
+				reason == "Too many levels of symbolic links" ||
+				reason == "File name too long"
+		}
+		function access_error(reason) {
+			return reason == "Permission denied" || reason == "Operation not permitted"
+		}
+		# Parse one C-locale GNU stat diagnostic: <prog>: cannot stat[x] <quoted-path>: <reason>.
+		function parse_stat_error(line, out, i, n, c, ch, path, esc, idx, oct, end) {
+			if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0
+			n = length(line)
+			if (n < 4) return 0
+			path = ""
+			if (substr(line, 1, 1) == "\"") {
+				i = index(substr(line, 2), "\"")
+				if (!i) return 0
+				path = substr(line, 2, i - 1)
+				i += 2
+			} else {
+				i = 1
+				while (i <= n) {
+					c = substr(line, i, 1)
+					if (c == ":") break
+					if (c == "\047") {
+						end = index(substr(line, i + 1), "\047")
+						if (!end) return 0
+						path = path substr(line, i + 1, end - 1)
+						i += end + 1
+					} else if (substr(line, i, 2) == "\\\047") {
+						path = path "\047"
+						i += 2
+					} else if (substr(line, i, 2) == "$\047") {
+						i += 2
+						while (i <= n && (ch = substr(line, i, 1)) != "\047") {
+							if (ch == "\\") {
+								if (++i > n) return 0
+								esc = substr(line, i, 1)
+								if (match(substr(line, i, 3), /^[0-3][0-7]{2}/)) {
+									oct = substr(line, i, 3)
+									path = path sprintf("%c", strtonum("0" oct))
+									i += 3
+								} else if ((idx = index("abfnrtv\\\"\047", esc))) {
+									path = path substr("\a\b\f\n\r\t\v\\\"\047", idx, 1)
+									i++
+								} else return 0
+							} else {
+								path = path ch
+								i++
+							}
+						}
+						if (i > n) return 0
+						i++
+					} else return 0
+				}
+			}
+			if (path == "" || substr(line, i, 2) != ": ") return 0
+			out["path"] = path
+			out["reason"] = substr(line, i + 2)
+			return out["reason"] != ""
 		}
 		function read_error(result) {
 			return result < 0 && !vanished(ERRNO)
@@ -1010,8 +1071,14 @@ in_use() {
 			RS = saved
 			return readable && got == 0
 		}
-		function tmpdirs(task, file, line, path, args, queued, n, i, depth, parts, components, uid, saved, fields, got) {
+		function verify_tmpdirs(batch, batch_task, queued, args, outcome, i) {
+			if (!verify(batch, queued, args, "directory", outcome)) return
+			for (i = 1; i <= queued; i++)
+				if (outcome[batch[i]] == "denied") unreadable[batch_task[i]] = 1
+		}
+		function tmpdirs(task, file, line, path, args, queued, batch, batch_task, n, i, depth, parts, components, uid, saved, fields, got) {
 			for (task in rootlink) {
+				if (failed) return
 				file = task "/status"
 				saved = RS
 				RS = "\n"
@@ -1047,9 +1114,13 @@ in_use() {
 						path = task "/root" path
 						path_holder[path] = group_pid(task)
 						path_uid[path] = uid
+						batch[++queued] = path
+						batch_task[queued] = task
 						args = args " " quote(path)
-						if (++queued >= 200 || length(args) > 65536) {
-							verify(args, "directory")
+						if (queued >= 200 || length(args) > 65536) {
+							verify_tmpdirs(batch, batch_task, queued, args)
+							delete batch
+							delete batch_task
 							args = ""
 							queued = 0
 						}
@@ -1059,7 +1130,15 @@ in_use() {
 				if (read_error(got)) unreadable[task] = 1
 				close(file)
 			}
-			if (queued) verify(args, "directory")
+			if (!failed && queued) verify_tmpdirs(batch, batch_task, queued, args)
+		}
+		function merge_outcomes(batch, queued, outcome, merged, i, path, state) {
+			for (i = 1; i <= queued; i++) {
+				path = batch[i]
+				state = outcome[path]
+				if (state == "ok" || !(path in merged) || (state == "denied" && merged[path] != "ok"))
+					merged[path] = state
+			}
 		}
 		# systemd-tmpfiles keeps only the sockets of its own network namespace;
 		# a socket bound in another one is reached through /tmp all the same.
@@ -1067,7 +1146,7 @@ in_use() {
 		# name before it. Resolve absolute names as each holder sees them
 		# (one view per mount namespace and root). A forged record can only
 		# keep a real socket on /tmp.
-		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, saved, ns, path, real, got) {
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields) {
 			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
@@ -1088,6 +1167,7 @@ in_use() {
 			close(file)
 			RS = saved
 			for (k = 1; k <= n; k++) {
+				if (failed) return 1
 				real = (inode[k] in holders)
 				if (real) listed_socket[inode[k]] = 1
 				if (substr(name[k], 1, 1) != "/") {
@@ -1106,27 +1186,68 @@ in_use() {
 				for (h = 1; h <= count; h++) {
 					path = who[h] "/root" name[k]
 					if (real) path_holder[path] = group_pid(who[h])
+					batch[++queued] = path
 					args = args " " quote(path)
-					queued++
-					# A socket may have been bound before its holder chrooted.
 					ns = namespace[who[h]]
-					path = ""
-					if (ns == namespace["/proc/self"]) path = name[k]
-					else if (ns in unconfined) path = unconfined[ns] "/root" name[k]
-					if (path != "" && !((inode[k], ns) in unviewed)) {
-						unviewed[inode[k], ns] = 1
-						if (real && !(path in path_holder)) path_holder[path] = group_pid(who[h])
-						args = args " " quote(path)
-						queued++
+					if (real) {
+						view_ns = (ns != "" ? ns : who[h])
+						root = (rootlink[who[h]] != "" ? rootlink[who[h]] : who[h])
+						chk_view[++nchecks] = inode[k] SUBSEP view_ns SUBSEP root
+						chk_path[nchecks] = path
+						chk_task[nchecks] = who[h]
+						chk_via[nchecks] = who[h]
+					}
+					# A socket may have been bound before its holder chrooted.
+					unconf_path = ""
+					via = ""
+					if (ns != "") {
+						if (ns == namespace["/proc/self"]) unconf_path = name[k]
+						else if (ns in unconfined) {
+							unconf_path = unconfined[ns] "/root" name[k]
+							via = unconfined[ns]
+						}
+					}
+					if (unconf_path != "") {
+						if (real && unconf_path != path) {
+							chk_view[++nchecks] = inode[k] SUBSEP ns SUBSEP "/"
+							chk_path[nchecks] = unconf_path
+							chk_task[nchecks] = who[h]
+							chk_via[nchecks] = via
+						}
+						if (!((inode[k], ns) in unviewed)) {
+							unviewed[inode[k], ns] = 1
+							if (unconf_path != path) {
+								if (real && !(unconf_path in path_holder)) path_holder[unconf_path] = group_pid(who[h])
+								batch[++queued] = unconf_path
+								args = args " " quote(unconf_path)
+							}
+						}
 					}
 					if (queued >= 200) {
-						verify(args, "socket")
+						if (!verify(batch, queued, args, "socket", outcome)) return 1
+						merge_outcomes(batch, queued, outcome, sock_outcome)
+						delete batch
 						args = ""
 						queued = 0
 					}
 				}
 			}
-			if (queued) verify(args, "socket")
+			if (!failed && queued) {
+				if (!verify(batch, queued, args, "socket", outcome)) return 1
+				merge_outcomes(batch, queued, outcome, sock_outcome)
+			}
+			if (failed) return 1
+			for (i = 1; i <= nchecks; i++) {
+				st = sock_outcome[chk_path[i]]
+				v = chk_view[i]
+				if (st == "ok") view_ok[v] = 1
+				else if (st == "missing" && chk_via[i] == "") view_direct_missing[v] = 1
+			}
+			for (i = 1; i <= nchecks; i++) {
+				v = chk_view[i]
+				if (sock_outcome[chk_path[i]] == "denied" && !(v in view_ok) && !(v in view_direct_missing))
+					unreadable[chk_task[i]] = 1
+			}
 			return got == 0
 		}
 		# Unix sockets report scm_fds in fdinfo on kernels that expose it.
@@ -1156,23 +1277,99 @@ in_use() {
 		}
 		# Keep matching entries on the /tmp filesystem among the quoted paths in
 		# args (one stat for many: a process per name would cost seconds).
-		function verify(args, type, cmd, line, saved, ok, status, path) {
-			cmd = "stat -L --cached=always --printf \"%d %i %F %u %n\\0\" -- /" args " 2>/dev/null"
+		# Distinguish confirmed missing targets, access failures, and unexplained
+		# batch failures so a truncated stat cannot pass as an empty result.
+		function verify(batch, queued, args, type, outcome, cmd, err_file, line, saved, ok, got, egot, status, close_rc, bad_output, seen_total, err_total, err_bad, i, path, reason, id, parsed, expected, seen, err_seen, missing_seen, denied_seen) {
+			delete outcome
+			if (!queued) return 1
+			for (i = 1; i <= queued; i++) expected[batch[i]]++
+			err_file = ENVIRON["VERIFY_ERRORS"]
+			cmd = "stat -L --cached=always --printf \"%d %i %F %u %n\\0\" -- /" args " 2>" quote(err_file)
 			saved = RS
 			RS = "\0"
-			while ((cmd | getline line) > 0) {
-				if (!ok++) continue
-				if (split(line, id, " ") >= 5 && id[1] == tmpdev && id[3] == type) {
-					path = line
-					sub(/^[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", path)
+			ok = 0
+			bad_output = 0
+			seen_total = 0
+			while ((got = (cmd | getline line)) > 0) {
+				if (RT != "\0" || !match(line, /^([0-9]+) ([0-9]+) ([a-z ]+) ([0-9]+) \//, id)) {
+					bad_output = 1
+					continue
+				}
+				path = substr(line, RLENGTH)
+				if (!ok) {
+					if (path != "/") {
+						bad_output = 1
+						continue
+					}
+					ok = 1
+					continue
+				}
+				if (!(path in expected) || seen[path] >= expected[path]) {
+					bad_output = 1
+					continue
+				}
+				seen[path]++
+				seen_total++
+				if (id[1] == tmpdev && id[3] == type) {
 					if (type != "directory" || ((path in path_uid) && id[4] == path_uid[path]))
 						want(id[2], path_holder[path])
 				}
 			}
 			status = close(cmd)
+			if (!ok || bad_output || got < 0 || status < 0 || status > 1) {
+				RS = saved
+				failed = 1
+				return 0
+			}
+			if (status == 0) {
+				RS = saved
+				if (seen_total != queued) {
+					failed = 1
+					return 0
+				}
+				for (path in expected) outcome[path] = "ok"
+				return 1
+			}
+			if (seen_total == queued) {
+				RS = saved
+				failed = 1
+				return 0
+			}
+			RS = "\n"
+			err_total = 0
+			err_bad = 0
+			while ((egot = (getline line < err_file)) > 0) {
+				if (RT != "\n" || !parse_stat_error(line, parsed)) {
+					err_bad = 1
+					break
+				}
+				path = parsed["path"]
+				reason = parsed["reason"]
+				if (!(path in expected) || seen[path] + err_seen[path] >= expected[path]) {
+					err_bad = 1
+					break
+				}
+				err_seen[path]++
+				err_total++
+				if (missing_error(reason)) missing_seen[path]++
+				else if (access_error(reason)) denied_seen[path]++
+				else {
+					err_bad = 1
+					break
+				}
+			}
+			close_rc = close(err_file)
 			RS = saved
-			# Status 1 is routine when a target vanishes or cannot be accessed.
-			if (!ok || status < 0 || status > 1) failed = 1
+			if (egot < 0 || close_rc != 0 || err_bad || seen_total + err_total != queued) {
+				failed = 1
+				return 0
+			}
+			for (path in expected) {
+				if (seen[path]) outcome[path] = "ok"
+				else if (denied_seen[path]) outcome[path] = "denied"
+				else outcome[path] = "missing"
+			}
+			return 1
 		}
 		$0 == "fail" { failed = 1; next }
 		NR % 2 && $0 == "inodes" { inodes = 1; next }
@@ -1255,9 +1452,10 @@ in_use() {
 				if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
 				# Try the next member if a socket table cannot be read through the first.
 				for (ns in netns) {
+					if (failed) break
 					n = split(netns[ns], members, " ")
 					for (i = 1; i <= n; i++) if (sockets(members[i])) break
-					if (i > n)
+					if (i > n && !failed)
 						for (i = 1; i <= n; i++)
 							if (members[i] in socket_error) unreadable[members[i]] = 1
 				}
