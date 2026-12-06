@@ -10092,6 +10092,53 @@ if [ "$install_status" -ne 0 ] || [ "$install_out" != "$install_expected" ]; the
 	fail=1
 fi
 
+# pre_remove text should match the systemctl commands in the AUR uninstall snippet.
+service_unit=$(basename "$here/tmpcleaner.service")
+uninstall_status=0
+uninstall_steps=$(LC_ALL=C awk '
+	!in_sh && /^## / { in_uninstall = ($0 == "## Uninstall"); in_aur = 0; next }
+	!in_sh && in_uninstall && /^### / { in_aur = ($0 == "### Arch Linux (AUR)"); next }
+	!in_sh && in_aur && /^```sh$/ { in_sh = 1; found = 1; next }
+	in_sh && /^```$/ { in_sh = 0; exit }
+	in_sh {
+		line = $0
+		sub(/^[[:space:]]+/, "", line)
+		sub(/[[:space:]]*&&[[:space:]]*$/, "", line)
+		if (line ~ /(^|[[:space:]])systemctl([[:space:]]|$)/) {
+			if (saw_pacman) bad = 1
+			print line
+			count++
+		} else if (line == "sudo pacman -R linux-tmpcleaner") {
+			saw_pacman = 1
+		} else if (line != "") {
+			bad = 1
+		}
+	}
+	END { if (!found || in_sh || !count || !saw_pacman || bad) exit 1 }
+' "$here/docs/installation.md") || uninstall_status=$?
+uninstall_cmds_expected=$(printf '%s\n' \
+	"sudo systemctl disable $timer_unit" \
+	"sudo systemctl stop $timer_unit" \
+	"sudo systemctl stop $service_unit")
+pre_remove_status=0
+pre_remove_out=$(LC_ALL=C awk '
+	/^pre_remove\(\)/ { pre = 1; next }
+	pre && !msgs && /^}/ { exit }
+	pre && !msgs && /cat <<\047AURGEN_MESSAGES\047/ { msgs = 1; next }
+	msgs && /^AURGEN_MESSAGES$/ { found = 1; exit }
+	msgs { print }
+	END { if (!found) exit 1 }
+' "$here/aur/linux-tmpcleaner.install") || pre_remove_status=$?
+pre_remove_expected=$(printf '%s\n' \
+	'==> linux-tmpcleaner: disable the timer and stop active units before removing:' \
+	"$uninstall_steps")
+if [ "$uninstall_status" -ne 0 ] || [ "$pre_remove_status" -ne 0 ] ||
+	[ "$uninstall_steps" != "$uninstall_cmds_expected" ] ||
+	[ "$pre_remove_out" != "$pre_remove_expected" ]; then
+	echo 'FAIL: pre_remove must print the documented AUR uninstall systemctl sequence'
+	fail=1
+fi
+
 # Run the documented commands with a scratch keep file and record each privileged step.
 install_keep=$cfg/install-keep.conf
 install_log=$cfg/install-steps.log

@@ -85,8 +85,10 @@ post_upgrade() {
 
 pre_remove() {
 	cat <<'AURGEN_MESSAGES'
-==> linux-tmpcleaner: disable the units you enabled before removing:
-sudo systemctl disable --now tmpcleaner.timer
+==> linux-tmpcleaner: disable the timer and stop active units before removing:
+sudo systemctl disable tmpcleaner.timer
+sudo systemctl stop tmpcleaner.timer
+sudo systemctl stop tmpcleaner.service
 AURGEN_MESSAGES
 }
 
