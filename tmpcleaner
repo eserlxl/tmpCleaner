@@ -1604,15 +1604,17 @@ configured_rules() {
 	fi
 	for cfgfile do
 		if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
-			# Keep quoted durations such as "mM:1h 30m" together in field 6.
+			# Keep quoted and partially quoted durations such as mM:"1h 30m" together in field 6.
 			# Quoted paths containing spaces keep their configured age.
 			AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$cfgfile WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
 				ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C awk "$tmpfiles_fields_awk"'
 			function unclosed(field) {
-				return (field ~ /^"/ && field !~ /."$/) || (field ~ /^\047/ && field !~ /.\047$/)
+				return field != "" && field !~ word_re
 			}
 			BEGIN {
-				FPAT = "[^ \t]+|\"[^\"]*\"|\047[^\047]*\047"
+				word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
+				word_re = "^" word "$"
+				FPAT = word "[^ \t]*|[^ \t]+"
 				source = ENVIRON["CFG_SOURCE"]
 				gsub(/[[:cntrl:]]/, "?", source)
 				keep_sources = ENVIRON["KEEP_SOURCES"]

@@ -1918,24 +1918,62 @@ for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 
 	fi
 done
 rm -rf "$no_age_root" "$cfg/no-age.conf" "$cfg/no-age.err"
-# Replace only the duration, including when a quoted age contains spaces.
+# Replace only the duration, including when a quoted or partially quoted age contains spaces.
 for rule in "d $dir|d $dir" "d $dir - - - amM:6h -|d $dir - - - amM:2h -" \
 	"d $dir - - - ~amM:6h|d $dir - - - ~amM:2h" "d- $dir - - - amM:12h|d- $dir - - - amM:2h" \
 	"d $dir - - - \"mM:15m\"|d $dir - - - mM:2h" \
 	"D? $dir - - - '~amM:1h 30m' -|D? $dir - - - ~amM:2h -" \
+	"d $dir - - - mM:\"1h 30m\"|d $dir - - - mM:2h" \
+	"d $dir - - - mM:'1h 30m'|d $dir - - - mM:2h" \
+	"d $dir - - - ~\"mM:1h 30m\"|d $dir - - - ~mM:2h" \
 	"d $dir - - - '-'|d $dir - - - '-'" \
 	"d $dir - - - \"-\"|d $dir - - - \"-\"" \
 	"d $dir - - - \\x2d -|d $dir - - - \\x2d -" \
 	"D $dir - - - \\055|D $dir - - - \\055"; do
 	printf '%s\n' "${rule%%|*}" > "$cfg/short.conf"
 	status=0
-	got_out=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/short.conf" sh "$here/tmpcleaner" --print-rules) || status=$?
+	got_out=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/short.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/short.err") || status=$?
 	got=$(printf '%s\n' "$got_out" | grep '^[dD]' || :)
-	[ "$status" -eq 0 ] && [ "$got" = "${rule#*|}" ] || {
+	[ "$status" -eq 0 ] && [ ! -s "$cfg/short.err" ] && [ "$got" = "${rule#*|}" ] || {
 		echo "FAIL: age override should set field 6 of: ${rule%%|*}"
 		fail=1
 	}
 done
+rm -f "$cfg/short.conf" "$cfg/short.err"
+# Partially quoted ages must pass systemd-tmpfiles under both TMPCLEANER_AGE and TMPCLEANER_FULL_AGE.
+part_age_root=$(mktemp -d "$dir/part-age.XXXXXX")
+mkdir -p "$part_age_root/dquot" "$part_age_root/squot" "$part_age_root/tilde"
+printf '%s\n' \
+	"d $part_age_root/dquot - - - mM:\"1h 30m\"" \
+	"d $part_age_root/squot - - - mM:'1h 30m'" \
+	"d $part_age_root/tilde - - - ~\"mM:1h 30m\"" > "$cfg/part-age.conf"
+part_age_expected=$(printf '%s\n' \
+	"d $part_age_root/dquot - - - mM:30m" \
+	"d $part_age_root/squot - - - mM:30m" \
+	"d $part_age_root/tilde - - - ~mM:30m")
+status=0
+TMPCLEANER_AGE=30m TMPCLEANER_CONF="$cfg/part-age.conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/part-age.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'age override skipped for:' "$cfg/part-age.err"; then
+	echo "FAIL: TMPCLEANER_AGE --dry-run should accept partially quoted ages"
+	fail=1
+fi
+status=0
+part_full_out=$(TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/part-age.conf" \
+	sh "$here/tmpcleaner" --print-rules 2>"$cfg/part-age.err") || status=$?
+part_full_rules=$(printf '%s\n' "$part_full_out" | grep '^d ' || :)
+if [ "$status" -ne 0 ] || [ "$part_full_rules" != "$part_age_expected" ] ||
+	[ "$(cat "$cfg/part-age.err")" != 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), using age 30m' ]; then
+	echo "FAIL: TMPCLEANER_FULL_AGE should rewrite partially quoted ages cleanly"
+	fail=1
+fi
+status=0
+TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/part-age.conf" \
+	sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/part-age.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'age override skipped for:' "$cfg/part-age.err"; then
+	echo "FAIL: TMPCLEANER_FULL_AGE --dry-run should accept partially quoted ages"
+	fail=1
+fi
+rm -rf "$part_age_root" "$cfg/part-age.conf" "$cfg/part-age.err"
 # Tabs and trailing whitespace must not leave the old age behind as an extra field.
 printf 'd\t%s\t-\t-\t-\tamM:6h \n' "$dir" > "$cfg/ws.conf"
 ws_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/ws.conf sh "$here/tmpcleaner" --print-rules)
@@ -1945,16 +1983,34 @@ if ! { [ "$(printf '%s\n' "$ws_rules" | grep -c '^d')" = 1 ] &&
 	fail=1
 fi
 rm -f "$cfg/ws.conf"
-# A double-quoted path with an apostrophe and a space is split; the closer
-# must match the opener or the override writes the age over the group.
-quote_line=$(printf 'D "%s/a'\'' b" - - root amM:1h' "$dir")
-printf '%s\n' "$quote_line" > "$cfg/quote.conf"
-quote_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/quote.err")
-if ! { printf '%s\n' "$quote_rules" | grep -Fxq "$quote_line" &&
-	grep -Fq 'age override skipped for:' "$cfg/quote.err"; }; then
-	echo "FAIL: age override should leave a mismatched quote path unchanged and warn"
-	fail=1
-fi
+# Quoted paths with spaces and unclosed quotes (including mid-field) warn and stay untouched.
+for quote_line in \
+	"D \"$dir/a' b\" - - root amM:1h" \
+	"d $dir - - - mM:\"1h 30m" \
+	"d $dir - - - mM:'1h 30m" \
+	"d $dir - - - mM:\"1h 30m\"\"" \
+	"d $dir - - - \"mM:1h\\\""; do
+	printf '%s\n' "$quote_line" > "$cfg/quote.conf"
+	status=0
+	quote_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/quote.err") || status=$?
+	if [ "$status" -ne 0 ] || ! { printf '%s\n' "$quote_rules" | grep -Fxq -- "$quote_line" &&
+		grep -Fxq -- "tmpcleaner: age override skipped for: $quote_line" "$cfg/quote.err"; }; then
+		echo "FAIL: age override should leave quoted-space or unclosed rule unchanged and warn: $quote_line"
+		fail=1
+	fi
+done
+for quote_line in \
+	"d $dir/a\" \"b - - - mM:1h" \
+	"d $dir/a\"b - - - mM:1h"; do
+	printf '%s\n' "$quote_line" > "$cfg/quote.conf"
+	status=0
+	TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/quote.err" || status=$?
+	if [ "$status" -ne 1 ] || ! { grep -Fxq -- "tmpcleaner: age override skipped for: $quote_line" "$cfg/quote.err" &&
+		grep -Fxq -- "tmpcleaner: cannot safely interpret rule with in-use protection: $quote_line" "$cfg/quote.err"; }; then
+		echo "FAIL: age override should skip mid-quoted path rule before scope refusal: $quote_line"
+		fail=1
+	fi
+done
 rm -f "$cfg/quote.conf" "$cfg/quote.err"
 if TMPCLEANER_AGE='1h; x' TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
 	[ "$(cat "$cfg/bad.err")" != 'tmpcleaner: invalid TMPCLEANER_AGE: 1h; x' ]; then
