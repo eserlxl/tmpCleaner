@@ -222,8 +222,9 @@ users' processes in `/proc` cannot be inspected so unprivileged previews or
 `--check` cannot see them as in use. From a source checkout, `sudo make preview`
 saves the same preview to `preview.txt`.
 
-Previews print directories as `Would remove directory`; a preview cannot know
-that a directory will still hold a kept file, so a real run may remove fewer.
+In previews, `systemd-tmpfiles` still prints `Would remove directory` for old
+directories that hold a kept entry, even though they stay; `tmpcleaner`'s
+summary and per-entry breakdown omit those directories from the counts.
 
 To ask about one path, use `--check`; it prints `would be removed: PATH` or
 `kept: PATH` and, when kept, the reason:
