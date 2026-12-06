@@ -1410,9 +1410,8 @@ configured_rules() {
 			action !~ /^[dD][-!=~^+$?]*$/ { print; next }
 			$2 ~ /[ \t]/ || unclosed($2) || unclosed($6) { print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"; print; next }
 			{
-				age = $6
-				if (age ~ /^["\047]/) age = substr(age, 2, length(age) - 2)
-				if (age != "" && age != "-") {
+				age = rule_age($6)
+				if (age != "") {
 					# Keep "~" (spares the immediate entries of a directory) and age-by letters.
 					match(age, /^~?([abcmABCM]+:)?/)
 					$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]

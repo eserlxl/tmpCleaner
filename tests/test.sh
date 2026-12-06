@@ -1457,22 +1457,65 @@ purge_expected=$(printf 'd$ /tmp/a - - - abcmBCM:8h\nD /tmp/b - - - M:8h')
 	echo "FAIL: age override should rewrite d\$ and D rules and keep age-by letters"
 	fail=1
 }
-printf 'd %s/no-age - - - -\nd %s/omitted-age - - -\nd %s/aged - - - amM:6h\n' "$dir" "$dir" "$dir" > "$cfg/no-age.conf"
-age_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/no-age.conf sh "$here/tmpcleaner" --print-rules | grep '^d')
-expected=$(printf 'd %s/no-age - - - -\nd %s/omitted-age - - -\nd %s/aged - - - amM:8h' "$dir" "$dir" "$dir")
-[ "$age_rules" = "$expected" ] || {
+no_age_rules() {
+	printf '%s\n' \
+		"d $1/plain - - - -" \
+		"d $1/omitted - - -" \
+		"d $1/dquoted - - - \"-\"" \
+		"d $1/squoted - - - '-'" \
+		"d $1/empty - - - \"\"" \
+		"d $1/hex - - - \\x2d" \
+		"d $1/hex-upper - - - \\x2D" \
+		"d $1/oct - - - \\055" \
+		"d $1/u16 - - - \\u002d" \
+		"d $1/u32 - - - \\U0000002d" \
+		"d $1/qhex - - - \"\\x2d\"" \
+		"d $1/qoct - - - '\\055'" \
+		"D $1/bigd-hex - - - \\x2d" \
+		"d $1/aged - - - amM:$2"
+}
+no_age_root=$(mktemp -d "$dir/no-age.XXXXXX")
+no_age_rules "$no_age_root" 6h > "$cfg/no-age.conf"
+status=0
+age_out=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF="$cfg/no-age.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/no-age.err") || status=$?
+age_rules=$(printf '%s\n' "$age_out" | grep '^[dD]' || :)
+expected=$(no_age_rules "$no_age_root" 8h)
+if [ "$status" -ne 0 ] || [ -s "$cfg/no-age.err" ] || [ "$age_rules" != "$expected" ]; then
 	echo "FAIL: age override should leave rules without an age unchanged"
 	fail=1
-}
+fi
+for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 qhex qoct bigd-hex aged; do
+	mkdir -p "$no_age_root/$no_age_sub"
+	touch "$no_age_root/$no_age_sub/old"
+	old "$no_age_root/$no_age_sub/old"
+done
+status=0
+TMPCLEANER_AGE=8h TMPCLEANER_CONF="$cfg/no-age.conf" sh "$here/tmpcleaner" >/dev/null 2>"$cfg/no-age.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$no_age_root/aged/old" ]; then
+	echo "FAIL: age override should clean aged directories alongside unaged rules"
+	fail=1
+fi
+for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 qhex qoct bigd-hex; do
+	if [ ! -f "$no_age_root/$no_age_sub/old" ]; then
+		echo "FAIL: age override must not enable cleanup for unaged rule ($no_age_sub)"
+		fail=1
+	fi
+done
+rm -rf "$no_age_root" "$cfg/no-age.conf" "$cfg/no-age.err"
 # Replace only the duration, including when a quoted age contains spaces.
 for rule in "d $dir|d $dir" "d $dir - - - amM:6h -|d $dir - - - amM:2h -" \
 	"d $dir - - - ~amM:6h|d $dir - - - ~amM:2h" "d- $dir - - - amM:12h|d- $dir - - - amM:2h" \
 	"d $dir - - - \"mM:15m\"|d $dir - - - mM:2h" \
 	"D? $dir - - - '~amM:1h 30m' -|D? $dir - - - ~amM:2h -" \
-	"d $dir - - - '-'|d $dir - - - '-'"; do
+	"d $dir - - - '-'|d $dir - - - '-'" \
+	"d $dir - - - \"-\"|d $dir - - - \"-\"" \
+	"d $dir - - - \\x2d -|d $dir - - - \\x2d -" \
+	"D $dir - - - \\055|D $dir - - - \\055"; do
 	printf '%s\n' "${rule%%|*}" > "$cfg/short.conf"
-	got=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF=$cfg/short.conf sh "$here/tmpcleaner" --print-rules | grep '^[dD]')
-	[ "$got" = "${rule#*|}" ] || {
+	status=0
+	got_out=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/short.conf" sh "$here/tmpcleaner" --print-rules) || status=$?
+	got=$(printf '%s\n' "$got_out" | grep '^[dD]' || :)
+	[ "$status" -eq 0 ] && [ "$got" = "${rule#*|}" ] || {
 		echo "FAIL: age override should set field 6 of: ${rule%%|*}"
 		fail=1
 	}
@@ -2017,6 +2060,37 @@ pr 2>&1 >/dev/null | grep -Fxq 'tmpcleaner: /tmp is 95% full (blocks 50%, inodes
 	fail=1
 }
 setdf ' 95%     -'
+no_age_root=$(mktemp -d "$dir/no-age-pressure.XXXXXX")
+no_age_rules "$no_age_root" 6h > "$cfg/no-age.conf"
+status=0
+pressure_no_age_out=$(shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
+	sh "$here/tmpcleaner" --print-rules 2>"$cfg/no-age.err") || status=$?
+pressure_no_age_rules=$(printf '%s\n' "$pressure_no_age_out" | grep '^[dD]' || :)
+pressure_no_age_expected=$(no_age_rules "$no_age_root" 30m)
+if [ "$status" -ne 0 ] || [ "$pressure_no_age_rules" != "$pressure_no_age_expected" ] ||
+	[ "$(cat "$cfg/no-age.err")" != 'tmpcleaner: /tmp is 95% full (blocks 95%, inodes 0%), using age 30m' ]; then
+	echo "FAIL: pressure override should leave rules without an age unchanged"
+	fail=1
+fi
+for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 qhex qoct bigd-hex aged; do
+	mkdir -p "$no_age_root/$no_age_sub"
+	touch "$no_age_root/$no_age_sub/old"
+	old "$no_age_root/$no_age_sub/old"
+done
+status=0
+shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
+	sh "$here/tmpcleaner" >/dev/null 2>"$cfg/no-age.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$no_age_root/aged/old" ]; then
+	echo "FAIL: pressure override should clean aged directories alongside unaged rules"
+	fail=1
+fi
+for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 qhex qoct bigd-hex; do
+	if [ ! -f "$no_age_root/$no_age_sub/old" ]; then
+		echo "FAIL: pressure override must not enable cleanup for unaged rule ($no_age_sub)"
+		fail=1
+	fi
+done
+rm -rf "$no_age_root" "$cfg/no-age.conf" "$cfg/no-age.err"
 if shim env TMPCLEANER_AGE=bogus TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
 	[ "$(cat "$cfg/bad.err")" != 'tmpcleaner: invalid TMPCLEANER_AGE: bogus' ]; then
 	echo "FAIL: invalid TMPCLEANER_AGE should fail under pressure too"
@@ -2770,6 +2844,20 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unaged_e_out" | grep -Fq 'syst
 	echo "FAIL: --suggest-exclusions should not warn when an unaged e line precedes an aged e line"
 	fail=1
 fi
+for dist_unset in '' '-' '"-"' "'-'" '""' '\x2d' '\x2D' '\055' '\u002d' '\U0000002d' '"\x2d"' "'\\055'"; do
+	if [ -n "$dist_unset" ]; then
+		printf 'q /tmp 1777 root root %s\nq /tmp 1777 root root 10d\ne /tmp - - - %s\ne /tmp - - - 10d\n' \
+			"$dist_unset" "$dist_unset" > "$cfg/suggest.cat"
+	else
+		printf 'q /tmp 1777 root root\nq /tmp 1777 root root 10d\ne /tmp - - -\ne /tmp - - - 10d\n' > "$cfg/suggest.cat"
+	fi
+	status=0
+	suggest_unset_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unset_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -s "$cfg/suggest.err" ]; then
+		echo "FAIL: --suggest-exclusions should not warn when the winning distribution rules have unset age (${dist_unset:-omitted})"
+		fail=1
+	fi
+done
 printf 'q "/tmp" 1777 root root -\r\n' > "$cfg/suggest.cat"
 status=0
 suggest_crlf_unaged=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
