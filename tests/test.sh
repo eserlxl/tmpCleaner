@@ -268,7 +268,7 @@ if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
 			exec 4>&1
 			awk_rc=0
 			stat_rc=\$(
-				{ { "$(command -v stat)" "\$@" 3>&- 4>&-; printf '%s\n' \$? >&3; } | LC_ALL=C awk '
+				{ { "$(command -v stat)" "\$@" 3>&- 4>&-; printf '%s\n' \$? >&3; } | LC_ALL=C "$(command -v gawk)" '
 					BEGIN {
 						RS = "\0"
 						ORS = "\0"
@@ -491,7 +491,7 @@ if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ] &&
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
-	if LC_ALL=C awk '\$1 !~ /^[xX]/ && NF { exit 1 }' "\$shim_in"; then
+	if LC_ALL=C "$(command -v gawk)" '\$1 !~ /^[xX]/ && NF { exit 1 }' "\$shim_in"; then
 		rm -f "\$shim_in"
 		exec "$(command -v systemd-tmpfiles)" "\$@"
 	fi
@@ -543,7 +543,7 @@ cat > "$shimdir/date" <<SHIM
 [ -z "\${DATE_SHIM_VALUE:-}" ] || { printf '%s\n' "\$DATE_SHIM_VALUE"; exit 0; }
 exec "$(command -v date)" "\$@"
 SHIM
-cat > "$shimdir/awk" <<SHIM
+cat > "$shimdir/gawk" <<SHIM
 #!/bin/sh
 [ -z "\${AWK_SHIM_MARKER:-}" ] || printf '.\n' >> "\$AWK_SHIM_MARKER"
 if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
@@ -585,7 +585,7 @@ case "\$*" in
 		[ -z "\${DURATION_SHIM_SIGNAL_PID:-}" ] || kill -TERM "\$DURATION_SHIM_SIGNAL_PID"
 		[ -z "\${DURATION_SHIM_FAIL:-}" ] || exit 1 ;;
 esac
-exec "$(command -v awk)" "\$@"
+exec "$(command -v gawk)" "\$@"
 SHIM
 cat > "$shimdir/realpath" <<SHIM
 #!/bin/sh
@@ -594,7 +594,7 @@ if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
 fi
 exec "$(command -v realpath)" "\$@"
 SHIM
-chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath"
+chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/gawk" "$shimdir/realpath"
 dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
@@ -5428,6 +5428,121 @@ if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
 	fail=1
 fi
 rm -rf "$escape_root" "$escape_tools" "$cfg/escape-direct.conf" "$cfg/escape-direct.out" "$cfg/escape-direct.err"
+# tmpcleaner relies on GNU awk extensions and must invoke gawk explicitly even
+# when awk on PATH is not GNU awk, including inside the generated atime_walk helper.
+gawk_root=$(mktemp -d "$dir/gawk-explicit.XXXXXX")
+gawk_tools=$cfg/gawk-tools
+mkdir "$gawk_tools"
+cat > "$gawk_tools/awk" <<'SHIM'
+#!/bin/sh
+: > "$GAWK_ONLY_MARKER"
+echo 'non-GNU awk should not be invoked' >&2
+exit 1
+SHIM
+chmod +x "$gawk_tools/awk"
+printf '%s 1 0:1 / /tmp rw,nodiratime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/gawk-explicit.nodiratime"
+printf 'd "%s" - - - amAM:12h\n' "$gawk_root" > "$cfg/gawk-explicit.conf"
+touch "$gawk_root/old.txt" "$gawk_root/fresh.txt" "$gawk_root/held.txt" "$gawk_root/from0.txt"
+old "$gawk_root/old.txt" "$gawk_root/held.txt" "$gawk_root/from0.txt"
+printf '%s\0' "$gawk_root/from0.txt" > "$cfg/gawk-explicit.from0"
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called AWK_SHIM_MARKER=$cfg/gawk-explicit.gawk \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-explicit.gawk" ] ||
+	[ -s "$cfg/gawk-explicit.err" ] ||
+	! grep -Fxq "d \"$gawk_root\" - - - amAM:12h" "$cfg/gawk-explicit.out" ||
+	! grep -Fxq "x \"$gawk_root/held.txt\"" "$cfg/gawk-explicit.out" ||
+	! grep -Fxq "x \"$gawk_root/from0.txt\"" "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: --print-rules must invoke gawk explicitly (including in atime_walk) when awk on PATH fails'
+	fail=1
+fi
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --check "$gawk_root/old.txt" "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ -s "$cfg/gawk-explicit.err" ] ||
+	[ "$(cat "$cfg/gawk-explicit.out")" != "would be removed: $gawk_root/old.txt" ]; then
+	echo 'FAIL: --check must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+status=0
+printf '%s\0%s\0' "$gawk_root/old.txt" "$gawk_root/held.txt" |
+	PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --check0 "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+printf 'removed\0%s\0kept\0%s\0' "$gawk_root/old.txt" "$gawk_root/held.txt" > "$cfg/gawk-explicit.expected"
+if [ "$status" -ne 1 ] || [ -e "$gawk_tools/called" ] || [ -s "$cfg/gawk-explicit.err" ] ||
+	! cmp -s "$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: --check0 must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ -s "$cfg/gawk-explicit.err" ] ||
+	! grep -Fxq "x \"$gawk_root/old.txt\"" "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: --suggest-exclusions must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --print-removable0 "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+printf '%s\0' "$gawk_root/old.txt" > "$cfg/gawk-explicit.expected"
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -f "$gawk_root/old.txt" ] ||
+	! cmp -s "$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: --print-removable0 must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" --dry-run "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -f "$gawk_root/old.txt" ] ||
+	! grep -Fq 'tmpcleaner: would remove 1 files and 0 directories' "$cfg/gawk-explicit.err"; then
+	echo 'FAIL: --dry-run must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called \
+	MOUNTINFO_SHIM_FILE=$cfg/gawk-explicit.nodiratime TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$gawk_root \
+	TMPCLEANER_MARKER_AGE=24h TMPCLEANER_MAX_SCAN_AGE=60 TMPCLEANER_LIST=1 \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/gawk-explicit.prom \
+	TMPCLEANER_CONF=$cfg/gawk-explicit.conf \
+	sh "$here/tmpcleaner" "--exclude-from0=$cfg/gawk-explicit.from0" \
+	3< "$gawk_root/held.txt" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] ||
+	[ -e "$gawk_root/old.txt" ] || [ ! -f "$gawk_root/fresh.txt" ] ||
+	[ ! -f "$gawk_root/held.txt" ] || [ ! -f "$gawk_root/from0.txt" ] ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/gawk-explicit.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/gawk-explicit.prom"; then
+	echo 'FAIL: cleanup must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+rm -rf "$gawk_root" "$gawk_tools" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
+	"$cfg/gawk-explicit.from0" "$cfg/gawk-explicit.out" "$cfg/gawk-explicit.err" \
+	"$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.gawk" "$cfg/gawk-explicit.prom"
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
