@@ -2567,14 +2567,64 @@ judge_without() {
 	judge_check
 }
 
-# A configured X may have zero or several retained targets. Remove the whole
-# original rule for a counterfactual preview and keep its original source index.
+# A configured X or aged x may have zero or several retained targets. Remove
+# the whole original rule for a counterfactual preview and keep its original
+# source index. Optional KEEP_FILE retains active cleanup drivers; optional
+# ANCESTOR_X retains ancestor X lines.
 omit_keep_rules() {
-	LC_ALL=C awk -v first="$1" -v last="$2" -v keep="${3:-0}" "$tmpfiles_fields_awk"'
-		FILENAME == ARGV[1] { original[FNR] = $0; next }
-		keep_action($0) { n = original[++i]; if (n >= first && n <= last && n != keep) next }
+	KEEP_FILE=${4:-} ANCESTOR_X=${5:-} LC_ALL=C awk -v first="$1" -v last="$2" -v keep="${3:-0}" "$tmpfiles_fields_awk"'
+		BEGIN {
+			first += 0; last += 0; keep += 0
+			keep_file = ENVIRON["KEEP_FILE"]
+			if (keep_file != "") {
+				while ((got = (getline k < keep_file)) > 0) if (k != "") retained[k + 0] = 1
+				if (got < 0 || close(keep_file) != 0) exit 1
+			}
+			ancestor_x_file = ENVIRON["ANCESTOR_X"]
+			if (ancestor_x_file != "") {
+				while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
+				if (got < 0 || close(ancestor_x_file) != 0) exit 1
+			}
+		}
+		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
+		keep_action($0) {
+			n = original[++i]
+			if (n >= first && n <= last && n != keep && !(n in retained)) {
+				if (!((n in ancestor_x) && decode_action($0) ~ /^X/)) next
+			}
+		}
 		{ print }
 	' "$check_index" "$check_rules" > "$scratch/rules-without"
+}
+
+active_cleanup_keep_rules() {
+	CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x LC_ALL=C awk -v last="$1" "$tmpfiles_fields_awk"'
+		BEGIN {
+			last += 0
+			cand_file = ENVIRON["CANDIDATES"]
+			while ((got = (getline line < cand_file)) > 0) {
+				sub(/ .*/, "", line)
+				if (line != "") cand[line + 0] = 1
+			}
+			if (got < 0 || close(cand_file) != 0) exit 1
+			ancestor_x_file = ENVIRON["ANCESTOR_X"]
+			while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
+			if (got < 0 || close(ancestor_x_file) != 0) exit 1
+		}
+		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
+		keep_action($0) {
+			n = original[++i]
+			if (n < 1 || n > last || (n in seen)) next
+			action = decode_action($0)
+			if (action ~ /!/) next
+			split_rule_fields($0, f)
+			if (!(6 in f) || rule_age(f[6]) == "") next
+			if (action ~ /^x/ || (action ~ /^X/ && !(n in cand) && !(n in ancestor_x))) {
+				seen[n] = 1
+				print n
+			}
+		}
+	' "$check_index" "$check_rules" > "$scratch/keep-drivers"
 }
 
 if [ -n "$check$check0" ]; then
@@ -2705,7 +2755,7 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
-			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function holders(target, holders_file, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
 					while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
@@ -2770,6 +2820,7 @@ if [ -n "$check$check0" ]; then
 					while ((getline line < ENVIRON["KEEP_RULES"]) > 0) lines[++total] = line
 					close(ENVIRON["KEEP_RULES"]); RS = "\0"
 					configured = total - generated
+					printf "" > ENVIRON["ANCESTOR_X"]
 					for (i = 1; i <= configured; i++) {
 						type = decode_action(lines[i])
 						# x! applies only at boot; escapes, other specifiers, letter ranges and [:class:]
@@ -2831,6 +2882,10 @@ if [ -n "$check$check0" ]; then
 						sub(/\/$/, "", rule)
 						for (p = target; p != ""; sub(/\/[^\/]*$/, "", p)) {
 							if (escaped ? rule == p : glob_matches(rule, p)) {
+								if (type ~ /^X/ && p != target) {
+									print i > ENVIRON["ANCESTOR_X"]
+									break
+								}
 								# Report the full configured line, including any age on an X rule.
 								line = lines[i]
 								gsub(/[\001-\037\177]/, "?", line)
@@ -2838,11 +2893,11 @@ if [ -n "$check$check0" ]; then
 								if (first == "") first = i " " configured " " line
 								break
 							}
-							if (type !~ /^x/) break
 						}
 					}
+					if (close(ENVIRON["ANCESTOR_X"]) != 0) exit 1
 					if (first != "") {
-						close(ENVIRON["CANDIDATES"])
+						if (close(ENVIRON["CANDIDATES"]) != 0) exit 1
 						return first
 					}
 				}
@@ -2935,14 +2990,62 @@ if [ -n "$check$check0" ]; then
 						named_rule=$rule_n
 					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
-						omit_keep_rules 1 "$configured" || exit 2
+						[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						retained_file=
+						omit_keep_rules 1 "$configured" 0 '' "$scratch/keep-ancestor-x" || exit 2
 						judge_without
+						if [ "$verdict" -eq 1 ]; then
+							[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+							active_cleanup_keep_rules "$configured" || exit 2
+							if [ -s "$scratch/keep-drivers" ]; then
+								omit_keep_rules 1 "$configured" 0 "$scratch/keep-drivers" "$scratch/keep-ancestor-x" || exit 2
+								judge_without
+								if [ "$verdict" -eq 0 ]; then
+									retained_file=$scratch/keep-drivers
+								elif [ "$verdict" -eq 1 ]; then
+									[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+									driver_count=$(wc -l < "$scratch/keep-drivers") || exit 2
+									if [ "$driver_count" -gt 1 ]; then
+										: > "$scratch/keep-retained" || exit 2
+										retained_count=0
+										while IFS= read -r drv; do
+											omit_keep_rules 1 "$configured" "$drv" '' "$scratch/keep-ancestor-x" || exit 2
+											judge_without
+											if [ "$verdict" -eq 0 ]; then
+												printf '%s\n' "$drv" >> "$scratch/keep-retained" || exit 2
+												retained_count=$((retained_count + 1))
+											elif [ "$verdict" -ne 1 ]; then
+												exit 2
+											fi
+										done < "$scratch/keep-drivers"
+										if [ "$retained_count" -eq 1 ]; then
+											retained_file=$scratch/keep-retained
+											verdict=0
+										elif [ "$retained_count" -gt 1 ]; then
+											omit_keep_rules 1 "$configured" 0 "$scratch/keep-retained" "$scratch/keep-ancestor-x" || exit 2
+											judge_without
+											if [ "$verdict" -eq 0 ]; then
+												retained_file=$scratch/keep-retained
+											elif [ "$verdict" -ne 1 ]; then
+												exit 2
+											fi
+										fi
+									fi
+								else
+									exit 2
+								fi
+							fi
+						elif [ "$verdict" -ne 0 ]; then
+							exit 2
+						fi
 						if [ "$verdict" -eq 0 ]; then
 							while IFS= read -r cand; do
 								cand_n=${cand%% *}
 								cand_rule=${cand#* }
-								omit_keep_rules 1 "$configured" "$cand_n" || exit 2
+								if [ -n "$retained_file" ] && grep -Fxq -- "$cand_n" "$retained_file"; then
+									continue
+								fi
+								omit_keep_rules 1 "$configured" "$cand_n" "$retained_file" "$scratch/keep-ancestor-x" || exit 2
 								judge_without
 								if [ "$verdict" -eq 1 ]; then
 									reason="tmpcleaner: kept by configuration rule: $cand_rule"
@@ -2951,14 +3054,10 @@ if [ -n "$check$check0" ]; then
 								fi
 								[ "$verdict" -eq 0 ] || exit 2
 							done < "$scratch/keep-candidates"
-						elif [ "$verdict" -eq 1 ]; then
-							[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
-						else
-							exit 2
 						fi
 					elif [ "$verdict" -eq 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 					else
 						exit 2
 					fi

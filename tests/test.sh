@@ -8598,6 +8598,104 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/xonly" ] ||
 	echo 'FAIL: --check must name a duplicate package X rule'
 	fail=1
 fi
+# Standalone X and aged x cleanup roots must keep attributing child exclusions
+# (including --with-sources) without regressing aged-x overrides or unparsed globs.
+mkdir -p "$dir/rulekeep/job-1/sub" "$cfg/rulekeep-standalone-x.conf.d" "$cfg/rulekeep-standalone-aged.conf.d"
+printf 'kept\n' > "$dir/rulekeep/job-1/old"
+printf 'new\n' > "$dir/rulekeep/job-1/fresh"
+printf 'kept\n' > "$dir/rulekeep/job-1/sub/old"
+old "$dir/rulekeep/job-1/old" "$dir/rulekeep/job-1/sub/old" "$dir/rulekeep/job-1/sub" "$dir/rulekeep/job-1"
+standalone_x_keep=$cfg/rulekeep-standalone-x.conf.d/50-old.conf
+standalone_x_overlap=$cfg/rulekeep-standalone-x.conf.d/60-overlap.conf
+printf 'X %s/rulekeep/job-1 - - - amM:12h\n' "$dir" > "$cfg/rulekeep-standalone-x.conf"
+printf 'x %s/rulekeep/job-1/old\n' "$dir" > "$standalone_x_keep"
+for standalone_case in single overlap; do
+	if [ "$standalone_case" = overlap ]; then
+		printf 'x %s/rulekeep/job-1/o*\n' "$dir" > "$standalone_x_overlap"
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-x.conf sh "$here/tmpcleaner" \
+		--check "$dir/rulekeep/job-1/old" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-1/old" ]; then
+		echo "FAIL: --check must attribute child x rule under standalone X ($standalone_case)"
+		fail=1
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-x.conf sh "$here/tmpcleaner" \
+		--check "$dir/rulekeep/job-1/old" --with-sources 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1/old\ntmpcleaner: rule source: %s' "$dir" "$standalone_x_keep")" ]; then
+		echo "FAIL: --check --with-sources must attribute child x rule under standalone X ($standalone_case)"
+		fail=1
+	fi
+done
+standalone_aged_keep=$cfg/rulekeep-standalone-aged.conf.d/50-old.conf
+standalone_aged_overlap=$cfg/rulekeep-standalone-aged.conf.d/60-overlap.conf
+standalone_aged_nested=$cfg/rulekeep-standalone-aged.conf.d/70-nested.conf
+printf 'x %s/rulekeep/job-1 - - - amM:12h\n' "$dir" > "$cfg/rulekeep-standalone-aged.conf"
+printf 'x %s/rulekeep/job-1/old\n' "$dir" > "$standalone_aged_keep"
+for standalone_case in single overlap; do
+	if [ "$standalone_case" = overlap ]; then
+		printf 'x %s/rulekeep/job-1/o*\nx %s/rulekeep/job-1/fresh\n' "$dir" "$dir" > "$standalone_aged_overlap"
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-aged.conf sh "$here/tmpcleaner" \
+		--check "$dir/rulekeep/job-1/old" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-1/old" ]; then
+		echo "FAIL: --check must attribute child x rule under standalone aged x ($standalone_case)"
+		fail=1
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-aged.conf sh "$here/tmpcleaner" \
+		--check "$dir/rulekeep/job-1/old" --with-sources 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1/old\ntmpcleaner: rule source: %s' "$dir" "$standalone_aged_keep")" ]; then
+		echo "FAIL: --check --with-sources must attribute child x rule under standalone aged x ($standalone_case)"
+		fail=1
+	fi
+done
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-aged.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/fresh" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/fresh" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
+	echo 'FAIL: --check --with-sources must stay generic for a fresh file under standalone aged x'
+	fail=1
+fi
+printf 'x %s/rulekeep/job-1/sub - - - amM:7d\nx %s/rulekeep/job-1/sub/old\n' "$dir" "$dir" > "$standalone_aged_nested"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-aged.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/sub/old" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/sub/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1/sub - - - amM:7d\ntmpcleaner: rule source: %s' "$dir" "$standalone_aged_nested")" ]; then
+	echo 'FAIL: --check --with-sources must attribute a longer nested aged x rule under standalone aged x'
+	fail=1
+fi
+printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/job-1 - - - amM:7d\nx %s/rulekeep/job-1/old\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-aged-override.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-aged-override.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/old" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1 - - - amM:7d\ntmpcleaner: rule source: %s/rulekeep-aged-override.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check must preserve attribution when a longer aged x overrides a shorter parent d rule'
+	fail=1
+fi
+printf 'd %s/rulekeep/job-1 - - - amM:12h\nx %s/rulekeep/job-1/old\nx %s/rulekeep/job-1/[[:alpha:]]*\nX %s/rulekeep/job-1/[[:alpha:]]*\n' \
+	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep-unparsed.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-unparsed.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/old" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1/old\ntmpcleaner: rule source: %s/rulekeep-unparsed.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check must preserve attribution when an unparsed glob exclusion overlaps a matched rule'
+	fail=1
+fi
+rm -rf "$cfg/rulekeep-standalone-x.conf" "$cfg/rulekeep-standalone-x.conf.d" \
+	"$cfg/rulekeep-standalone-aged.conf" "$cfg/rulekeep-standalone-aged.conf.d" \
+	"$cfg/rulekeep-aged-override.conf" "$cfg/rulekeep-unparsed.conf"
 printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/overridden\nd %s/rulekeep/overridden - - - amM:12h\nx %s/rulekeep/overridden/sub\n' \
 	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep-override.conf"
 status=0
