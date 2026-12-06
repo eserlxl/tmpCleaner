@@ -3290,6 +3290,45 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_aged" | grep -Fq 'systemd
 	echo "FAIL: --suggest-exclusions should strip CRLF when warning on a quoted /tmp age rule"
 	fail=1
 fi
+for suggest_quoted_rule in 'q /tmp 1777 root root "10d 12h"' "e /tmp - - - '10d 12h'"; do
+	printf '%s\n' "$suggest_quoted_rule" > "$cfg/suggest.cat"
+	status=0
+	suggest_quoted_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	suggest_quoted_expected=$(printf '%s\n%s' \
+		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d 12h, kept paths included: $suggest_quoted_rule" \
+		'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_quoted_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(cat "$cfg/suggest.err")" != "$suggest_quoted_expected" ]; then
+		echo "FAIL: --suggest-exclusions should print the full decoded age for quoted multi-token /tmp durations ($suggest_quoted_rule)"
+		fail=1
+	fi
+done
+for suggest_alias in '%T' '//tmp'; do
+	printf 'q %s 1777 root root "10d 12h"\ne %s/ - - - 5d\n' "$suggest_alias" "$suggest_alias" > "$cfg/suggest.cat"
+	status=0
+	suggest_alias_out=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_OUT="$cfg/suggest.cat" TMPCLEANER_CONF="$cfg/suggest.conf" sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	suggest_alias_expected=$(printf '%s\n%s\n%s' \
+		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d 12h, kept paths included: q $suggest_alias 1777 root root \"10d 12h\"" \
+		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 5d, kept paths included: e $suggest_alias/ - - - 5d" \
+		'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_alias_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(cat "$cfg/suggest.err")" != "$suggest_alias_expected" ]; then
+		echo "FAIL: --suggest-exclusions should warn for winning $suggest_alias /tmp age rules"
+		fail=1
+	fi
+	printf 'q %s 1777 root root -\nq /tmp 1777 root root 10d\ne /tmp - - - -\ne %s - - - 10d\n' "$suggest_alias" "$suggest_alias" > "$cfg/suggest.cat"
+	status=0
+	suggest_alias_shadow=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_OUT="$cfg/suggest.cat" TMPCLEANER_CONF="$cfg/suggest.conf" sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_alias_shadow" | grep -Fq 'systemd-tmpfiles-clean' || [ -s "$cfg/suggest.err" ]; then
+		echo "FAIL: --suggest-exclusions should respect shadowing between /tmp and $suggest_alias rules"
+		fail=1
+	fi
+done
+printf 'q %%T 1777 root root 10d\n' > "$cfg/suggest.cat"
+status=0
+suggest_outside_t=$(env -u TMPDIR -u TMP TEMP=/ CAT_SHIM_OUT="$cfg/suggest.cat" TMPCLEANER_CONF="$cfg/suggest.conf" sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_outside_t" | grep -Fq 'systemd-tmpfiles-clean' || [ -s "$cfg/suggest.err" ]; then
+	echo 'FAIL: --suggest-exclusions should not warn for %T when the temporary directory is outside /tmp'
+	fail=1
+fi
 rm -rf "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
 suggest_plain=
 suggest_awkward=

@@ -690,7 +690,7 @@ tmpfiles_fields_awk='
 	}'
 
 tmp_age_rule() {
-	LC_ALL=C awk "$tmpfiles_fields_awk"'
+	WARN_TAG=$warn_tag LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
@@ -701,22 +701,30 @@ tmp_age_rule() {
 			if (f[2] ~ /^"[^"]*"$/ || f[2] ~ /^\047[^\047]*\047$/) path = substr(f[2], 2, length(f[2]) - 2)
 			else if (f[2] !~ /["\047]/) path = f[2]
 			else next
-			sub(/\/+$/, "", path)
+			path = expand_tmp(path)
+			gsub(/\/+/, "/", path)
+			sub(/\/$/, "", path)
 			if (path == "/tmp") {
+				age = (6 in f) ? rule_age(f[6]) : ""
 				if (substr(action, 1, 1) == "e") {
 					if (!seen_e++) {
 						e_line = $0
-						e_age = ((6 in f) && rule_age(f[6]) != "")
+						e_age = age
 					}
 				} else if (!seen_own++) {
 					own_line = $0
-					own_age = ((6 in f) && rule_age(f[6]) != "")
+					own_age = age
 				}
 			}
 		}
 		END {
-			if (own_age) print own_line
-			if (e_age) print e_line
+			warn_tag = ENVIRON["WARN_TAG"]
+			if (own_age != "")
+				print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " own_age ", kept paths included: " own_line > "/dev/stderr"
+			if (e_age != "")
+				print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " e_age ", kept paths included: " e_line > "/dev/stderr"
+			if (own_age != "" || e_age != "")
+				print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
 		}
 	' "$1"
 }
@@ -3403,15 +3411,7 @@ removable_snapshot() {
 }
 if [ "${1:-}" = --suggest-exclusions ]; then
 	generate_rules "$scratch/walk-roots"
-	tmp_age_rule "$scratch/cat" | WARN_TAG=$warn_tag LC_ALL=C awk '
-		{
-			warn_tag = ENVIRON["WARN_TAG"]
-			print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " $6 ", kept paths included: " $0 > "/dev/stderr"
-		}
-		END {
-			if (NR) print warn_tag "tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp" > "/dev/stderr"
-		}
-	' || :
+	tmp_age_rule "$scratch/cat" || :
 	snapshot_roots
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
