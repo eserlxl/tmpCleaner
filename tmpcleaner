@@ -1935,24 +1935,29 @@ filter_rules() {
 		function record_root(root, rule) {
 			printf "%s%c%s%c", root, 0, rule, 0 > walk_roots
 		}
-		function record_x_root(root, pattern, kind, cmd, saved, got, line, out, lines, status) {
+		# Classify a path with stat so EACCES is not mistaken for absence.
+		function path_kind(path, follow, cmd, saved, got, line, out, lines, status) {
+			cmd = "LC_ALL=C stat " (follow ? "-L " : "") "-c %F -- " quote(path) " 2>&1"
+			saved = RS; RS = "\n"
+			lines = 0; out = ""
+			while ((got = (cmd | getline line)) > 0) {
+				if (++lines == 1) out = line
+			}
+			status = close(cmd); RS = saved
+			if (status == 0 && got == 0 && lines == 1 && out != "")
+				return out == "directory" ? "dir" : "other"
+			if (status == 1 && got == 0 && lines == 1 &&
+				(out ~ /: No such file or directory$/ || out ~ /: Not a directory$/))
+				return "missing"
+			return "error"
+		}
+		function record_x_root(root, pattern, kind, state) {
 			# tmpfiles walks directories and skips final symlinks.
 			# Only skip confirmed missing, non-directory, or final-symlink targets;
 			# indeterminate lookups must still reach snapshot() for completeness checks.
 			if (kind == "") {
-				cmd = "LC_ALL=C stat -c %F -- " quote(root) " 2>&1"
-				saved = RS; RS = "\n"
-				lines = 0; out = ""
-				while ((got = (cmd | getline line)) > 0) {
-					if (++lines == 1) out = line
-				}
-				status = close(cmd); RS = saved
-				if (status == 0 && got == 0 && lines == 1 && out != "") {
-					if (out != "directory") return
-				} else if (status == 1 && got == 0 && lines == 1 &&
-					(out ~ /: No such file or directory$/ || out ~ /: Not a directory$/)) {
-					return
-				}
+				state = path_kind(root, 0)
+				if (state == "other" || state == "missing") return
 			} else if (kind != "d") return
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
@@ -1970,7 +1975,7 @@ filter_rules() {
 				if (under(lexical, prefix) || under(canonical, prefix)) return 0
 			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			if (ENVIRON["CHECKING"] != "" && path != canonical) refuse("noncanonical cleanup root in --check")
-			if (must_exist && system("test -e " quote(path)) != 0) return 0
+			if (must_exist && path_kind(path, 0) == "missing") return 0
 			# tmpfiles matches exclusions against the spelling used for this walk.
 			if (retain && lexical != canonical) {
 				for (prefix in prefixes) {
@@ -1983,7 +1988,7 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix, base_kind) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
@@ -1996,7 +2001,9 @@ filter_rules() {
 				if (tail != "" || !canonical_base) literal_targets = 1
 				for (prefix in prefixes) if (possible_child(prefix, base, part)) literal_targets = 1
 				for (i = 1; i <= mount_count; i++) if (possible_child(mounts[i], base, part)) literal_targets = 1
-				if (system("test -d " quote(base)) != 0) { literal_targets = 1; return }
+				base_kind = path_kind(base, 1)
+				if (base_kind == "missing" || base_kind == "other") { literal_targets = 1; return }
+				if (base_kind != "dir") refuse("cannot enumerate " type " glob")
 				# Validation alone can reuse the inode walk. Accounting needs the matching names.
 				if (!collect_x && !literal_targets && !possible_symlink(base, part)) return
 				cmd = "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
@@ -2014,7 +2021,7 @@ filter_rules() {
 				RS = saved
 				status = close(cmd)
 				# -ignore_readdir_race covers children. The starting directory can vanish too.
-				if (status == 1 && got == 0 && system("test ! -e " quote(base)) == 0) literal_targets = 1
+				if (status == 1 && got == 0 && ((base_kind = path_kind(base, 1)) == "missing" || base_kind == "other")) literal_targets = 1
 				else if (status != 0 || got < 0) refuse("cannot enumerate " type " glob")
 				return
 			}

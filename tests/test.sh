@@ -388,6 +388,10 @@ if [ -n "\${FIND_SHIM_XDEV_CHECK:-}" ] && [ "\$1" = "\$FIND_SHIM_XDEV_CHECK" ]; 
 	echo "find: missing -xdev for \$1" >&2
 	exit 2
 fi
+if [ -n "\${FIND_SHIM_GLOB_BASE:-}" ] && [ "\${1:-}" = -H ] && [ "\${2:-}" = "\$FIND_SHIM_GLOB_BASE" ]; then
+	[ -z "\${FIND_SHIM_GLOB_NO_SEARCH:-}" ] || chmod a-x -- "\$FIND_SHIM_GLOB_NO_SEARCH" || exit 2
+	[ -z "\${FIND_SHIM_GLOB_REMOVE:-}" ] || rmdir -- "\$FIND_SHIM_GLOB_REMOVE" || exit 2
+fi
 exec "$(command -v find)" "\$@"
 SHIM
 cat > "$shimdir/mktemp" <<SHIM
@@ -6492,8 +6496,10 @@ rm -f "$cfg/partial-walk.called"
 # Revoking search above the root's parent prevents realpath from resolving it.
 snapshot_ancestor=$summary_root/search
 snapshot_root=$snapshot_ancestor/parent/root
-mkdir -p "$snapshot_root"
+glob_jobs=$summary_root/glob-jobs
+mkdir -p "$snapshot_root" "$snapshot_ancestor/parent/job-1" "$glob_jobs/job-1/cache" "$glob_jobs/job-2/cache"
 printf 'kept' > "$snapshot_root/kept"
+printf 'kept' > "$glob_jobs/job-2/cache/kept"
 set --
 chmod a-x "$snapshot_ancestor"
 if [ -d "$snapshot_root" ]; then
@@ -6593,6 +6599,143 @@ if can_execute "$@" true; then
 			echo "FAIL: final symlink standalone $snapshot_type target must remain harmless even when its target is inaccessible"
 			fail=1
 		fi
+		# A glob literal suffix behind an unsearchable parent must remain in rules for
+		# --print-rules/--dry-run and reach snapshot completeness checks in previews/runs.
+		printf '%s %s/job-*/cache - - - amM:12h\n' "$snapshot_type" "$glob_jobs" > "$cfg/snapshot-root.conf"
+		old "$glob_jobs/job-1/cache/old" "$glob_jobs/job-2/cache/old"
+		chmod 000 "$glob_jobs/job-1"
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			"$@" sh "$here/tmpcleaner" --print-rules > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod 700 "$glob_jobs/job-1"
+		if [ "$status" -ne 0 ] ||
+			! grep -Fxq "x $glob_jobs/job-*/cache" "$cfg/summary.out" ||
+			! grep -Fxq "$snapshot_type \"$glob_jobs/job-1/cache\" - - - amM:12h" "$cfg/summary.out"; then
+			echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must keep target in --print-rules"
+			fail=1
+		fi
+		chmod 000 "$glob_jobs/job-1"
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			"$@" sh "$here/tmpcleaner" --dry-run > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod 700 "$glob_jobs/job-1"
+		if { [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; } || [ -s "$cfg/summary.out" ] ||
+			[ ! -f "$glob_jobs/job-1/cache/old" ] || [ ! -f "$glob_jobs/job-2/cache/old" ]; then
+			echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must allow --dry-run"
+			fail=1
+		fi
+		chmod 000 "$glob_jobs/job-1"
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod 700 "$glob_jobs/job-1"
+		if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ ! -f "$glob_jobs/job-1/cache/old" ] ||
+			[ ! -f "$glob_jobs/job-2/cache/old" ] ||
+			! grep -Fq 'snapshot before the preview is incomplete' "$cfg/summary.err"; then
+			echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must fail --print-removable0"
+			fail=1
+		fi
+		for backend_status in 0 42; do
+			expected_failure=null
+			[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+			old "$glob_jobs/job-1/cache/old" "$glob_jobs/job-2/cache/old"
+			chmod 000 "$glob_jobs/job-1"
+			status=0
+			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
+				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+			chmod 700 "$glob_jobs/job-1"
+			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] ||
+				[ ! -f "$glob_jobs/job-1/cache/old" ] || [ -e "$glob_jobs/job-2/cache/old" ] ||
+				! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+				! summary_metrics_ok 0 0 0 0; then
+				echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must report unavailable counts and preserve status $backend_status"
+				fail=1
+			fi
+		done
+		chmod 000 "$glob_jobs/job-1"
+		status=0
+		CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
+			TMPCLEANER_LIST=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod 700 "$glob_jobs/job-1"
+		if [ "$status" -ne 42 ] || [ -s "$cfg/summary.out" ] ||
+			! grep -Fxq 'tmpcleaner: removal list withheld: both cleanup walks were incomplete' "$cfg/summary.err" ||
+			! summary_ok 42 '"backend"' 0 0 0 false || ! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must mark both walks incomplete on status 42"
+			fail=1
+		fi
+		mkdir -p "$glob_jobs/link-only"
+		ln -s "$snapshot_root" "$glob_jobs/link-only/cache"
+		printf '%s %s/link-*/cache - - - amM:12h\n' "$snapshot_type" "$glob_jobs" > "$cfg/snapshot-root.conf"
+		chmod 000 "$snapshot_ancestor"
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod 700 "$snapshot_ancestor"
+		rm -rf "$glob_jobs/link-only"
+		if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ]; then
+			echo "FAIL: final symlink $snapshot_type glob literal suffix must remain harmless even when its target is inaccessible"
+			fail=1
+		fi
+		# An unsearchable ancestor of a glob directory must refuse before cleanup,
+		# both directly and through a symlinked base.
+		ln -s "$snapshot_ancestor/parent" "$glob_jobs/locked-alias"
+		old "$snapshot_ancestor/parent/job-1/old"
+		for glob_base in "$snapshot_ancestor/parent" "$glob_jobs/locked-alias"; do
+			printf '%s %s/job-* - - - amM:12h\n' "$snapshot_type" "$glob_base" > "$cfg/snapshot-root.conf"
+			for glob_mode in rules preview real; do
+				rm -f "$cfg/glob-deny.clean"
+				chmod 000 "$snapshot_ancestor"
+				status=0
+				case "$glob_mode" in
+					rules)
+						CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+							"$@" sh "$here/tmpcleaner" --print-rules > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$? ;;
+					preview)
+						CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+							"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$? ;;
+					real)
+						CAT_SHIM_OUT=/dev/null CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/glob-deny.clean \
+							TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+							> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$? ;;
+				esac
+				chmod 700 "$snapshot_ancestor"
+				if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ -e "$cfg/glob-deny.clean" ] ||
+					[ ! -f "$snapshot_ancestor/parent/job-1/old" ] ||
+					! grep -Fq "cannot enumerate $snapshot_type glob" "$cfg/summary.err"; then
+					echo "FAIL: inaccessible ancestor of $snapshot_type glob directory must refuse in $glob_mode ($glob_base)"
+					fail=1
+				fi
+			done
+		done
+		rm -f "$glob_jobs/locked-alias"
+		# Losing search permission on an ancestor during enumeration must also refuse.
+		printf '%s %s/parent/job-* - - - amM:12h\n' "$snapshot_type" "$snapshot_ancestor" > "$cfg/snapshot-root.conf"
+		for glob_mode in preview real; do
+			rm -f "$cfg/glob-deny.clean"
+			status=0
+			case "$glob_mode" in
+				preview)
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_GLOB_BASE=$snapshot_ancestor/parent \
+						FIND_SHIM_GLOB_NO_SEARCH=$snapshot_ancestor TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+						"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$? ;;
+				real)
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_GLOB_BASE=$snapshot_ancestor/parent \
+						FIND_SHIM_GLOB_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_STATUS=99 \
+						CLEAN_SHIM_MARKER=$cfg/glob-deny.clean TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+						"$@" sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$? ;;
+			esac
+			chmod 700 "$snapshot_ancestor"
+			if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ -e "$cfg/glob-deny.clean" ] ||
+				[ ! -f "$snapshot_ancestor/parent/job-1/old" ] ||
+				! grep -Fq "cannot enumerate $snapshot_type glob" "$cfg/summary.err"; then
+				echo "FAIL: losing search permission during $snapshot_type glob enumeration must refuse in $glob_mode"
+				fail=1
+			fi
+		done
 	done
 else
 	echo 'SKIP: snapshot search permission loss (cannot drop DAC capabilities)'
@@ -6622,6 +6765,62 @@ for snapshot_type in x X; do
 		fi
 	done
 done
+# Confirmed missing, non-directory, and final-symlink glob x/X targets remain harmless,
+# while symlinked directory bases continue to expand normally.
+glob_ok=$summary_root/glob-ok
+mkdir -p "$glob_ok/job-empty" "$glob_ok/job-file" "$glob_ok/job-link" "$glob_ok/dir-base/job-ok"
+printf 'file' > "$glob_ok/job-nondir"
+printf 'file' > "$glob_ok/job-file/cache"
+ln -s "$snapshot_root" "$glob_ok/job-link/cache"
+ln -s "$glob_ok/job-nondir" "$glob_ok/file-link"
+ln -s "$glob_ok/missing" "$glob_ok/dangling-link"
+ln -s "$glob_ok/dir-base" "$glob_ok/dir-link"
+old "$glob_ok/dir-base/job-ok/old"
+for snapshot_type in x X; do
+	printf '%s %s - - - amM:12h\n' \
+		"$snapshot_type" "$glob_ok/missing/sub/job-*" \
+		"$snapshot_type" "$glob_ok/job-nondir/job-*" \
+		"$snapshot_type" "$glob_ok/job-nondir/sub/job-*" \
+		"$snapshot_type" "$glob_ok/file-link/job-*" \
+		"$snapshot_type" "$glob_ok/dangling-link/job-*" \
+		"$snapshot_type" "$glob_ok/job-*/cache" > "$cfg/snapshot-root.conf"
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" ||
+		grep -Fq "$glob_ok/job-empty/cache" "$cfg/summary.out" ||
+		grep -Fq "$glob_ok/job-nondir/cache" "$cfg/summary.out"; then
+		echo "FAIL: confirmed missing or non-directory $snapshot_type glob targets must stay harmless in --print-rules"
+		fail=1
+	fi
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ]; then
+		echo "FAIL: confirmed missing, non-directory, or final-symlink $snapshot_type glob targets must remain harmless in preview"
+		fail=1
+	fi
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+		TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+		sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ] ||
+		! summary_ok 0 null 0 0 0 true || ! summary_metrics_ok 0 0 0 1; then
+		echo "FAIL: confirmed missing, non-directory, or final-symlink $snapshot_type glob targets must remain harmless in cleanup"
+		fail=1
+	fi
+	# A glob directory that genuinely vanishes during enumeration stays harmless.
+	mkdir -p "$glob_ok/vanish"
+	printf '%s %s/vanish/job-* - - - amM:12h\n' "$snapshot_type" "$glob_ok" > "$cfg/snapshot-root.conf"
+	if ! CAT_SHIM_OUT=/dev/null FIND_SHIM_GLOB_BASE=$glob_ok/vanish FIND_SHIM_GLOB_REMOVE=$glob_ok/vanish \
+		TMPCLEANER_CONF=$cfg/snapshot-root.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ] || [ -e "$glob_ok/vanish" ]; then
+		echo "FAIL: a $snapshot_type glob directory that vanishes during enumeration must remain harmless"
+		fail=1
+	fi
+	# A symlinked directory base must still expand matching glob targets.
+	printf '%s %s/dir-link/job-* - - - amM:12h\n' "$snapshot_type" "$glob_ok" > "$cfg/snapshot-root.conf"
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" ||
+		! printf '%s\0' "$glob_ok/dir-base/job-ok/old" | cmp -s - "$cfg/summary.out"; then
+		echo "FAIL: symlinked directory base for $snapshot_type glob must still enumerate matches"
+		fail=1
+	fi
+done
 # A missing parent and a file root unlinked between walks both allow a complete count.
 printf 'r %s\n' "$snapshot_root/missing/child" "$snapshot_root/kept" > "$cfg/snapshot-root.conf"
 if ! CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
@@ -6632,7 +6831,7 @@ if ! CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_S
 	echo 'FAIL: a vanished snapshot root must still be listed and counted'
 	fail=1
 fi
-rm -rf "$snapshot_ancestor" "$cfg/snapshot-root.conf"
+rm -rf "$snapshot_ancestor" "$glob_jobs" "$glob_ok" "$cfg/snapshot-root.conf" "$cfg/glob-deny.clean"
 # Deletion races during find walks must not count as incomplete walks or unreadable directories.
 mkdir "$summary_root/racedir"
 printf 'race bytes\n' > "$summary_root/racedir/old"
