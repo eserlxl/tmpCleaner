@@ -2163,11 +2163,14 @@ filter_rules() {
 			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && action !~ /!/
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
+				noncanonical_slash = (path ~ /\/\/|\/$/)
 				gsub(/\/+/, "/", path); sub(/\/$/, "", path)
 				literal_targets = ntargets = 0
 				delete targets
 				x_targets("", substr(path, 2))
 				if (!selected) next
+				if (ENVIRON["CHECKING"] != "" && noncanonical_slash && (!literal_targets || ntargets > 0))
+					refuse("noncanonical cleanup root in --check")
 				if (!literal_targets) { emit($0); next }
 				# Keep new glob matches out of parent walks until the next scan.
 				# Only the checked targets below can start independent cleanup.

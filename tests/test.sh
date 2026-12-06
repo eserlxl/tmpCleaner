@@ -4048,6 +4048,159 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-root
 	echo 'FAIL: --check must still reject a symlinked parent in an X literal suffix even when its leaf is a symlink'
 	fail=1
 fi
+# Retained glob X and aged x rules with duplicate or trailing slashes must exit 2
+# under --check and --check0, while suppressed ones, unaged x exclusions, and
+# ordinary previews remain allowed.
+mkdir -p "$check_root/slash-base/job-real" "$check_root/slash-base/job-keep" \
+	"$check_root/slash-base/svc-1/sub" "$check_root/slash-base/sup/job-only"
+printf 'job\n' > "$check_root/slash-base/job-real/old"
+printf 'sub\n' > "$check_root/slash-base/svc-1/sub/old"
+old "$check_root/slash-base/job-real/old" "$check_root/slash-base/job-real" \
+	"$check_root/slash-base/svc-1/sub/old" "$check_root/slash-base/svc-1/sub"
+ln -s "$check_root/box" "$check_root/slash-base/svc-1/onlylink"
+slash_base_rel=${check_root#/tmp/}/slash-base
+for rule_type in X x; do
+	for bad_glob in \
+		"$check_root//slash-base/job-*" \
+		"$check_root/slash-base/job-*/" \
+		"$check_root//slash-base/svc-*/sub" \
+		"$check_root/slash-base/svc-*//sub" \
+		"$check_root/slash-base/svc-*/sub/" \
+		"%T//$slash_base_rel/job-*" \
+		"%T/$slash_base_rel/job-*/"; do
+		printf 'd %s/keep - - - amM:12h\n%s %s - - - amM:12h\n' "$check_root" "$rule_type" "$bad_glob" > "$cfg/check-roots.conf"
+		status=0
+		env -u TMPDIR -u TEMP -u TMP CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/check-roots.clean" \
+			TMPCLEANER_CONF="$cfg/check-roots.conf" sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err" ||
+			[ ! -e "$check_root/slash-base/job-real/old" ]; then
+			echo "FAIL: --check must reject retained $rule_type glob with duplicate or trailing slashes ($bad_glob)"
+			fail=1
+		fi
+		status=0
+		printf '%s\0' "$check_root/keep/old" |
+			env -u TMPDIR -u TEMP -u TMP CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/check-roots.clean" \
+			TMPCLEANER_CONF="$cfg/check-roots.conf" sh "$here/tmpcleaner" --check0 \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+			echo "FAIL: --check0 must reject retained $rule_type glob with duplicate or trailing slashes ($bad_glob)"
+			fail=1
+		fi
+		status=0
+		env -u TMPDIR -u TEMP -u TMP TMPCLEANER_CONF="$cfg/check-roots.conf" sh "$here/tmpcleaner" \
+			--dry-run "--prefix=$check_root/slash-base" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 0 ] || [ ! -e "$check_root/slash-base/job-real/old" ]; then
+			echo "FAIL: ordinary preview must continue to accept $rule_type glob with duplicate or trailing slashes ($bad_glob)"
+			fail=1
+		fi
+	done
+	# Narrowing a noncanonical glob that still retains an unprotected target remains refused.
+	for bad_glob in "$check_root//slash-base/job-*" "$check_root/slash-base/job-*/"; do
+		printf 'd %s/keep - - - amM:12h\n%s %s - - - amM:12h\n' "$check_root" "$rule_type" "$bad_glob" > "$cfg/check-roots.conf"
+		status=0
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+			sh "$here/tmpcleaner" --check "$check_root/keep/old" "--exclude-prefix=$check_root/slash-base/job-keep" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+			echo "FAIL: --check must reject narrowed $rule_type glob when a target is still retained ($bad_glob)"
+			fail=1
+		fi
+		status=0
+		printf '%s\0' "$check_root/keep/old" |
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+			sh "$here/tmpcleaner" --check0 "--exclude-prefix=$check_root/slash-base/job-keep" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+			echo "FAIL: --check0 must reject narrowed $rule_type glob when a target is still retained ($bad_glob)"
+			fail=1
+		fi
+	done
+	# Suppressing the parent or every matching target lets checks succeed.
+	for bad_glob in "$check_root/slash-base//sup/job-*" "$check_root/slash-base/sup/job-*/"; do
+		printf 'd %s/keep - - - amM:12h\n%s %s - - - amM:12h\n' "$check_root" "$rule_type" "$bad_glob" > "$cfg/check-roots.conf"
+		for sup_excl in "$check_root/slash-base/sup" "$check_root/slash-base/sup/job-only"; do
+			status=0
+			check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+				"--exclude-prefix=$sup_excl" 2> "$cfg/check-roots.err") || status=$?
+			if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/old" ] || [ -s "$cfg/check-roots.err" ]; then
+				echo "FAIL: --check must allow suppressed $rule_type glob with duplicate or trailing slashes ($bad_glob, $sup_excl)"
+				fail=1
+			fi
+			status=0
+			printf '%s\0' "$check_root/keep/old" |
+				TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$sup_excl" \
+				> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+			if [ "$status" -ne 0 ] || ! printf 'removed\0%s\0' "$check_root/keep/old" | cmp -s - "$cfg/check-roots.out" ||
+				[ -s "$cfg/check-roots.err" ]; then
+				echo "FAIL: --check0 must allow suppressed $rule_type glob with duplicate or trailing slashes ($bad_glob, $sup_excl)"
+				fail=1
+			fi
+		done
+	done
+done
+# Unaged X globs with duplicate or trailing slashes are still cleanup roots, while
+# unaged x globs remain keep-only exclusions.
+for bad_glob in "$check_root//slash-base/job-*" "$check_root/slash-base/job-*/"; do
+	printf 'd %s/keep - - - amM:12h\nX %s\n' "$check_root" "$bad_glob" > "$cfg/check-roots.conf"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check "$check_root/keep/old" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+		echo "FAIL: --check must reject retained unaged X glob with duplicate or trailing slashes ($bad_glob)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$check_root/keep/old" |
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check0 > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+		echo "FAIL: --check0 must reject retained unaged X glob with duplicate or trailing slashes ($bad_glob)"
+		fail=1
+	fi
+	printf 'd %s/keep - - - amM:12h\nx %s\n' "$check_root" "$bad_glob" > "$cfg/check-roots.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+		2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/old" ] || [ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check must still allow keep-only unaged x glob with duplicate or trailing slashes ($bad_glob)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$check_root/keep/old" |
+		TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 0 ] || ! printf 'removed\0%s\0' "$check_root/keep/old" | cmp -s - "$cfg/check-roots.out" ||
+		[ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check0 must still allow keep-only unaged x glob with duplicate or trailing slashes ($bad_glob)"
+		fail=1
+	fi
+done
+# A narrowed noncanonical glob whose only matches are skipped in-/tmp final symlinks
+# retains no cleanup root and does not block checks.
+printf 'd %s/keep - - - amM:12h\nX %s/slash-base/svc-*/onlylink/ - - - amM:12h\n' "$check_root" "$check_root" > "$cfg/check-roots.conf"
+status=0
+check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+	2> "$cfg/check-roots.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/old" ] || [ -s "$cfg/check-roots.err" ]; then
+	echo 'FAIL: --check must allow a narrowed X glob with a trailing slash when only skipped final symlinks match'
+	fail=1
+fi
+status=0
+printf '%s\0' "$check_root/keep/old" |
+	TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+if [ "$status" -ne 0 ] || ! printf 'removed\0%s\0' "$check_root/keep/old" | cmp -s - "$cfg/check-roots.out" ||
+	[ -s "$cfg/check-roots.err" ]; then
+	echo 'FAIL: --check0 must allow a narrowed X glob with a trailing slash when only skipped final symlinks match'
+	fail=1
+fi
 # Aged r/R rules operate on the lexical leaf under a canonical parent, so --check and
 # --check0 must judge in-/tmp symlinks while still rejecting noncanonical parents and escapes.
 ln -s "$check_root/box" "$check_root/r-link"
