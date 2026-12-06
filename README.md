@@ -26,6 +26,8 @@ files that running programs still use.
 The first preview shows what cleanup would remove. In the editor, remove
 suggestions for paths you want cleaned. The commands then preview the edited
 rules and start the timer if that preview succeeds. Cleanup can begin immediately.
+Read stderr as well: entries that need a manual follow-up get no rule in the
+editor (see [Keeping files](#keeping-files)).
 
 ```sh
 sudo tmpcleaner --dry-run && (
@@ -123,8 +125,20 @@ for anything that must survive even while no program uses it:
 x /tmp/my-long-job-*
 ```
 
-`sudo tmpcleaner --suggest-exclusions` prints ready-to-paste `x` rules for
-everything the next run would remove, as in the quick start.
+`sudo tmpcleaner --suggest-exclusions` prints ready-to-paste `x` rules on
+stdout for the verified entries the next run would remove, as in the quick
+start. Some entries get no rule and are reported on stderr instead:
+
+- A target that an aged `r` or `R` rule removes directly cannot be kept by an
+  `x` rule. Stderr names that cleanup rule, and
+  `sudo tmpcleaner --print-rules --with-sources` shows the file to edit.
+- A preview line that cannot be verified (the entry changed during the
+  preview, the line was cut short, or a filename with a line break could have
+  forged it) is skipped with a warning. Re-run `--dry-run` before enabling the
+  timer.
+
+A directory the preview announces stays if it still holds a kept entry, so it
+gets no rule either. See [docs/cli-reference.md](docs/cli-reference.md#options).
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades (see [docs/configuration.md](docs/configuration.md)).
 Without root, a job can instead create a regular `.tmpcleaner-keep` file in its
