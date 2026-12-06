@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 matches_source_install() {
+	install_root=${TMPCLEANER_INSTALL_ROOT:-}
+	install_root=${install_root%/}
+	installed=$install_root$1
 	case "$1" in
 		/usr/local/bin/tmpcleaner)
-			[ -x "$1" ] || return 1
-			packaged=/usr/bin/tmpcleaner
+			[ -x "$installed" ] || return 1
+			packaged=$install_root/usr/bin/tmpcleaner
 			;;
-		*.timer) packaged=/usr/lib/systemd/system/tmpcleaner.timer ;;
+		*.timer) packaged=$install_root/usr/lib/systemd/system/tmpcleaner.timer ;;
 		*.service)
 			# Only the ExecStart path differs. Older source installs omitted the quotes.
-			LC_ALL=C gawk -v installed="$1" '
+			TMPCLEANER_INSTALLED=$installed LC_ALL=C gawk '
+				BEGIN { installed = ENVIRON["TMPCLEANER_INSTALLED"] }
 				function exec_start(line, path) {
 					return line == "ExecStart=" path || line == "ExecStart=\"" path "\""
 				}
@@ -23,28 +27,32 @@ matches_source_install() {
 				}
 				line != $0 { exit 1 }
 				END { if (!source_exec || (getline line < installed) != 0) exit 1 }
-			' /usr/lib/systemd/system/tmpcleaner.service
+			' < "$install_root/usr/lib/systemd/system/tmpcleaner.service"
 			return
 			;;
+		*) return 1 ;;
 	esac
-	packaged_sum=$(sha256sum < "$packaged") && installed_sum=$(sha256sum < "$1") &&
+	packaged_sum=$(sha256sum < "$packaged") && installed_sum=$(sha256sum < "$installed") &&
 		[ "$installed_sum" = "$packaged_sum" ]
 }
 
 warn_source_install() {
+	install_root=${TMPCLEANER_INSTALL_ROOT:-}
+	install_root=${install_root%/}
 	set --
 	for source_install_path in /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer; do
-		[ -e "$source_install_path" ] || [ -L "$source_install_path" ] || continue
+		source_install_file=$install_root$source_install_path
+		[ -e "$source_install_file" ] || [ -L "$source_install_file" ] || continue
 		case "$source_install_path" in
 			*.service|*.timer)
-				if { [ -L "$source_install_path" ] && [ "$(readlink -f -- "$source_install_path")" = /dev/null ]; } ||
-					{ [ -f "$source_install_path" ] && [ ! -s "$source_install_path" ]; }; then
+				if { [ -L "$source_install_file" ] && [ "$(readlink -f -- "$source_install_file")" = /dev/null ]; } ||
+					{ [ -f "$source_install_file" ] && [ ! -s "$source_install_file" ]; }; then
 					printf 'Keeping systemd mask %s in place.\n' "$source_install_path"
 					continue
 				fi
 				;;
 		esac
-		if [ ! -L "$source_install_path" ] && [ -f "$source_install_path" ] && matches_source_install "$source_install_path"; then
+		if [ ! -L "$source_install_file" ] && [ -f "$source_install_file" ] && matches_source_install "$source_install_path"; then
 			set -- "$@" "$source_install_path"
 		else
 			printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$source_install_path"

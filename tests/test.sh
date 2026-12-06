@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -10480,6 +10480,329 @@ if [ "$install_status" -ne 0 ] || [ "$install_out" != "$install_expected" ]; the
 	echo 'FAIL: post_install must print the documented AUR installation sequence'
 	fail=1
 fi
+
+# Exercise aur/linux-tmpcleaner.install migration detection and mask preservation
+# hermetically against a temporary fixture root tree.
+install_hook_root="$cfg/aur install=hook"
+(
+	fail=0
+	pkg_bin=$install_hook_root/usr/bin/tmpcleaner
+	pkg_service=$install_hook_root/usr/lib/systemd/system/tmpcleaner.service
+	pkg_timer=$install_hook_root/usr/lib/systemd/system/tmpcleaner.timer
+	src_bin=$install_hook_root/usr/local/bin/tmpcleaner
+	src_service=$install_hook_root/etc/systemd/system/tmpcleaner.service
+	src_timer=$install_hook_root/etc/systemd/system/tmpcleaner.timer
+	hook_fixtures=$install_hook_root/fixtures
+	hook_out=$hook_fixtures/out
+	hook_err=$hook_fixtures/err
+	hook_expected=$hook_fixtures/expected
+
+	mkdir -p "$install_hook_root/usr/bin" \
+		"$install_hook_root/usr/lib/systemd/system" \
+		"$install_hook_root/usr/local/bin" \
+		"$install_hook_root/etc/systemd/system" \
+		"$hook_fixtures"
+
+	install -m755 -- "$here/tmpcleaner" "$pkg_bin"
+	cp -- "$here/tmpcleaner.timer" "$pkg_timer"
+	sed 's|^ExecStart=/usr/local/bin/tmpcleaner$|ExecStart="/usr/bin/tmpcleaner"|' \
+		"$here/tmpcleaner.service" > "$hook_fixtures/pkg-quoted.service"
+	sed 's|^ExecStart=/usr/local/bin/tmpcleaner$|ExecStart=/usr/bin/tmpcleaner|' \
+		"$here/tmpcleaner.service" > "$hook_fixtures/pkg-unquoted.service"
+	sed 's|^ExecStart=/usr/local/bin/tmpcleaner$|ExecStart="/usr/local/bin/tmpcleaner"|' \
+		"$here/tmpcleaner.service" > "$hook_fixtures/src-quoted.service"
+	cp -- "$here/tmpcleaner.service" "$hook_fixtures/src-legacy.service"
+	if ! grep -Fxq 'ExecStart="/usr/bin/tmpcleaner"' "$hook_fixtures/pkg-quoted.service" ||
+		! grep -Fxq 'ExecStart=/usr/bin/tmpcleaner' "$hook_fixtures/pkg-unquoted.service" ||
+		! grep -Fxq 'ExecStart="/usr/local/bin/tmpcleaner"' "$hook_fixtures/src-quoted.service" ||
+		! grep -Fxq 'ExecStart=/usr/local/bin/tmpcleaner' "$hook_fixtures/src-legacy.service"; then
+		echo 'FAIL: could not build AUR install-hook service fixtures'
+		exit 1
+	fi
+	cp -- "$hook_fixtures/pkg-quoted.service" "$pkg_service"
+
+	hook_clear() {
+		rm -rf -- "$src_bin" "$src_service" "$src_timer"
+	}
+	hook_snapshot() {
+		for hook_path in "$src_bin" "$src_service" "$src_timer"; do
+			if [ -L "$hook_path" ]; then
+				printf 'L %s -> %s\n' "$hook_path" "$(readlink -- "$hook_path")"
+			elif [ -d "$hook_path" ]; then
+				printf 'D %s %s\n' "$hook_path" "$(stat -c '%a' -- "$hook_path")"
+			elif [ -f "$hook_path" ]; then
+				printf 'F %s %s %s\n' "$hook_path" "$(stat -c '%a:%s' -- "$hook_path")" "$(sha256sum < "$hook_path")"
+			elif [ -e "$hook_path" ]; then
+				printf 'O %s\n' "$hook_path"
+			else
+				printf 'M %s\n' "$hook_path"
+			fi
+		done
+	}
+	hook_override_line() {
+		printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$1"
+	}
+	hook_mask_line() {
+		printf 'Keeping systemd mask %s in place.\n' "$1"
+	}
+	hook_warning_block() {
+		printf '%s\n' 'WARNING: tmpcleaner source install left in place:' \
+			'These files match the default source install and take precedence over the package.' \
+			'To migrate, stop any active source timer and service. If replacing an enabled source timer, disable it first.' \
+			'Remove only copies you installed from source. Keep any wrapper still used by a local unit.'
+		printf '  sudo rm -- %s\n' "$@"
+		printf '%s\n' 'Then run sudo systemctl daemon-reload and restore the previous state of any timer you replaced.'
+	}
+	run_hook_match() (
+		TMPCLEANER_INSTALL_ROOT=$install_hook_root
+		export TMPCLEANER_INSTALL_ROOT
+		# shellcheck source=aur/linux-tmpcleaner.install
+		. "$here/aur/linux-tmpcleaner.install"
+		matches_source_install "$1"
+	)
+	check_hook_fn() {
+		hook_case=$1
+		hook_fn=$2
+		hook_root=${3:-$install_hook_root}
+		hook_before=$(hook_snapshot)
+		hook_status=0
+		(
+			TMPCLEANER_INSTALL_ROOT=$hook_root
+			export TMPCLEANER_INSTALL_ROOT
+			# shellcheck source=aur/linux-tmpcleaner.install
+			. "$here/aur/linux-tmpcleaner.install"
+			"$hook_fn"
+		) > "$hook_out" 2> "$hook_err" || hook_status=$?
+		hook_after=$(hook_snapshot)
+		if [ "$hook_status" -ne 0 ] || [ -s "$hook_err" ] ||
+			! cmp -s "$hook_expected" "$hook_out" || [ "$hook_after" != "$hook_before" ]; then
+			echo "FAIL: AUR install hook ($hook_fn: $hook_case) did not produce expected output or modified files"
+			fail=1
+		fi
+	}
+
+	# Unset TMPCLEANER_INSTALL_ROOT must work under set -eu and reject unknown paths.
+	if ! (
+		unset TMPCLEANER_INSTALL_ROOT
+		# shellcheck source=aur/linux-tmpcleaner.install
+		. "$here/aur/linux-tmpcleaner.install"
+		! matches_source_install /nonexistent/tmpcleaner.other
+	) 2> "$hook_err" || [ -s "$hook_err" ]; then
+		echo 'FAIL: AUR install hook must work under set -eu when TMPCLEANER_INSTALL_ROOT is unset'
+		fail=1
+	fi
+
+	# Clean fixture root: no source-install paths present.
+	hook_clear
+	: > "$hook_expected"
+	check_hook_fn 'clean system' warn_source_install
+	check_hook_fn 'clean system' post_upgrade
+	printf '%s\n' "$install_expected" > "$hook_expected"
+	check_hook_fn 'clean system' post_install
+
+	# Full default source install with modern quoted ExecStart= (with and without trailing slash on root).
+	install -m755 -- "$pkg_bin" "$src_bin"
+	cp -- "$hook_fixtures/src-quoted.service" "$src_service"
+	cp -- "$pkg_timer" "$src_timer"
+	hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer > "$hook_expected"
+	check_hook_fn 'full quoted source install' warn_source_install
+	check_hook_fn 'full quoted source install with trailing root slash' warn_source_install "$install_hook_root/"
+	check_hook_fn 'full quoted source install' post_upgrade
+	{
+		printf '%s\n' "$install_expected"
+		hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer
+	} > "$hook_expected"
+	check_hook_fn 'full quoted source install' post_install
+
+	# Legacy unquoted ExecStart=/usr/local/bin/tmpcleaner against quoted packaged unit.
+	hook_clear
+	cp -- "$hook_fixtures/src-legacy.service" "$src_service"
+	hook_warning_block /etc/systemd/system/tmpcleaner.service > "$hook_expected"
+	check_hook_fn 'legacy unquoted service against quoted package' warn_source_install
+
+	# Unquoted packaged ExecStart=/usr/bin/tmpcleaner against both quoted and legacy source units.
+	cp -- "$hook_fixtures/pkg-unquoted.service" "$pkg_service"
+	for hook_svc_kind in quoted legacy; do
+		cp -- "$hook_fixtures/src-$hook_svc_kind.service" "$src_service"
+		if ! run_hook_match /etc/systemd/system/tmpcleaner.service 2> "$hook_err" || [ -s "$hook_err" ]; then
+			echo "FAIL: matches_source_install must accept $hook_svc_kind source service against unquoted packaged unit"
+			fail=1
+		fi
+		hook_warning_block /etc/systemd/system/tmpcleaner.service > "$hook_expected"
+		check_hook_fn "$hook_svc_kind service against unquoted package" warn_source_install
+	done
+	cp -- "$hook_fixtures/pkg-quoted.service" "$pkg_service"
+
+	# Service mismatch cases: CRLF, missing final newline (RT), extra lines, truncation,
+	# edited lines, and wrong ExecStart paths must all be kept as local overrides.
+	hook_clear
+	hook_override_line /etc/systemd/system/tmpcleaner.service > "$hook_expected"
+	for hook_bad_svc in crlf-all crlf-exec-quoted crlf-exec-legacy no-trailing-nl \
+		extra-blank-line extra-override-lines truncated modified-line \
+		packaged-exec-quoted packaged-exec-unquoted custom-exec; do
+		case "$hook_bad_svc" in
+			crlf-all)
+				awk '{ printf "%s\r\n", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+			crlf-exec-quoted)
+				awk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+			crlf-exec-legacy)
+				awk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-legacy.service" > "$src_service" ;;
+			no-trailing-nl)
+				awk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+			extra-blank-line)
+				{ cat -- "$hook_fixtures/src-quoted.service"; printf '\n'; } > "$src_service" ;;
+			extra-override-lines)
+				{ cat -- "$hook_fixtures/src-quoted.service"; printf '\n[Service]\nNice=10\n'; } > "$src_service" ;;
+			truncated)
+				sed '$d' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+			modified-line)
+				sed 's/^Nice=19$/Nice=10/' "$hook_fixtures/src-quoted.service" > "$src_service"
+				if cmp -s "$hook_fixtures/src-quoted.service" "$src_service"; then
+					echo 'FAIL: could not construct modified-line service fixture'
+					exit 1
+				fi ;;
+			packaged-exec-quoted)
+				cp -- "$hook_fixtures/pkg-quoted.service" "$src_service" ;;
+			packaged-exec-unquoted)
+				cp -- "$hook_fixtures/pkg-unquoted.service" "$src_service" ;;
+			custom-exec)
+				sed 's|^ExecStart=.*|ExecStart="/opt/bin/tmpcleaner"|' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+		esac
+		if run_hook_match /etc/systemd/system/tmpcleaner.service 2> "$hook_err" || [ -s "$hook_err" ]; then
+			echo "FAIL: matches_source_install must reject mismatched service ($hook_bad_svc)"
+			fail=1
+		fi
+		check_hook_fn "mismatched service ($hook_bad_svc)" warn_source_install
+	done
+
+	# Symmetric RT != eol check: packaged service without final newline vs installed with final newline.
+	awk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/pkg-quoted.service" > "$pkg_service"
+	cp -- "$hook_fixtures/src-quoted.service" "$src_service"
+	if run_hook_match /etc/systemd/system/tmpcleaner.service 2> "$hook_err" || [ -s "$hook_err" ]; then
+		echo 'FAIL: matches_source_install must reject service when packaged unit lacks final newline and installed has one'
+		fail=1
+	fi
+	check_hook_fn 'packaged without trailing newline vs installed with one' warn_source_install
+
+	# Packaged service without ExecStart=/usr/bin/tmpcleaner must fail (!source_exec in END).
+	grep -v '^ExecStart=' "$hook_fixtures/pkg-quoted.service" > "$pkg_service"
+	cp -- "$pkg_service" "$src_service"
+	if run_hook_match /etc/systemd/system/tmpcleaner.service 2> "$hook_err" || [ -s "$hook_err" ]; then
+		echo 'FAIL: matches_source_install must reject service when ExecStart is absent'
+		fail=1
+	fi
+	check_hook_fn 'packaged service without ExecStart' warn_source_install
+	cp -- "$hook_fixtures/pkg-quoted.service" "$pkg_service"
+
+	# Non-executable /usr/local/bin/tmpcleaner (identical bytes, 0644) must be kept as local override.
+	hook_clear
+	install -m644 -- "$pkg_bin" "$src_bin"
+	if run_hook_match /usr/local/bin/tmpcleaner 2> "$hook_err" || [ -s "$hook_err" ]; then
+		echo 'FAIL: matches_source_install must reject non-executable /usr/local/bin/tmpcleaner'
+		fail=1
+	fi
+	hook_override_line /usr/local/bin/tmpcleaner > "$hook_expected"
+	check_hook_fn 'non-executable wrapper' warn_source_install
+
+	# Locally modified executable wrapper and locally modified timer must be kept as local overrides.
+	hook_clear
+	{ cat -- "$pkg_bin"; printf '# local wrapper tweak\n'; } > "$src_bin"
+	chmod 755 -- "$src_bin"
+	sed 's/^OnBootSec=5min$/OnBootSec=2h/' "$pkg_timer" > "$src_timer"
+	if cmp -s "$pkg_timer" "$src_timer"; then
+		echo 'FAIL: could not construct modified timer fixture'
+		exit 1
+	fi
+	if run_hook_match /usr/local/bin/tmpcleaner 2> "$hook_err" || [ -s "$hook_err" ] ||
+		run_hook_match /etc/systemd/system/tmpcleaner.timer 2> "$hook_err" || [ -s "$hook_err" ]; then
+		echo 'FAIL: matches_source_install must reject locally modified wrapper and timer'
+		fail=1
+	fi
+	{
+		hook_override_line /usr/local/bin/tmpcleaner
+		hook_override_line /etc/systemd/system/tmpcleaner.timer
+	} > "$hook_expected"
+	check_hook_fn 'modified wrapper and timer' warn_source_install
+
+	# Direct and chained /dev/null symlinks preserve systemd masks.
+	hook_clear
+	ln -s /dev/null "$src_service"
+	ln -s /dev/null "$install_hook_root/etc/systemd/system/mask-target"
+	ln -s mask-target "$src_timer"
+	{
+		hook_mask_line /etc/systemd/system/tmpcleaner.service
+		hook_mask_line /etc/systemd/system/tmpcleaner.timer
+	} > "$hook_expected"
+	check_hook_fn '/dev/null symlink masks' warn_source_install
+	rm -f -- "$install_hook_root/etc/systemd/system/mask-target"
+
+	# 0-byte empty regular files preserve systemd masks for both unit files.
+	hook_clear
+	: > "$src_service"
+	: > "$src_timer"
+	{
+		hook_mask_line /etc/systemd/system/tmpcleaner.service
+		hook_mask_line /etc/systemd/system/tmpcleaner.timer
+	} > "$hook_expected"
+	check_hook_fn '0-byte regular-file masks' warn_source_install
+
+	# /usr/local/bin/tmpcleaner is never treated as a systemd mask (symlink to /dev/null or 0-byte file).
+	hook_clear
+	ln -s /dev/null "$src_bin"
+	hook_override_line /usr/local/bin/tmpcleaner > "$hook_expected"
+	check_hook_fn '/dev/null symlink wrapper' warn_source_install
+	hook_clear
+	: > "$src_bin"
+	chmod 755 -- "$src_bin"
+	check_hook_fn '0-byte executable wrapper' warn_source_install
+
+	# Symlinks to packaged files must be kept as local overrides, never suggested for removal.
+	hook_clear
+	ln -s "$pkg_bin" "$src_bin"
+	ln -s "$pkg_service" "$src_service"
+	ln -s "$pkg_timer" "$src_timer"
+	{
+		hook_override_line /usr/local/bin/tmpcleaner
+		hook_override_line /etc/systemd/system/tmpcleaner.service
+		hook_override_line /etc/systemd/system/tmpcleaner.timer
+	} > "$hook_expected"
+	check_hook_fn 'symlinks to packaged files' warn_source_install
+
+	# Symlink to a matching source service and dangling symlinks must also be kept as local overrides.
+	hook_clear
+	ln -s "$install_hook_root/missing-wrapper" "$src_bin"
+	ln -s "$hook_fixtures/src-quoted.service" "$src_service"
+	ln -s "$install_hook_root/missing-timer" "$src_timer"
+	check_hook_fn 'dangling symlinks and symlink to matching source service' warn_source_install
+
+	# Non-regular files (directories) at source-install paths must be kept as local overrides.
+	hook_clear
+	mkdir -- "$src_bin" "$src_service" "$src_timer"
+	check_hook_fn 'directories at source-install paths' warn_source_install
+
+	# Mixed state: matching wrapper, modified service override, and 0-byte timer mask.
+	hook_clear
+	install -m755 -- "$pkg_bin" "$src_bin"
+	{ cat -- "$hook_fixtures/src-quoted.service"; printf '\n[Service]\nNice=10\n'; } > "$src_service"
+	: > "$src_timer"
+	{
+		hook_override_line /etc/systemd/system/tmpcleaner.service
+		hook_mask_line /etc/systemd/system/tmpcleaner.timer
+		hook_warning_block /usr/local/bin/tmpcleaner
+	} > "$hook_expected"
+	check_hook_fn 'mixed wrapper, override, and 0-byte mask' warn_source_install
+	check_hook_fn 'mixed wrapper, override, and 0-byte mask' post_upgrade
+	{
+		printf '%s\n' "$install_expected"
+		hook_override_line /etc/systemd/system/tmpcleaner.service
+		hook_mask_line /etc/systemd/system/tmpcleaner.timer
+		hook_warning_block /usr/local/bin/tmpcleaner
+	} > "$hook_expected"
+	check_hook_fn 'mixed wrapper, override, and 0-byte mask' post_install
+
+	exit "$fail"
+) || fail=1
+rm -rf -- "$install_hook_root"
 
 # pre_remove text should match the systemctl commands in the AUR uninstall snippet.
 service_unit=$(basename "$here/tmpcleaner.service")
