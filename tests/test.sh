@@ -158,6 +158,26 @@ case "\${STAT_SHIM_FAIL:-}:\$*" in
 	# Only the socket/TMPDIR check in verify(): the in-use batch prints %n before %F.
 	verify:*"%d %i %F"*) exit 1 ;;
 	verify-silent:*"%d %i %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /; exit 1 ;;
+	verify-malformed:*"%d %i %F"*)
+		"$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /
+		if [ -n "\${STAT_SHIM_VERIFY_LINE:-}" ]; then
+			printf '%s\n' "\$STAT_SHIM_VERIFY_LINE" >&2
+		else
+			printf "stat: cannot statx '/tmp/unclosed: No such file or directory\n" >&2
+		fi
+		exit 1 ;;
+	verify-truncated:*"%d %i %F"*)
+		"$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /
+		printf '%s' "\${STAT_SHIM_VERIFY_LINE:-}" >&2
+		exit 1 ;;
+	verify-unexpected:*"%d %i %F"*)
+		"$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /
+		printf "stat: cannot statx '/tmp/unexpected-verify-path': No such file or directory\n" >&2
+		exit 1 ;;
+	verify-duplicate:*"%d %i %F"*)
+		"$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /
+		printf "stat: cannot statx '%s': No such file or directory\nstat: cannot statx '%s': No such file or directory\n" "\$STAT_SHIM_VERIFY_TARGET" "\$STAT_SHIM_VERIFY_TARGET" >&2
+		exit 1 ;;
 	verify-killed:*"%d %i %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %F %u %n\0' -- /; kill -KILL \$\$ ;;
 	# A sentinel alone cannot explain a silent nonzero exit.
 	silent:*"%n %F"*) "$(command -v stat)" -L --cached=always --printf '%d %i %n %F\0' -- /; exit 1 ;;
@@ -205,7 +225,11 @@ if [ -n "\${STAT_SHIM_VERIFY_DENY:-}" ]; then
 				case "\$arg" in
 					"\$STAT_SHIM_VERIFY_DENY"|/proc/"\${STAT_SHIM_VERIFY_WORKER:-}"/task/"\${STAT_SHIM_VERIFY_WORKER:-}"/root"\$STAT_SHIM_VERIFY_DENY")
 						if [ -z "\${STAT_SHIM_VERIFY_ROOT_ONLY:-}" ] || [ "\$arg" != "\$STAT_SHIM_VERIFY_DENY" ]; then
-							printf "stat: cannot statx '%s': %s\n" "\$arg" "\${STAT_SHIM_VERIFY_REASON:-Permission denied}" >&2
+							if [ -n "\${STAT_SHIM_VERIFY_LINE:-}" ]; then
+								printf '%s\n' "\$STAT_SHIM_VERIFY_LINE" >&2
+							else
+								printf "stat: cannot statx '%s': %s\n" "\$arg" "\${STAT_SHIM_VERIFY_REASON:-Permission denied}" >&2
+							fi
 							verify_denied=1
 							continue
 						fi ;;
@@ -6858,6 +6882,46 @@ if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -e "$fresh/worker-tmpdir/
 	echo 'FAIL: sentinel-only TMPDIR verification batch must stop strict cleanup'
 	fail=1
 fi
+# Malformed, truncated, unexpected-path, or duplicate verify() diagnostics must fail closed even in default mode.
+verify_target=$verify_task/root$fresh/worker-tmpdir
+for verify_bad in bad-header short-line unclosed-dquote unclosed-squote bad-escape trailing-escape unclosed-ansi unquoted empty-path no-colon-space empty-reason truncated unexpected duplicate; do
+	verify_fail=verify-malformed
+	verify_line=
+	case "$verify_bad" in
+		bad-header) verify_line='stat: unexpected verify error' ;;
+		short-line) verify_line='stat: cannot statx x' ;;
+		unclosed-dquote) verify_line="stat: cannot statx \"$verify_target: No such file or directory" ;;
+		unclosed-squote) verify_line="stat: cannot statx '$verify_target: No such file or directory" ;;
+		bad-escape) verify_line="stat: cannot statx \$'$verify_target\\z': No such file or directory" ;;
+		trailing-escape) verify_line="stat: cannot statx \$'$verify_target\\" ;;
+		unclosed-ansi) verify_line="stat: cannot statx \$'$verify_target: No such file or directory" ;;
+		unquoted) verify_line="stat: cannot statx $verify_target: No such file or directory" ;;
+		empty-path) verify_line="stat: cannot statx '': No such file or directory" ;;
+		no-colon-space) verify_line="stat: cannot statx '$verify_target':No such file or directory" ;;
+		empty-reason) verify_line="stat: cannot statx '$verify_target': " ;;
+		truncated)
+			verify_fail=verify-truncated
+			verify_line="stat: cannot statx '$verify_target': No such file or directory" ;;
+		unexpected) verify_fail=verify-unexpected ;;
+		duplicate) verify_fail=verify-duplicate ;;
+	esac
+	touch "$fresh/old" "$fresh/worker-tmpdir/old"
+	old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim env STAT_SHIM_FAIL="$verify_fail" STAT_SHIM_VERIFY_LINE="$verify_line" \
+		STAT_SHIM_VERIFY_TARGET="$verify_target" FIND_SHIM_ROOT="$dir" \
+		TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -e "$fresh/worker-tmpdir/old" ] || [ -e "$cfg/complete-scan.called" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk NaN' "$cfg/complete-scan.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+		! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+		echo "FAIL: malformed or unexpected verify() diagnostic must fail closed ($verify_bad)"
+		fail=1
+	fi
+done
 finish_tmpdir_verify_worker
 # A denied TMPDIR candidate whose worker exits before recheck remains routine.
 mkdir -p "$fresh/worker-tmpdir"
@@ -6878,8 +6942,23 @@ if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ -e "$fresh/worker-tmpdir/old"
 	fail=1
 fi
 finish_tmpdir_verify_worker
-# Confirmed missing TMPDIR targets (ENOENT and ENOTDIR) remain routine in strict mode.
-for vanished_tmpdir in "$fresh/missing-tmpdir" "$fresh/held/child"; do
+# Confirmed missing TMPDIR targets (ENOENT, ENOTDIR, ELOOP, ENAMETOOLONG) and
+# all GNU stat quoting styles remain routine in strict mode.
+ln -s loop "$fresh/loop"
+verify_long_component=$(printf '%0260d' 0)
+verify_ctrl_tmpdir=$(printf '%s/missing-\a\b\f\n\r\t\v-\001\177-ctrl' "$fresh")
+verify_bytes_tmpdir=$(printf '%s/missing-\303\251\377-bytes' "$fresh")
+for vanished_case in enoent enotdir double-quoted escaped-squote ansi-c-ctrl ansi-c-bytes eloop enametoolong; do
+	case "$vanished_case" in
+		enoent) vanished_tmpdir=$fresh/missing-tmpdir ;;
+		enotdir) vanished_tmpdir=$fresh/held/child ;;
+		double-quoted) vanished_tmpdir="$fresh/missing'squote: dir" ;;
+		escaped-squote) vanished_tmpdir="$fresh/missing'mixed\"quote: dir" ;;
+		ansi-c-ctrl) vanished_tmpdir=$verify_ctrl_tmpdir ;;
+		ansi-c-bytes) vanished_tmpdir=$verify_bytes_tmpdir ;;
+		eloop) vanished_tmpdir=$fresh/loop ;;
+		enametoolong) vanished_tmpdir=$fresh/$verify_long_component ;;
+	esac
 	start_tmpdir_verify_worker "$vanished_tmpdir"
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
@@ -6891,11 +6970,33 @@ for vanished_tmpdir in "$fresh/missing-tmpdir" "$fresh/held/child"; do
 	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
 		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
 		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
-		echo "FAIL: strict cleanup must tolerate a missing TMPDIR candidate ($vanished_tmpdir)"
+		echo "FAIL: strict cleanup must tolerate a missing TMPDIR candidate ($vanished_case)"
 		fail=1
 	fi
 	finish_tmpdir_verify_worker
 done
+rm -f "$fresh/loop"
+# Also cover literal characters and \\/\"/\' escapes inside $'...' plus prefixed non-statx diagnostics.
+verify_ansi_tmpdir=$fresh'/ansi-\"'"'"'x'
+start_tmpdir_verify_worker "$verify_ansi_tmpdir"
+touch "$fresh/old"
+old "$fresh/old" "$fresh/held"
+rm -f "$cfg/complete-scan.prom"
+verify_ansi_line="/usr/bin/stat: cannot stat \$'$verify_task/root$fresh"'/ansi-\\\"\'
+verify_ansi_line="${verify_ansi_line}'x': No such file or directory"
+status=0
+shim env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$verify_ansi_tmpdir" \
+	STAT_SHIM_VERIFY_LINE="$verify_ansi_line" FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
+	sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics'
+	fail=1
+fi
+finish_tmpdir_verify_worker
 rm -rf "$fresh/worker-tmpdir"
 if command -v python3 >/dev/null; then
 	(
