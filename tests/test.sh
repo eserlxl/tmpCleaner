@@ -3548,7 +3548,77 @@ for excl_arg in "$dir/nonexistent/../old.txt" "$dir/excllink/old.txt"; do
 	fi
 done
 rm -f "$dir/excllink"
-for outside_excl in /var/x /tmp/../var /tmpx /; do
+excl_sym=$(mktemp -d "$dir/excl-sym.XXXXXX")
+mkdir "$excl_sym/real"
+touch "$excl_sym/real/old.txt"
+old "$excl_sym/real/old.txt" "$excl_sym/real"
+ln -s "$excl_sym/real" "$excl_sym/link"
+ln -s /etc "$excl_sym/out"
+touch -h -d '13 hours ago' "$excl_sym/link" "$excl_sym/out"
+status=0
+excl_rules=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$excl_sym/link") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$excl_rules" | grep -Fxq "x \"$excl_sym/link\"" ||
+	printf '%s\n' "$excl_rules" | grep -Fxq "x \"$excl_sym/real\""; then
+	echo "FAIL: --print-rules --exclude-prefix on bare symlink should protect the symlink itself"
+	fail=1
+fi
+status=0
+excl_preview=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--exclude-prefix=$excl_sym/link" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$excl_preview" | grep -Fq "$excl_sym/link" ||
+	! printf '%s\n' "$excl_preview" | grep -Fq "$excl_sym/real/old.txt"; then
+	echo "FAIL: --dry-run --exclude-prefix on bare symlink should protect only the symlink itself"
+	fail=1
+fi
+status=0
+excl_rules=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$excl_sym/out") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$excl_rules" | grep -Fxq "x \"$excl_sym/out\""; then
+	echo "FAIL: --print-rules --exclude-prefix on bare outside-target symlink should protect the symlink itself"
+	fail=1
+fi
+status=0
+excl_check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$excl_sym/link" "--exclude-prefix=$excl_sym/link" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$excl_check_out" != "kept: $excl_sym/link" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	echo "FAIL: --check on bare symlink with matching --exclude-prefix should report kept"
+	fail=1
+fi
+status=0
+excl_check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$excl_sym/link/" "--exclude-prefix=$excl_sym/link" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$excl_check_out" != "would be removed: $excl_sym/link/" ] || [ -s "$cfg/check.err" ]; then
+	echo "FAIL: --check on symlink/ with bare --exclude-prefix=symlink should still report target removable"
+	fail=1
+fi
+for excl_arg in "$excl_sym/link/" "$excl_sym/link//"; do
+	status=0
+	excl_rules=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$excl_arg") || status=$?
+	if [ "$status" -ne 0 ] || ! printf '%s\n' "$excl_rules" | grep -Fxq "x \"$excl_sym/real\"" ||
+		printf '%s\n' "$excl_rules" | grep -Fxq "x \"$excl_sym/link\""; then
+		echo "FAIL: --print-rules --exclude-prefix=$excl_arg should resolve trailing slash to symlink target"
+		fail=1
+	fi
+done
+status=0
+excl_preview=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--exclude-prefix=$excl_sym/link/" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$excl_preview" | grep -Fq "$excl_sym/real" ||
+	! printf '%s\n' "$excl_preview" | grep -Fq "$dir/old.txt"; then
+	echo "FAIL: --dry-run --exclude-prefix with trailing slash on symlink should protect target and still announce unrelated entries"
+	fail=1
+fi
+status=0
+excl_check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$excl_sym/link/" "--exclude-prefix=$excl_sym/link/" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$excl_check_out" != "kept: $excl_sym/link/" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	echo "FAIL: --check on symlink/ with matching --exclude-prefix=symlink/ should report kept"
+	fail=1
+fi
+status=0
+excl_check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$excl_sym/real/old.txt" "--exclude-prefix=$excl_sym/link/" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$excl_check_out" != "kept: $excl_sym/real/old.txt" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	echo "FAIL: --check on file under target with --exclude-prefix=symlink/ should report kept"
+	fail=1
+fi
+for outside_excl in /var/x /tmp/../var /tmpx / "$excl_sym/out/" "$excl_sym/out//"; do
 	for mode in --print-rules --dry-run clean --check; do
 		expected_status=1
 		case "$mode" in
@@ -3558,13 +3628,14 @@ for outside_excl in /var/x /tmp/../var /tmpx /; do
 		esac
 		status=0
 		outside_err=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" "--exclude-prefix=$outside_excl" 2>&1 >/dev/null) || status=$?
-		if [ "$status" -ne "$expected_status" ] || [ ! -e "$dir/old.txt" ] ||
+		if [ "$status" -ne "$expected_status" ] || [ ! -e "$dir/old.txt" ] || [ ! -e "$excl_sym/real/old.txt" ] ||
 			[ "$outside_err" != "tmpcleaner: --exclude-prefix must be under /tmp: $outside_excl" ]; then
 			echo "FAIL: $mode --exclude-prefix=$outside_excl should be rejected with exit $expected_status before cleaning (got $status: $outside_err)"
 			fail=1
 		fi
 	done
 done
+rm -rf "$excl_sym"
 status=0
 print_tmp_rules=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules --exclude-prefix=/tmp/ 2>&1) || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\n' "$print_tmp_rules" | grep -Fxq 'x "/tmp"'; then
@@ -4674,8 +4745,67 @@ if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/plain" ] ||
 	echo "FAIL: --check should report a path listed in --exclude-from0 as explicitly excluded"
 	fail=1
 fi
+mkdir "$from0/real"
+touch "$from0/real/old.txt"
+old "$from0/real/old.txt" "$from0/real"
+ln -s "$from0/real" "$from0/link"
+ln -s /etc "$from0/out"
+touch -h -d '13 hours ago' "$from0/link" "$from0/out"
+printf '%s\0' "$from0/link" > "$cfg/from0.sym"
+status=0
+from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/from0.sym") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/link\"" ||
+	printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/real\""; then
+	echo "FAIL: --print-rules --exclude-from0 on bare symlink should protect the symlink itself"
+	fail=1
+fi
+status=0
+from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run "--exclude-from0=$cfg/from0.sym" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$from0_out" | grep -Fq "$from0/link" ||
+	! printf '%s\n' "$from0_out" | grep -Fq "$from0/real/old.txt"; then
+	echo "FAIL: --dry-run --exclude-from0 on bare symlink should protect only the symlink itself"
+	fail=1
+fi
+printf '%s\0' "$from0/link/" > "$cfg/from0.sym"
+status=0
+from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/from0.sym") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/real\"" ||
+	printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/link\""; then
+	echo "FAIL: --print-rules --exclude-from0 with trailing slash on symlink should resolve to symlink target"
+	fail=1
+fi
+status=0
+from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run "--exclude-from0=$cfg/from0.sym" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || printf '%s\n' "$from0_out" | grep -Fq "$from0/real" ||
+	! printf '%s\n' "$from0_out" | grep -Fq "$from0/gone"; then
+	echo "FAIL: --dry-run --exclude-from0 with trailing slash on symlink should protect target and still announce unrelated entries"
+	fail=1
+fi
+status=0
+from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check "$from0/link/" "--exclude-from0=$cfg/from0.sym" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/link/" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	echo "FAIL: --check on symlink/ with matching --exclude-from0 trailing-slash entry should report kept"
+	fail=1
+fi
+status=0
+printf '%s\0' "$from0/link/" "$from0/real/old.txt" "$from0/gone" |
+	TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check0 "--exclude-from0=$cfg/from0.sym" \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'kept\0%s\0kept\0%s\0removed\0%s\0' "$from0/link/" "$from0/real/old.txt" "$from0/gone" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo "FAIL: --check0 with --exclude-from0 trailing-slash symlink entry should keep target and leave unrelated entries removable"
+	fail=1
+fi
+status=0
+from0_out=$(printf '%s\0' "$from0/link/" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-rules --exclude-from0=-) || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/real\"" ||
+	printf '%s\n' "$from0_out" | grep -Fxq "x \"$from0/link\""; then
+	echo "FAIL: --print-rules --exclude-from0=- with trailing slash on symlink should resolve to symlink target"
+	fail=1
+fi
 mkdir "$cfg/from0.dir"
-for from0_case in relative relative-control outside outside-control unterminated newline missing directory; do
+for from0_case in relative relative-control outside outside-control outside-symlink-slash unterminated newline missing directory; do
 	from0_file=$cfg/from0.bad
 	case "$from0_case" in
 		relative)
@@ -4693,6 +4823,10 @@ for from0_case in relative relative-control outside outside-control unterminated
 		outside-control)
 			printf '/var/\033[2J\0' > "$from0_file"
 			expected_err='tmpcleaner: --exclude-from0 must be under /tmp: /var/?[2J'
+			;;
+		outside-symlink-slash)
+			printf '%s\0' "$from0/plain" "$from0/out/" > "$from0_file"
+			expected_err="tmpcleaner: --exclude-from0 must be under /tmp: $from0/out/"
 			;;
 		unterminated)
 			printf '%s\0%s' "$from0/plain" "$from0/a b" > "$from0_file"
@@ -4730,6 +4864,7 @@ b" > "$from0_file"
 		fi
 	done
 done
+rm -rf "$from0/real" "$from0/link" "$from0/out" "$cfg/from0.sym"
 status=0
 from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --dry-run --exclude-from0=- 2>&1) || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\n' "$from0_out" | grep -Fq "$from0/gone" ||

@@ -530,11 +530,11 @@ printf '' > "$scratch/excludes" || exit "$errstatus"
 include_prefixes=
 add_exclusion() {
 	path=$2
-	while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do path=${path%/}; done
 	excl_shown=$(printf '%s' "$path" | LC_ALL=C tr '\001-\037\177' '[?*]') || exit "$errstatus"
+	# Resolve a trailing slash, "." or ".." through symlinks; keep a bare final component literal.
 	base=${path##*/}
 	case "$base" in
-		.|..) parent=$path base= ;;
+		''|.|..) parent=$path base= ;;
 		*) parent=${path%/*} ;;
 	esac
 	excl=$(realpath -m -- "${parent:-/}" 2>/dev/null && printf x) || {
