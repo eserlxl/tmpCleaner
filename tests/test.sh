@@ -165,6 +165,7 @@ case "\${STAT_SHIM_FAIL:-}:\$*" in
 esac
 case "\$*" in
 	*"%n %F"*) [ -z "\${STAT_SHIM_INUSE_DELAY:-}" ] || sleep "\$STAT_SHIM_INUSE_DELAY" ;;
+	*"%d %i %F %u %n"*) [ -z "\${STAT_SHIM_VERIFY_LOG:-}" ] || printf '%s\0' "\$@" >> "\$STAT_SHIM_VERIFY_LOG" ;;
 esac
 if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
 	worker_task=/proc/\$STAT_SHIM_WORKER/task/\$STAT_SHIM_WORKER
@@ -725,37 +726,64 @@ else
 fi
 
 # A socket bound before chroot still has its name outside the new root. Its
-# mount namespace is private; a child that dropped the socket stays unconfined.
+# mount namespace is private; two chrooted processes share the listener while a
+# separate child that dropped it stays unconfined for pathname lookup.
 chrootsock_running=0
 if command -v python3 >/dev/null && unshare -rmn true 2>/dev/null; then
 	mkdir "$dir/sockjail"
+	rm -f "$cfg/chrootsock.pids" "$cfg/chrootsock.pids.tmp"
 	unshare -rmn python3 -c '
 import os, signal, socket, sys, time
 sock = socket.socket(socket.AF_UNIX)
 sock.bind(sys.argv[1])
 sock.listen()
 parent = os.getpid()
-if os.fork() == 0:
+r, w = os.pipe()
+lookup = os.fork()
+if lookup == 0:
+    os.close(r)
     sock.close()
+    os.close(w)
     while os.getppid() == parent:
         time.sleep(0.1)
     sys.exit()
+os.close(w)
+os.read(r, 1)
+os.close(r)
+peer = os.fork()
+if peer == 0:
+    os.chroot(sys.argv[2])
+    os.chdir("/")
+    while os.getppid() == parent:
+        time.sleep(0.1)
+    sys.exit()
+tmp = sys.argv[3] + ".tmp"
+with open(tmp, "w") as out:
+    out.write(f"{peer} {lookup}\n")
+os.replace(tmp, sys.argv[3])
 os.chroot(sys.argv[2])
 os.chdir("/")
 signal.pause()
-' "$dir/chrootsock" "$dir/sockjail" &
+' "$dir/chrootsock" "$dir/sockjail" "$cfg/chrootsock.pids" &
 	chrootsock_pid=$!
 	pids="$pids $chrootsock_pid"
 	waited=0
-	until [ -S "$dir/chrootsock" ] && \
-	      [ "$(readlink "/proc/$chrootsock_pid/root" 2>/dev/null)" = "$dir/sockjail" ]; do
+	chrootsock_peer_pid=
+	chrootsock_lookup_pid=
+	until [ -S "$dir/chrootsock" ] && [ -s "$cfg/chrootsock.pids" ] &&
+	      read -r chrootsock_peer_pid chrootsock_lookup_pid < "$cfg/chrootsock.pids" &&
+	      [ -n "$chrootsock_peer_pid" ] && [ -n "$chrootsock_lookup_pid" ] &&
+	      [ "$(readlink "/proc/$chrootsock_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
+	      [ "$(readlink "/proc/$chrootsock_peer_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
+	      [ "$(readlink "/proc/$chrootsock_lookup_pid/root" 2>/dev/null)" = / ]; do
 		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the chrooted socket holder"
+			echo "FAIL: timed out waiting for the chrooted socket holders"
 			exit 1
 		fi
 		waited=$((waited + 1))
 		sleep 0.1
 	done
+	rm -f "$cfg/chrootsock.pids"
 	old "$dir/chrootsock"
 	chrootsock_running=1
 else
@@ -1719,6 +1747,50 @@ else
 	echo 'SKIP: shared socket holders (python3 is unavailable)'
 fi
 rm -rf "$raw_root" "$cfg/raw-tmp"
+
+# Two chrooted holders sharing a listener need an unconfined process to resolve
+# its pathname; report both holders once without the lookup process and stat
+# the fallback path only once.
+if [ "$chrootsock_running" = 1 ]; then
+	rm -f "$cfg/chrootsock.holders" "$cfg/chrootsock.err" "$cfg/chrootsock.stat"
+	status=0
+	TMPCLEANER_CONF=$conf FIND_SHIM_ROOT=$dir STAT_SHIM_VERIFY_LOG=$cfg/chrootsock.stat \
+		sh "$here/tmpcleaner" --print-holders0 > "$cfg/chrootsock.holders" 2> "$cfg/chrootsock.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/chrootsock.err" ] ||
+		! python3 - "$cfg/chrootsock.holders" "$cfg/chrootsock.stat" "$dir/chrootsock" \
+			"$chrootsock_pid" "$chrootsock_peer_pid" "$chrootsock_lookup_pid" <<'PY'
+import os, sys
+holders_file, stat_file, sock, holder1, holder2, lookup = sys.argv[1:]
+with open(holders_file, "rb") as fh:
+    raw = fh.read()
+if not raw.endswith(b"\0"):
+    sys.exit("missing trailing NUL in --print-holders0 output")
+fields = raw[:-1].split(b"\0")
+if len(fields) % 2 != 0:
+    sys.exit("odd number of NUL fields in --print-holders0 output")
+records = [pids.split() for name, pids in zip(fields[::2], fields[1::2])
+           if name == os.fsencode(sock)]
+expected = sorted((int(holder1), int(holder2)))
+if len(records) != 1:
+    sys.exit(f"{sock}: expected one record, got {records}")
+pids = [int(pid) for pid in records[0]]
+if int(lookup) in pids:
+    sys.exit(f"{sock}: lookup helper PID {lookup} appeared in holders {pids}")
+if len(pids) != len(set(pids)) or sorted(pids) != expected:
+    sys.exit(f"{sock}: expected holder PIDs {expected} once each, got {pids}")
+with open(stat_file, "rb") as fh:
+    stat_args = fh.read().split(b"\0")
+fallback = os.fsencode(f"/proc/{lookup}/task/{lookup}/root{sock}")
+lookups = stat_args.count(fallback)
+if lookups != 1:
+    sys.exit(f"{sock}: expected 1 fallback stat of {fallback!r}, got {lookups}")
+PY
+	then
+		echo 'FAIL: --print-holders0 must report both chrooted holders once, omit the lookup helper, and deduplicate fallback stat'
+		fail=1
+	fi
+	rm -f "$cfg/chrootsock.holders" "$cfg/chrootsock.err" "$cfg/chrootsock.stat"
+fi
 
 # CLONE_THREAD without CLONE_FILES or CLONE_FS gives the worker its own
 # descriptors and cwd. The shared file is open before the worker starts.
@@ -5254,7 +5326,13 @@ if [ "$chrootsock_running" = 1 ]; then
 	check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/chrootsock" 2>"$cfg/check.err") || status=$?
 	check_err=$(cat "$cfg/check.err")
 	rm -f "$cfg/check.err"
-	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/chrootsock" ] || [ "$check_err" != "tmpcleaner: in use by a running process: PID $chrootsock_pid (python3)" ] || [ ! -e "$dir/chrootsock" ]; then
+	case "$check_err" in
+		"tmpcleaner: in use by a running process: PID $chrootsock_pid (python3), PID $chrootsock_peer_pid (python3)"|\
+		"tmpcleaner: in use by a running process: PID $chrootsock_peer_pid (python3), PID $chrootsock_pid (python3)")
+			check_err_ok=1 ;;
+		*) check_err_ok=0 ;;
+	esac
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/chrootsock" ] || [ "$check_err_ok" != 1 ] || [ ! -e "$dir/chrootsock" ]; then
 		echo "FAIL: --check should explain a chrooted socket without deleting it"
 		fail=1
 	fi

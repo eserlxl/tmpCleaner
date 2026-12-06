@@ -1064,8 +1064,8 @@ in_use() {
 			RS = saved
 			return readable && got == 0
 		}
-		function verify_tmpdirs(batch, batch_task, queued, args, outcome, i) {
-			if (!verify(batch, queued, args, "directory", outcome)) return
+		function verify_tmpdirs(batch, batch_task, queued, args, outcome, matched, i) {
+			if (!verify(batch, queued, args, "directory", outcome, matched)) return
 			for (i = 1; i <= queued; i++)
 				if (outcome[batch[i]] == "denied") unreadable[batch_task[i]] = 1
 		}
@@ -1125,12 +1125,13 @@ in_use() {
 			}
 			if (!failed && queued) verify_tmpdirs(batch, batch_task, queued, args)
 		}
-		function merge_outcomes(batch, queued, outcome, merged, i, path, state) {
+		function merge_outcomes(batch, queued, outcome, merged, matched, merged_inodes, i, path, state) {
 			for (i = 1; i <= queued; i++) {
 				path = batch[i]
 				state = outcome[path]
 				if (state == "ok" || !(path in merged) || (state == "denied" && merged[path] != "ok"))
 					merged[path] = state
+				if (path in matched) merged_inodes[path] = matched[path]
 			}
 		}
 		# systemd-tmpfiles keeps only the sockets of its own network namespace;
@@ -1139,7 +1140,7 @@ in_use() {
 		# name before it. Resolve absolute names as each holder sees them
 		# (one view per mount namespace and root). A forged record can only
 		# keep a real socket on /tmp.
-		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields) {
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, matched, sock_inode, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields) {
 			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
@@ -1178,7 +1179,6 @@ in_use() {
 				count = split(real ? holders[inode[k]] : task, who, " ")
 				for (h = 1; h <= count; h++) {
 					path = who[h] "/root" name[k]
-					if (real) path_holder[path] = group_pid(who[h])
 					batch[++queued] = path
 					args = args " " quote(path)
 					ns = namespace[who[h]]
@@ -1210,15 +1210,14 @@ in_use() {
 						if (!((inode[k], ns) in unviewed)) {
 							unviewed[inode[k], ns] = 1
 							if (unconf_path != path) {
-								if (real && !(unconf_path in path_holder)) path_holder[unconf_path] = group_pid(who[h])
 								batch[++queued] = unconf_path
 								args = args " " quote(unconf_path)
 							}
 						}
 					}
 					if (queued >= 200) {
-						if (!verify(batch, queued, args, "socket", outcome)) return 1
-						merge_outcomes(batch, queued, outcome, sock_outcome)
+						if (!verify(batch, queued, args, "socket", outcome, matched)) return 1
+						merge_outcomes(batch, queued, outcome, sock_outcome, matched, sock_inode)
 						delete batch
 						args = ""
 						queued = 0
@@ -1226,11 +1225,12 @@ in_use() {
 				}
 			}
 			if (!failed && queued) {
-				if (!verify(batch, queued, args, "socket", outcome)) return 1
-				merge_outcomes(batch, queued, outcome, sock_outcome)
+				if (!verify(batch, queued, args, "socket", outcome, matched)) return 1
+				merge_outcomes(batch, queued, outcome, sock_outcome, matched, sock_inode)
 			}
 			if (failed) return 1
 			for (i = 1; i <= nchecks; i++) {
+				if (chk_path[i] in sock_inode) want(sock_inode[chk_path[i]], group_pid(chk_task[i]))
 				st = sock_outcome[chk_path[i]]
 				v = chk_view[i]
 				if (st == "ok") view_ok[v] = 1
@@ -1272,8 +1272,9 @@ in_use() {
 		# args (one stat for many: a process per name would cost seconds).
 		# Distinguish confirmed missing targets, access failures, and unexplained
 		# batch failures so a truncated stat cannot pass as an empty result.
-		function verify(batch, queued, args, type, outcome, cmd, err_file, line, saved, ok, got, egot, status, close_rc, bad_output, seen_total, err_total, err_bad, i, path, reason, id, parsed, expected, seen, err_seen, missing_seen, denied_seen) {
+		function verify(batch, queued, args, type, outcome, matched, cmd, err_file, line, saved, ok, got, egot, status, close_rc, bad_output, seen_total, err_total, err_bad, i, path, reason, id, parsed, expected, seen, err_seen, missing_seen, denied_seen) {
 			delete outcome
+			delete matched
 			if (!queued) return 1
 			for (i = 1; i <= queued; i++) expected[batch[i]]++
 			err_file = ENVIRON["VERIFY_ERRORS"]
@@ -1304,8 +1305,10 @@ in_use() {
 				seen[path]++
 				seen_total++
 				if (id[1] == tmpdev && id[3] == type) {
-					if (type != "directory" || ((path in path_uid) && id[4] == path_uid[path]))
-						want(id[2], path_holder[path])
+					if (type != "directory" || ((path in path_uid) && id[4] == path_uid[path])) {
+						want(id[2], type == "directory" ? path_holder[path] : "")
+						matched[path] = id[2]
+					}
 				}
 			}
 			status = close(cmd)
