@@ -439,8 +439,9 @@ case "\$*" in
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
 # The aged X tests exercise real keep-only probes unless the caller explicitly
-# substitutes a cleanup status (as for fixtures outside /tmp).
-if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ]; then
+# substitutes a cleanup status or post-cleanup hook (as for fixtures outside /tmp).
+if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ] &&
+	[ -z "\${CLEAN_SHIM_POST_STATUS:-}" ] && [ -z "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
@@ -6310,7 +6311,6 @@ snapshot_ancestor=$summary_root/search
 snapshot_root=$snapshot_ancestor/parent/root
 mkdir -p "$snapshot_root"
 printf 'kept' > "$snapshot_root/kept"
-printf 'd %s - - - amM:12h\n' "$snapshot_root" > "$cfg/snapshot-root.conf"
 set --
 chmod a-x "$snapshot_ancestor"
 if [ -d "$snapshot_root" ]; then
@@ -6319,37 +6319,126 @@ if [ -d "$snapshot_root" ]; then
 fi
 chmod u+x "$snapshot_ancestor"
 if can_execute "$@" true; then
-	for backend_status in 0 42; do
-		expected_failure=null
-		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+	for snapshot_type in d x X; do
+		printf '%s %s - - - amM:12h\n' "$snapshot_type" "$snapshot_root" > "$cfg/snapshot-root.conf"
+		for backend_status in 0 42; do
+			expected_failure=null
+			[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+			old "$snapshot_root/old"
+			status=0
+			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_POST_STATUS=$backend_status \
+				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+			chmod u+x "$snapshot_ancestor"
+			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/kept" ] ||
+				[ -e "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+				! summary_metrics_ok 0 0 0 0; then
+				echo "FAIL: losing search permission above a $snapshot_type snapshot root must withhold removals and preserve status $backend_status"
+				fail=1
+			fi
+		done
+		# Revoking search on the parent itself prevents find from looking up the root.
 		old "$snapshot_root/old"
 		status=0
-		CLEAN_SHIM_POST_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_POST_STATUS=$backend_status \
-			TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_NO_SEARCH=${snapshot_root%/*} CLEAN_SHIM_POST_STATUS=0 \
+			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" --print-removable0 \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod u+x "${snapshot_root%/*}"
+		if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/old" ] ||
+			! grep -Fq 'snapshot after the preview is incomplete' "$cfg/summary.err"; then
+			echo "FAIL: losing search permission on the $snapshot_type root parent must withhold the removable preview"
+			fail=1
+		fi
+		[ "$snapshot_type" != d ] || continue
+		# Standalone aged x and X roots behind an inaccessible ancestor or parent
+		# must still reach snapshot completeness checks instead of being discarded.
+		for denied_dir in "$snapshot_ancestor" "${snapshot_root%/*}"; do
+			old "$snapshot_root/old"
+			chmod a-x "$denied_dir"
+			status=0
+			CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+				"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+			chmod u+x "$denied_dir"
+			if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/old" ] ||
+				! grep -Fq 'snapshot before the preview is incomplete' "$cfg/summary.err"; then
+				echo "FAIL: inaccessible standalone $snapshot_type root must fail --print-removable0 ($denied_dir)"
+				fail=1
+			fi
+		done
+		for backend_status in 0 42; do
+			expected_failure=null
+			[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+			old "$snapshot_root/old"
+			chmod a-x "$snapshot_ancestor"
+			status=0
+			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
+				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
+				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+			chmod u+x "$snapshot_ancestor"
+			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/kept" ] ||
+				[ ! -f "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+				! summary_metrics_ok 0 0 0 0; then
+				echo "FAIL: inaccessible standalone $snapshot_type root must report unavailable counts and preserve status $backend_status"
+				fail=1
+			fi
+		done
+		chmod a-x "$snapshot_ancestor"
+		status=0
+		CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
+			TMPCLEANER_LIST=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		chmod u+x "$snapshot_ancestor"
-		if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/kept" ] ||
-			[ -e "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
-			! summary_metrics_ok 0 0 0 0; then
-			echo "FAIL: losing search permission above a snapshot root must withhold removals and preserve status $backend_status"
+		if [ "$status" -ne 42 ] || [ -s "$cfg/summary.out" ] ||
+			! grep -Fxq 'tmpcleaner: removal list withheld: both cleanup walks were incomplete' "$cfg/summary.err" ||
+			! summary_ok 42 '"backend"' 0 0 0 false || ! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: inaccessible standalone $snapshot_type root must mark both walks incomplete on status 42"
+			fail=1
+		fi
+		# A final symlink pointing into the inaccessible tree is confirmed as a symlink and ignored.
+		ln -s "$snapshot_root" "$summary_root/x-link"
+		printf '%s %s - - - amM:12h\n' "$snapshot_type" "$summary_root/x-link" > "$cfg/snapshot-root.conf"
+		chmod a-x "$snapshot_ancestor"
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		chmod u+x "$snapshot_ancestor"
+		rm -f "$summary_root/x-link"
+		if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ]; then
+			echo "FAIL: final symlink standalone $snapshot_type target must remain harmless even when its target is inaccessible"
 			fail=1
 		fi
 	done
-	# Revoking search on the parent itself prevents find from looking up the root.
-	old "$snapshot_root/old"
-	status=0
-	CLEAN_SHIM_POST_NO_SEARCH=${snapshot_root%/*} CLEAN_SHIM_POST_STATUS=0 TMPCLEANER_CONF=$cfg/snapshot-root.conf \
-		"$@" sh "$here/tmpcleaner" --print-removable0 > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
-	chmod u+x "${snapshot_root%/*}"
-	if [ "$status" -ne 1 ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/old" ] ||
-		! grep -Fq 'snapshot after the preview is incomplete' "$cfg/summary.err"; then
-		echo 'FAIL: losing search permission on the root parent must withhold the removable preview'
-		fail=1
-	fi
 else
 	echo 'SKIP: snapshot search permission loss (cannot drop DAC capabilities)'
 fi
+# Confirmed missing, non-directory, and final-symlink standalone x/X targets remain harmless.
+for snapshot_type in x X; do
+	printf 'file' > "$snapshot_root/non-dir"
+	ln -s "$snapshot_root" "$snapshot_root/link"
+	printf '%s %s - - - amM:12h\n' \
+		"$snapshot_type" "$snapshot_root/missing/child" \
+		"$snapshot_type" "$snapshot_root/kept/child" \
+		"$snapshot_type" "$snapshot_root/non-dir" \
+		"$snapshot_type" "$snapshot_root/link" > "$cfg/snapshot-root.conf"
+	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-root.conf sh "$here/tmpcleaner" --print-removable0 \
+		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ]; then
+		echo "FAIL: confirmed missing, non-directory, or final-symlink $snapshot_type targets must remain harmless in preview"
+		fail=1
+	fi
+	for skipped_target in "$snapshot_root/non-dir" "$snapshot_root/link"; do
+		if ! CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_UNLINK="$skipped_target" TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
+			sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ] ||
+			[ -e "$skipped_target" ] || [ -L "$skipped_target" ] ||
+			! summary_ok 0 null 0 0 0 true || ! summary_metrics_ok 0 0 0 1; then
+			echo "FAIL: confirmed missing, non-directory, or final-symlink $snapshot_type targets must remain harmless in cleanup"
+			fail=1
+		fi
+	done
+done
 # A missing parent and a file root unlinked between walks both allow a complete count.
 printf 'r %s\n' "$snapshot_root/missing/child" "$snapshot_root/kept" > "$cfg/snapshot-root.conf"
 if ! CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \

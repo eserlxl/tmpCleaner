@@ -1922,10 +1922,24 @@ filter_rules() {
 		function record_root(root, rule) {
 			printf "%s%c%s%c", root, 0, rule, 0 > walk_roots
 		}
-		function record_x_root(root, pattern, kind) {
+		function record_x_root(root, pattern, kind, cmd, saved, got, line, out, lines, status) {
 			# tmpfiles walks directories and skips final symlinks.
+			# Only skip confirmed missing, non-directory, or final-symlink targets;
+			# indeterminate lookups must still reach snapshot() for completeness checks.
 			if (kind == "") {
-				if (system("test -d " quote(root) " && test ! -L " quote(root)) != 0) return
+				cmd = "LC_ALL=C stat -c %F -- " quote(root) " 2>&1"
+				saved = RS; RS = "\n"
+				lines = 0; out = ""
+				while ((got = (cmd | getline line)) > 0) {
+					if (++lines == 1) out = line
+				}
+				status = close(cmd); RS = saved
+				if (status == 0 && got == 0 && lines == 1 && out != "") {
+					if (out != "directory") return
+				} else if (status == 1 && got == 0 && lines == 1 &&
+					(out ~ /: No such file or directory$/ || out ~ /: Not a directory$/)) {
+					return
+				}
 			} else if (kind != "d") return
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
