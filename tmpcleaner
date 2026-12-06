@@ -814,15 +814,6 @@ elif [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE" >&2
 fi
 
-control_escapes=$(
-	control=1
-	while [ "$control" -le 31 ]; do
-		printf 's/\\d%03d/\\\\x%02x/g\n' "$control" "$control"
-		control=$((control + 1))
-	done
-	printf 's/\\d127/\\\\x7f/g\n'
-)
-
 # Without /proc no in-use file could be protected.
 [ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
 
@@ -1505,9 +1496,17 @@ in_use() {
 
 x_rule_paths() {
 	path_form=$1
-	shift
-	WARN_TAG=$warn_tag LC_ALL=C awk -v form="$path_form" '
-		BEGIN { RS = ORS = "\0"; path_max = 4096 }
+	out_sep=$2
+	shift 2
+	WARN_TAG=$warn_tag LC_ALL=C awk -v form="$path_form" -v ORS="$out_sep" '
+		BEGIN {
+			RS = "\0"
+			path_max = 4096
+			if (form == "rule") {
+				for (i = 1; i <= 31; i++) controls[sprintf("%c", i)] = sprintf("\\x%02x", i)
+				controls["\177"] = "\\x7f"
+			}
+		}
 		{
 			path = $0
 			if (length(path) >= path_max) {
@@ -1529,24 +1528,32 @@ x_rule_paths() {
 				gsub(/[\001-\037\177]/, "?", shown)
 				printf "%stmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor %s\n", ENVIRON["WARN_TAG"], shown > "/dev/stderr"
 			}
-			print (form == "literal" ? path : pattern)
+			if (form == "literal") {
+				print path
+			} else if (form == "rule") {
+				# Even four bytes per pattern byte keep the quoted rule within the 1 MiB line limit.
+				gsub(/["\\]/, "\\\\&", pattern)
+				gsub(/%/, "%%", pattern)
+				while (match(pattern, /[\001-\037\177]/)) {
+					pos = RSTART
+					pattern = substr(pattern, 1, pos - 1) controls[substr(pattern, pos, 1)] substr(pattern, pos + 1)
+				}
+				print "x \"" pattern "\""
+			} else {
+				print pattern
+			}
 		}' "$@"
 }
 
 escape_x_rules() {
-	x_rule_paths glob "$@" > "$scratch/globs" || return 1
-	# Even four bytes per pattern byte keep the quoted rule within the 1 MiB line limit.
-	LC_ALL=C sed -z -e 's/[\\"]/\\&/g' -e "$control_escapes" -e 's/%/%%/g' -e 's/.*/x "&"/' "$scratch/globs"
+	x_rule_paths rule "$@"
 }
 
 build_excl() {
 	# Sort the effective paths so a shared ancestor produces just one rule.
-	x_rule_paths literal "$scratch/inuse" "$scratch/markers" "$scratch/scratch-paths" "$1" > "$scratch/ancestors" || return 1
+	x_rule_paths literal '\0' "$scratch/inuse" "$scratch/markers" "$scratch/scratch-paths" "$1" > "$scratch/ancestors" || return 1
 	LC_ALL=C sort -zu -T "$scratch" "$scratch/ancestors" > "$2" || return 1
-	# Without pipefail a pipe would report only tr's status and hide a failed sed.
-	escape_x_rules "$2" > "$3.z" || return 1
-	tr '\0' '\n' < "$3.z" > "$3" || return 1
-	rm -f "$3.z"
+	escape_x_rules '\n' "$2" > "$3" || return 1
 }
 
 # Resolve the same temporary-directory specifier for package selection, cleanup scope, and --check.
@@ -1797,8 +1804,8 @@ rules() {
 	# new rule. tmpfiles treats a path with * ? [ as a glob: there, escape the
 	# glob characters, or a file named "*" would exclude all of /tmp. Then
 	# C-escape \ " and all control bytes for the quoted field and double % (specifier).
-	# LC_ALL=C: names are bytes, not text. In a UTF-8 locale "." skips invalid
-	# bytes, so a name holding one would leave its rule half quoted.
+	# LC_ALL=C: names are bytes, not text. In a UTF-8 locale length() and
+	# regexes operate on characters and can mishandle invalid UTF-8 bytes.
 	[ -z "$check$export_holders" ] || holders_file=$scratch/holders
 	if [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then
 		scan_started=''
@@ -3406,7 +3413,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		if (close(comments) != 0 || close(paths) != 0) exit 1
 	}
 	' "$scratch/before" "$scratch/after-preview" 'RS=\n' "$scratch/preview" &&
-		escape_x_rules "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
+		escape_x_rules '\0' "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
 		COMMENTS=$scratch/suggest-comments RULES=$scratch/suggest-rules LC_ALL=C awk '
 			BEGIN {
 				RS = "\0"

@@ -543,6 +543,9 @@ case "\$1" in
 		fi ;;
 esac
 case "\$*" in
+	*'-v form=rule '*)
+		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != 1 ] || exit 1
+		case "\$*" in */suggest-paths*) [ "\${AWK_SHIM_ESCAPE_FAIL:-}" != suggest ] || exit 1 ;; esac ;;
 	*'scan_age = int(finish * 100'*)
 		[ -z "\${SCAN_AGE_SHIM_FAIL:-}" ] || exit 1 ;;
 	*'elapsed = finish - start'*)
@@ -552,13 +555,6 @@ case "\$*" in
 esac
 exec "$(command -v awk)" "\$@"
 SHIM
-cat > "$shimdir/sed" <<SHIM
-#!/bin/sh
-case "\$*" in
-	*'s/.*/x "&"/'*) [ -z "\${SED_SHIM_ESCAPE_FAIL:-}" ] || exit 1 ;;
-esac
-exec "$(command -v sed)" "\$@"
-SHIM
 cat > "$shimdir/realpath" <<SHIM
 #!/bin/sh
 if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
@@ -566,7 +562,7 @@ if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
 fi
 exec "$(command -v realpath)" "\$@"
 SHIM
-chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath" "$shimdir/sed"
+chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/awk" "$shimdir/realpath"
 dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
@@ -4522,23 +4518,106 @@ for ctrl_mode in check0 check; do
 	fi
 done
 # A failed escape step must stop the run instead of dropping every protection.
-printf 'x\n' > "$dir/sedfail.txt"
-old "$dir/sedfail.txt"
-for sedfail_mode in rules real; do
-	case "$sedfail_mode" in
+printf 'x\n' > "$dir/escapefail.txt"
+old "$dir/escapefail.txt"
+for escapefail_mode in rules real; do
+	case "$escapefail_mode" in
 		rules) set -- --print-rules ;;
 		real) set -- ;;
 	esac
 	status=0
-	SED_SHIM_ESCAPE_FAIL=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" "--exclude-prefix=$dir/sedfail.txt" \
-		> "$cfg/sedfail.out" 2> "$cfg/sedfail.err" || status=$?
-	if [ "$status" -ne 1 ] || [ -s "$cfg/sedfail.out" ] || [ ! -e "$dir/sedfail.txt" ] ||
-		! grep -Fq 'nothing was removed' "$cfg/sedfail.err"; then
-		echo "FAIL: a failed exclusion escape must stop $sedfail_mode before cleaning"
+	AWK_SHIM_ESCAPE_FAIL=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" "--exclude-prefix=$dir/escapefail.txt" \
+		> "$cfg/escapefail.out" 2> "$cfg/escapefail.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefail.txt" ] ||
+		! grep -Fq 'nothing was removed' "$cfg/escapefail.err"; then
+		echo "FAIL: a failed exclusion escape must stop $escapefail_mode before cleaning"
 		fail=1
 	fi
 done
-rm -f "$dir/sedfail.txt" "$cfg/sedfail.out" "$cfg/sedfail.err"
+status=0
+AWK_SHIM_ESCAPE_FAIL=suggest TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --suggest-exclusions \
+	> "$cfg/escapefail.out" 2> "$cfg/escapefail.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefail.txt" ] ||
+	! grep -Fq 'cannot generate exclusion suggestions' "$cfg/escapefail.err"; then
+	echo 'FAIL: a failed exclusion escape must stop --suggest-exclusions cleanly'
+	fail=1
+fi
+rm -f "$dir/escapefail.txt" "$cfg/escapefail.out" "$cfg/escapefail.err"
+# Exclusion formatting must emit escaped x rules directly in awk without invoking sed or tr.
+escape_root=$(mktemp -d "$dir/escape-direct.XXXXXX")
+escape_tools=$cfg/escape-tools
+mkdir "$escape_tools"
+for escape_tool in sed tr; do
+	cat > "$escape_tools/$escape_tool" <<'SHIM'
+#!/bin/sh
+: > "$ESCAPE_SHIM_MARKER"
+exit 1
+SHIM
+	chmod +x "$escape_tools/$escape_tool"
+done
+escape_byte=$(printf '\377')
+escape_ctrl=$(printf '\001\t\n\r\177\377')
+escape_sug_ctrl=$(printf '\001\t\177\377')
+escape_held="$escape_root/g[a]*?\"\\p%c$escape_ctrl"
+escape_close="$escape_root/close]only"
+escape_decoy="$escape_root/ga"
+escape_sug="$escape_root/s[a]*?\"\\p%c$escape_sug_ctrl"
+escape_part=$(printf '%0200d' 0 | sed 's/00/%]/g')
+escape_overlong_tree=$escape_root/deep
+escape_level=0
+while [ "$escape_level" -lt 14 ]; do
+	escape_overlong_tree=$escape_overlong_tree/$escape_part
+	escape_level=$((escape_level + 1))
+done
+escape_overlong_parent=$escape_overlong_tree/line${nl}break
+escape_overlong_child="$escape_overlong_parent/held*"
+mkdir -p "$escape_overlong_child"
+touch "$escape_held" "$escape_close" "$escape_decoy" "$escape_sug" \
+	"$escape_overlong_child/keep" "$escape_overlong_tree/old"
+old "$escape_held" "$escape_close" "$escape_decoy" "$escape_sug" \
+	"$escape_overlong_child/keep" "$escape_overlong_tree/old" "$escape_overlong_child" "$escape_overlong_parent"
+printf 'd "%s" - - - amM:12h\n' "$escape_root" > "$cfg/escape-direct.conf"
+escape_held_rule='x "'"$escape_root"'/g\\[a\\]\\*\\?\"\\\\p%%c\x01\x09\x0a\x0d\x7f'"$escape_byte"'"'
+escape_close_rule="x \"$escape_close\""
+escape_sug_rule='x "'"$escape_root"'/s\\[a\\]\\*\\?\"\\\\p%%c\x01\x09\x7f'"$escape_byte"'"'
+escape_overlong_rule='x "'"$(printf '%s' "$escape_overlong_tree" | sed 's/%/%%/g')"'/line\x0abreak"'
+escape_overlong_warn="tmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor $escape_overlong_tree/line?break"
+status=0
+PATH="$escape_tools:$PATH" ESCAPE_SHIM_MARKER=$escape_tools/called CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$escape_root \
+	TMPCLEANER_CONF=$cfg/escape-direct.conf sh "$here/tmpcleaner" --print-rules \
+	3< "$escape_held" 4< "$escape_close" 5< "$escape_overlong_child/keep" \
+	> "$cfg/escape-direct.out" 2> "$cfg/escape-direct.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
+	! LC_ALL=C grep -Fxq -- "$escape_held_rule" "$cfg/escape-direct.out" ||
+	! LC_ALL=C grep -Fxq -- "$escape_close_rule" "$cfg/escape-direct.out" ||
+	! LC_ALL=C grep -Fxq -- "$escape_overlong_rule" "$cfg/escape-direct.out" ||
+	! LC_ALL=C grep -Fxq -- "$escape_overlong_warn" "$cfg/escape-direct.err"; then
+	echo 'FAIL: --print-rules must format glob, quote, backslash, percent, control-byte, and overlong exclusions directly without sed or tr'
+	fail=1
+fi
+status=0
+PATH="$escape_tools:$PATH" ESCAPE_SHIM_MARKER=$escape_tools/called CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$escape_root \
+	TMPCLEANER_CONF=$cfg/escape-direct.conf sh "$here/tmpcleaner" --suggest-exclusions \
+	3< "$escape_held" 4< "$escape_close" 5< "$escape_overlong_child/keep" \
+	> "$cfg/escape-direct.out" 2> "$cfg/escape-direct.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
+	! LC_ALL=C grep -Fxq -- "$escape_sug_rule" "$cfg/escape-direct.out" ||
+	LC_ALL=C grep -Fq -- "$escape_held_rule" "$cfg/escape-direct.out"; then
+	echo 'FAIL: --suggest-exclusions must format escaped x rules directly without sed or tr'
+	fail=1
+fi
+status=0
+PATH="$escape_tools:$PATH" ESCAPE_SHIM_MARKER=$escape_tools/called CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$escape_root \
+	TMPCLEANER_CONF=$cfg/escape-direct.conf sh "$here/tmpcleaner" \
+	3< "$escape_held" 4< "$escape_close" 5< "$escape_overlong_child/keep" \
+	> "$cfg/escape-direct.out" 2> "$cfg/escape-direct.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
+	[ ! -f "$escape_held" ] || [ ! -f "$escape_close" ] || [ ! -f "$escape_overlong_child/keep" ] ||
+	[ -e "$escape_decoy" ] || [ -e "$escape_sug" ] || [ -e "$escape_overlong_tree/old" ]; then
+	echo 'FAIL: cleanup must protect escaped and overlong exclusions directly without sed or tr'
+	fail=1
+fi
+rm -rf "$escape_root" "$escape_tools" "$cfg/escape-direct.conf" "$cfg/escape-direct.out" "$cfg/escape-direct.err"
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
