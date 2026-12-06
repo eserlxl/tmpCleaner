@@ -10177,6 +10177,129 @@ if [ "$status" -ne 42 ] ||
 	fail=1
 fi
 
+# Reject symlinked, non-directory, and foreign-owned .lck paths, enforce mode 0700 on new
+# lock directories, bound flock with -w 10, and remove the staged temp file on lock timeout.
+metric_lck=$cfg/metrics-lck
+metric_lck_bin=$cfg/metrics-lck-bin
+mkdir -m 0700 "$metric_lck" "$metric_lck_bin"
+chmod g-s "$metric_lck"
+printf 'tmpcleaner_last_success_timestamp_seconds 12345\n' > "$metric_lck_bin/expected.prom"
+cat > "$metric_lck_bin/stat" <<SHIM
+#!/bin/sh
+if [ -n "\${LCK_STAT_TARGET:-}" ]; then
+	last=
+	for arg do last=\$arg; done
+	if [ "\$last" = "\$LCK_STAT_TARGET" ]; then
+		[ -z "\${LCK_STAT_MARKER:-}" ] || printf '%s\n' "\$*" >> "\$LCK_STAT_MARKER"
+		if [ -n "\${LCK_STAT_UID:-}" ] && [ "\${1:-}" = -c ] && [ "\${2:-}" = %u ]; then
+			printf '%s\n' "\$LCK_STAT_UID"
+			exit 0
+		fi
+	fi
+fi
+exec "$(command -v stat)" "\$@"
+SHIM
+cat > "$metric_lck_bin/flock" <<SHIM
+#!/bin/sh
+if [ -n "\${LCK_FLOCK_LOG:-}" ]; then
+	seen_wait=0
+	prev=
+	for arg do
+		case "\$prev:\$arg" in
+			-w:10) seen_wait=1 ;;
+			-w:*) seen_wait=0 ;;
+			*:-w10) seen_wait=1 ;;
+			*:-w*) seen_wait=0 ;;
+		esac
+		prev=\$arg
+	done
+	seen_mtmp=0
+	if [ -n "\${LCK_FLOCK_DIR:-}" ]; then
+		for tmpf in "\$LCK_FLOCK_DIR"/.tmpcleaner.*; do
+			[ ! -f "\$tmpf" ] || seen_mtmp=1
+		done
+	fi
+	printf 'wait=%s mtmp=%s args=%s\n' "\$seen_wait" "\$seen_mtmp" "\$*" >> "\$LCK_FLOCK_LOG"
+	if [ -n "\${LCK_FLOCK_FAIL:-}" ]; then
+		exit 1
+	fi
+fi
+exec "$(command -v flock)" "\$@"
+SHIM
+chmod +x "$metric_lck_bin/stat" "$metric_lck_bin/flock"
+
+mkdir -m 0700 "$metric_lck/symlink-target" "$metric_lck/foreign.lck"
+printf 'retained\n' > "$metric_lck/symlink-target/sentinel"
+ln -s symlink-target "$metric_lck/symlink.lck"
+printf 'not-a-lock-dir\n' > "$metric_lck/regular.lck"
+foreign_lck_uid=$(($(id -u) + 1))
+
+for lck_case in symlink regular foreign timeout; do
+	metric_target=$metric_lck/$lck_case.prom
+	metric_lock=$metric_lck/$lck_case.lck
+	cp "$metric_lck_bin/expected.prom" "$metric_target"
+	for backend_status in 0 42; do
+		rm -f "$metric_lck_bin/stat.log" "$metric_lck_bin/flock.log"
+		lck_stat_uid=
+		lck_flock_fail=
+		case "$lck_case" in
+			foreign) lck_stat_uid=$foreign_lck_uid ;;
+			timeout) lck_flock_fail=1 ;;
+		esac
+		status=0
+		mfail_log=$(umask 000; PATH="$metric_lck_bin:$PATH" \
+			LCK_STAT_TARGET=$metric_lock LCK_STAT_MARKER=$metric_lck_bin/stat.log LCK_STAT_UID=$lck_stat_uid \
+			LCK_FLOCK_LOG=$metric_lck_bin/flock.log LCK_FLOCK_DIR=$metric_lck LCK_FLOCK_FAIL=$lck_flock_fail \
+			FIND_SHIM_ROOT=$dir2 CLEAN_SHIM_STATUS=$backend_status \
+			TMPCLEANER_METRICS=$metric_target TMPCLEANER_CONF=$conf2 \
+			sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
+		if [ "$status" -ne "$backend_status" ] ||
+			[ "$(printf '%s\n' "$mfail_log" | grep -c 'tmpcleaner: cannot write metrics')" -ne 1 ] ||
+			[ -L "$metric_target" ] || [ ! -f "$metric_target" ] ||
+			! cmp -s "$metric_lck_bin/expected.prom" "$metric_target" ||
+			[ -n "$(find "$metric_lck" -name '.tmpcleaner.*' -print -quit)" ]; then
+			echo "FAIL: .lck guard ($lck_case, status $backend_status) must warn once, preserve status and .prom, and leave no temp files"
+			fail=1
+		fi
+		case "$lck_case" in
+			symlink)
+				if [ ! -L "$metric_lock" ] || [ "$(readlink "$metric_lock")" != symlink-target ] ||
+					[ ! -f "$metric_lck/symlink-target/sentinel" ] ||
+					[ -e "$metric_lck_bin/stat.log" ] || [ -e "$metric_lck_bin/flock.log" ]; then
+					echo "FAIL: symlinked .lck must be rejected before stat or flock without altering the link (status $backend_status)"
+					fail=1
+				fi ;;
+			regular)
+				if [ -L "$metric_lock" ] || [ ! -f "$metric_lock" ] ||
+					[ "$(cat "$metric_lock")" != not-a-lock-dir ] ||
+					[ -e "$metric_lck_bin/stat.log" ] || [ -e "$metric_lck_bin/flock.log" ]; then
+					echo "FAIL: regular-file .lck must be rejected before stat or flock without altering the file (status $backend_status)"
+					fail=1
+				fi ;;
+			foreign)
+				if [ -L "$metric_lock" ] || [ ! -d "$metric_lock" ] ||
+					[ ! -f "$metric_lck_bin/stat.log" ] ||
+					! grep -Fxq -- "-c %u -- $metric_lock" "$metric_lck_bin/stat.log" ||
+					[ -e "$metric_lck_bin/flock.log" ]; then
+					echo "FAIL: foreign-owned .lck must be rejected after stat ownership check without calling flock (status $backend_status)"
+					fail=1
+				fi ;;
+			timeout)
+				if [ -L "$metric_lock" ] || [ ! -d "$metric_lock" ] ||
+					[ "$(stat -c %a "$metric_lock")" != 700 ] ||
+					[ ! -f "$metric_lck_bin/stat.log" ] ||
+					! grep -Fxq -- "-c %u -- $metric_lock" "$metric_lck_bin/stat.log" ||
+					[ ! -f "$metric_lck_bin/flock.log" ] ||
+					[ "$(wc -l < "$metric_lck_bin/flock.log")" -ne 1 ] ||
+					! grep -Eq '^wait=1 mtmp=1 ' "$metric_lck_bin/flock.log"; then
+					echo "FAIL: metrics flock timeout must use mode 0700 .lck, pass -w 10, and clean up the staged temp file (status $backend_status)"
+					fail=1
+				fi ;;
+		esac
+	done
+done
+rm -rf "$metric_lck" "$metric_lck_bin"
+
 # The three-way config upgrade that decides whether a reinstall keeps or replaces
 # an admin's exclusions.
 confdir=$(mktemp -d "$cfg/install-conf.XXXXXX")
