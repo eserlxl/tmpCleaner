@@ -25,7 +25,8 @@ lowscratch=
 failscratch=
 preview_root=
 rt_dir=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir"' EXIT
+private_tmp_top=
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -3479,7 +3480,258 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/
 	echo 'FAIL: a canonical configured root must retain the positive check verdict without deletion'
 	fail=1
 fi
-rm -rf "$check_root"
+# Every directory-type rule continues to reject symlink aliases under --check.
+for rule_type in d D e v q Q C; do
+	printf '%s %s/alias - - - amM:12h\n' "$rule_type" "$check_root" > "$cfg/check-roots.conf"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check "$check_root/keep/old" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+		echo "FAIL: --check must reject $rule_type symlink aliases without a verdict or cleanup"
+		fail=1
+	fi
+done
+# Final symlinks inside /tmp matching X or aged x globs (including distro-imported
+# PrivateTmp rules) must not break --check or --check0, while outside, nested-mount
+# and symlinked-parent targets must remain refused.
+scope_outside=$(outside_tmpdir tmpcleaner-check-sym)
+printf 'untouched\n' > "$scope_outside/sentinel"
+mkdir -p "$check_root/box" "$check_root/job-real" "$check_root/svc-1" "$check_root/mnt/sub"
+printf 'box\n' > "$check_root/box/old"
+printf 'held\n' > "$check_root/box/held"
+printf 'job\n' > "$check_root/job-real/old"
+old "$check_root/keep/old" "$check_root/box/old" "$check_root/box/held" "$check_root/box" "$check_root/job-real/old" "$check_root/job-real"
+ln -s "$check_root/box" "$check_root/job-link"
+ln -s "$check_root/missing" "$check_root/job-dangling"
+ln -s "$check_root/box" "$check_root/keep/sublink"
+ln -s "$check_root/keep" "$check_root/svc-1/alias"
+ln -s "$check_root/box" "$scope_outside/back-link"
+ln -s "$scope_outside" "$check_root/out-parent"
+ln -s "$scope_outside/sentinel" "$check_root/out-link"
+ln -s "$check_root/mnt/sub" "$check_root/mnt-link"
+touch -h -d '13 hours ago' "$check_root/job-link" "$check_root/job-dangling" "$check_root/keep/sublink"
+printf '%s\n' '1 1 0:1 / /tmp rw - tmpfs tmpfs rw' \
+	"2 1 0:1 /source $check_root/mnt rw - tmpfs tmpfs rw" > "$cfg/check-roots.mounts"
+check_boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
+printf 'X /tmp/systemd-private-%%b-*/tmp\n' > "$cfg/check-roots.cat"
+printf 'd %s/keep - - - amM:12h\n' "$check_root" > "$cfg/check-roots.conf"
+private_tmp_top=$(mktemp -d "/tmp/systemd-private-${check_boot_id}-tmpcleaner-check.XXXXXX")
+for priv_target in "$check_root/box" "$check_root/missing"; do
+	ln -sfn "$priv_target" "$private_tmp_top/tmp"
+	touch -h -d '13 hours ago' "$private_tmp_top/tmp"
+	status=0
+	check_out=$(CAT_SHIM_OUT=$cfg/check-roots.cat TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check "$check_root/keep/old" 2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/old" ] || [ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check must allow an in-/tmp final symlink matching distro X /tmp/systemd-private-%b-*/tmp ($priv_target)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$check_root/keep/old" |
+		CAT_SHIM_OUT=$cfg/check-roots.cat TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check0 > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 0 ] || ! printf 'removed\0%s\0' "$check_root/keep/old" | cmp -s - "$cfg/check-roots.out" ||
+		[ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check0 must allow an in-/tmp final symlink matching distro X /tmp/systemd-private-%b-*/tmp ($priv_target)"
+		fail=1
+	fi
+done
+ln -sfn "$scope_outside/sentinel" "$private_tmp_top/tmp"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean CAT_SHIM_OUT=$cfg/check-roots.cat \
+	TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+	> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+	! grep -Fq 'cleanup root is outside /tmp' "$cfg/check-roots.err"; then
+	echo 'FAIL: --check must still refuse an outside final symlink matching distro X /tmp/systemd-private-%b-*/tmp'
+	fail=1
+fi
+ln -sfn "$check_root/mnt/sub" "$private_tmp_top/tmp"
+status=0
+MOUNTINFO_SHIM_FILE=$cfg/check-roots.mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+	CAT_SHIM_OUT=$cfg/check-roots.cat TMPCLEANER_CONF=$cfg/check-roots.conf \
+	sh "$here/tmpcleaner" --check "$check_root/keep/old" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+	! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/check-roots.err"; then
+	echo 'FAIL: --check must still refuse a nested-mount final symlink matching distro X /tmp/systemd-private-%b-*/tmp'
+	fail=1
+fi
+rm -rf "$private_tmp_top"
+private_tmp_top="/tmp/systemd-private-${check_boot_id}-tmpcleaner-link-$$"
+ln -s "$check_root/svc-1" "$private_tmp_top"
+ln -s "$check_root/box" "$check_root/svc-1/tmp"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean CAT_SHIM_OUT=$cfg/check-roots.cat \
+	TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+	> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+	! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+	echo 'FAIL: --check must still reject an intermediate symlink matching distro X /tmp/systemd-private-%b-*/tmp'
+	fail=1
+fi
+rm -f "$private_tmp_top" "$check_root/svc-1/tmp"
+private_tmp_top=
+for rule_type in X x; do
+	printf 'd %s/keep - - - amM:12h\n%s %s/job-* - - - mM:1h\n' "$check_root" "$rule_type" "$check_root" > "$cfg/check-roots.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/job-real/old" \
+		2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/job-real/old" ] || [ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check must succeed when an in-/tmp final symlink matches $rule_type glob"
+		fail=1
+	fi
+	status=0
+	printf '%s\0%s\0%s\0' "$check_root/keep/old" "$check_root/job-real/old" "$check_root/box/old" |
+		TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check-roots.err" ] ||
+		! printf 'removed\0%s\0removed\0%s\0kept\0%s\0' "$check_root/keep/old" "$check_root/job-real/old" "$check_root/box/old" |
+			cmp -s - "$cfg/check-roots.out"; then
+		echo "FAIL: --check0 must judge files accurately when an in-/tmp final symlink matches $rule_type glob"
+		fail=1
+	fi
+	printf 'd %s - - - mM:1h\n%s %s/job-* - - - mM:1h\n' "$check_root" "$rule_type" "$check_root" > "$cfg/check-roots.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/job-link" \
+		2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_root/job-link" ] ||
+		[ "$(cat "$cfg/check-roots.err")" != "tmpcleaner: kept by configuration rule: $rule_type $check_root/job-* - - - mM:1h" ]; then
+		echo "FAIL: --check must report a final symlink kept by $rule_type glob"
+		fail=1
+	fi
+	ln -s "$scope_outside/sentinel" "$check_root/job-outside"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check "$check_root/keep/old" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'cleanup root is outside /tmp' "$cfg/check-roots.err"; then
+		echo "FAIL: --check must still refuse an outside final symlink matching $rule_type glob"
+		fail=1
+	fi
+	rm -f "$check_root/job-outside"
+	ln -s "$check_root/mnt/sub" "$check_root/job-mount"
+	status=0
+	MOUNTINFO_SHIM_FILE=$cfg/check-roots.mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+		TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'cleanup root crosses a nested /tmp mount' "$cfg/check-roots.err"; then
+		echo "FAIL: --check must still refuse a nested-mount final symlink matching $rule_type glob"
+		fail=1
+	fi
+	rm -f "$check_root/job-mount"
+done
+printf 'X %s/svc-*/alias/sublink - - - mM:1h\n' "$check_root" > "$cfg/check-roots.conf"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+	sh "$here/tmpcleaner" --check "$check_root/keep/old" > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+	! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+	echo 'FAIL: --check must still reject a symlinked parent in an X literal suffix even when its leaf is a symlink'
+	fail=1
+fi
+# Aged r/R rules operate on the lexical leaf under a canonical parent, so --check and
+# --check0 must judge in-/tmp symlinks while still rejecting noncanonical parents and escapes.
+ln -s "$check_root/box" "$check_root/r-link"
+ln -s "$check_root/missing" "$check_root/r-dangling"
+ln -s "$check_root/box" "$check_root/r-fresh"
+touch -h -d '13 hours ago' "$check_root/r-link" "$check_root/r-dangling"
+check_backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+if [ "$check_backend_major" -ge 262 ]; then
+	r_sym_probe_status=0
+	printf 'r %s/r-link - - - mM:1h\n' "$check_root" |
+		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/check-roots.probe" || r_sym_probe_status=$?
+	if [ "$r_sym_probe_status" -eq 73 ] && grep -Fq 'unsafe path transition' "$cfg/check-roots.probe"; then
+		echo 'SKIP: r/R symlink --check verdict check (unsafe / -> /tmp transition in user namespace)'
+	else
+		for rule_type in r R; do
+			printf '%s %s/r-link - - - mM:1h\n%s %s/r-dangling - - - mM:1h\n%s %s/r-fresh - - - mM:1h\n' \
+				"$rule_type" "$check_root" "$rule_type" "$check_root" "$rule_type" "$check_root" > "$cfg/check-roots.conf"
+			for target in "$check_root/r-link" "$check_root/r-dangling"; do
+				status=0
+				check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$target" \
+					2> "$cfg/check-roots.err") || status=$?
+				if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $target" ] ||
+					[ -s "$cfg/check-roots.err" ] || [ ! -L "$target" ]; then
+					echo "FAIL: --check must judge aged $rule_type removing its own in-/tmp symlink ($target)"
+					fail=1
+				fi
+			done
+			for target in "$check_root/r-fresh" "$check_root/box" "$check_root/box/old" "$check_root/r-link/"; do
+				status=0
+				check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$target" \
+					2> "$cfg/check-roots.err") || status=$?
+				if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $target" ]; then
+					echo "FAIL: --check must report $target kept under aged $rule_type symlink rules"
+					fail=1
+				fi
+			done
+			status=0
+			printf '%s\0%s\0%s\0%s\0' "$check_root/r-link" "$check_root/r-dangling" "$check_root/r-fresh" "$check_root/box" |
+				TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+				> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+			if [ "$status" -ne 1 ] || [ -s "$cfg/check-roots.err" ] ||
+				! printf 'removed\0%s\0removed\0%s\0kept\0%s\0kept\0%s\0' \
+					"$check_root/r-link" "$check_root/r-dangling" "$check_root/r-fresh" "$check_root/box" |
+					cmp -s - "$cfg/check-roots.out"; then
+				echo "FAIL: --check0 must judge aged $rule_type symlink targets accurately"
+				fail=1
+			fi
+			status=0
+			check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/r-link" \
+				"--exclude-prefix=$check_root/box/held" 2> "$cfg/check-roots.err") || status=$?
+			if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/r-link" ] || [ -s "$cfg/check-roots.err" ]; then
+				echo "FAIL: excluding a child under a symlink target must not suppress aged $rule_type or corrupt --check"
+				fail=1
+			fi
+			status=0
+			check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/box/held" \
+				"--exclude-prefix=$check_root/box/held" 2> "$cfg/check-roots.err") || status=$?
+			if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_root/box/held" ] ||
+				[ "$(cat "$cfg/check-roots.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+				echo "FAIL: --check must keep exact exclusion attribution alongside aged $rule_type symlink rules"
+				fail=1
+			fi
+		done
+	fi
+	rm -f "$cfg/check-roots.probe"
+fi
+for rule_type in r R; do
+	for bad_r in "$check_root/alias/old" "$check_root/alias/sublink" "$check_root//r-link" \
+		"$check_root/r-link/" "$check_root/./r-link" "$check_root/fake/../r-link" \
+		"$check_root/out-link" "$check_root/out-parent/back-link" "$check_root/mnt-link"; do
+		printf '%s %s - - - mM:1h\n' "$rule_type" "$bad_r" > "$cfg/check-roots.conf"
+		bad_r_err='noncanonical cleanup root in --check'
+		bad_r_mounts=
+		case "$bad_r" in
+			*/.|*/..|*/./*|*/../*) bad_r_err='cleanup root has a . or .. component' ;;
+			*/out-link|*/out-parent/back-link) bad_r_err='cleanup root is outside /tmp' ;;
+			*/mnt-link) bad_r_err='cleanup root crosses a nested /tmp mount'; bad_r_mounts=$cfg/check-roots.mounts ;;
+		esac
+		status=0
+		MOUNTINFO_SHIM_FILE=$bad_r_mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+			TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq "$bad_r_err" "$cfg/check-roots.err" || [ "$(cat "$scope_outside/sentinel")" != untouched ]; then
+			echo "FAIL: --check must reject unsafe or noncanonical $rule_type root ($bad_r)"
+			fail=1
+		fi
+		status=0
+		printf '%s\0' "$check_root/keep/old" |
+			MOUNTINFO_SHIM_FILE=$bad_r_mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+			TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq "$bad_r_err" "$cfg/check-roots.err"; then
+			echo "FAIL: --check0 must reject unsafe or noncanonical $rule_type root ($bad_r)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$scope_outside" "$check_root" "$cfg/check-roots.cat" "$cfg/check-roots.mounts"
+scope_outside=
 # A path check can evaluate the same temporary exclusions as a real run.
 status=0
 check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/olddir" 2>"$cfg/check.err") || status=$?

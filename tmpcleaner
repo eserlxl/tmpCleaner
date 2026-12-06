@@ -1944,8 +1944,11 @@ filter_rules() {
 				if (++lines == 1) out = line
 			}
 			status = close(cmd); RS = saved
-			if (status == 0 && got == 0 && lines == 1 && out != "")
-				return out == "directory" ? "dir" : "other"
+			if (status == 0 && got == 0 && lines == 1 && out != "") {
+				if (out == "directory") return "dir"
+				if (out == "symbolic link") return "symlink"
+				return "other"
+			}
 			if (status == 1 && got == 0 && lines == 1 &&
 				(out ~ /: No such file or directory$/ || out ~ /: Not a directory$/))
 				return "missing"
@@ -1957,12 +1960,12 @@ filter_rules() {
 			# indeterminate lookups must still reach snapshot() for completeness checks.
 			if (kind == "") {
 				state = path_kind(root, 0)
-				if (state == "other" || state == "missing") return
+				if (state == "other" || state == "symlink" || state == "missing") return
 			} else if (kind != "d") return
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
 		}
-		function allowed_root(path, retain, known_canonical, must_exist, i, prefix, alias) {
+		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, alias, parent, canonical_parent, resolved_leaf, state) {
 			if (known_canonical) lexical = canonical = path
 			else {
 				lexical = normalize(path, "-msz"); canonical = normalize(path, "-mz")
@@ -1971,13 +1974,34 @@ filter_rules() {
 			if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")
 			for (i = 1; i <= mount_count; i++)
 				if (under(lexical, mounts[i]) || under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")
+			parent = canonical_parent = resolved_leaf = ""
+			if (!known_canonical && lexical != canonical) {
+				parent = lexical
+				sub(/\/[^/]*$/, "", parent)
+				canonical_parent = (parent == "/tmp") ? canonical_tmp : normalize(parent, "-mz")
+				if (failed) refuse()
+				if (!under(canonical_parent, canonical_tmp)) refuse("cleanup root is outside /tmp")
+				for (i = 1; i <= mount_count; i++)
+					if (under(canonical_parent, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")
+				resolved_leaf = canonical_parent substr(lexical, length(parent) + 1)
+			}
 			for (prefix in prefixes)
-				if (under(lexical, prefix) || under(canonical, prefix)) return 0
+				if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0
 			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
-			if (ENVIRON["CHECKING"] != "" && path != canonical) refuse("noncanonical cleanup root in --check")
-			if (must_exist && path_kind(path, 0) == "missing") return 0
+			state = ""
+			if (leaf_mode == "x-link") state = "symlink"
+			else if (must_exist) state = path_kind(path, 0)
+			if (ENVIRON["CHECKING"] != "") {
+				if (leaf_mode == "leaf" || ((leaf_mode == "x-final" || leaf_mode == "x-link") && state == "symlink")) {
+					if (path != lexical || canonical_parent != parent) refuse("noncanonical cleanup root in --check")
+				} else if (path != canonical) refuse("noncanonical cleanup root in --check")
+			}
+			if (must_exist && state == "missing") return 0
+			# tmpfiles never walks final symlinks for x/X; skip confirmed ones once scope checks pass.
+			if ((leaf_mode == "x-link" || leaf_mode == "x-final") && state == "symlink") return -1
 			# tmpfiles matches exclusions against the spelling used for this walk.
-			if (retain && lexical != canonical) {
+			# r/R on a canonical parent operates only on the leaf itself and never descends through a final symlink.
+			if (retain && lexical != canonical && (leaf_mode != "leaf" || canonical_parent != parent)) {
 				for (prefix in prefixes) {
 					if (!under(prefix, canonical)) continue
 					alias = lexical substr(prefix, length(canonical) + 1)
@@ -1988,7 +2012,7 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix, base_kind) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix, base_kind, rc) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
@@ -2025,7 +2049,9 @@ filter_rules() {
 				else if (status != 0 || got < 0) refuse("cannot enumerate " type " glob")
 				return
 			}
-			if (!allowed_root(base, selected, known_canonical, literal_suffix)) { literal_targets = 1; return }
+			rc = allowed_root(base, selected, known_canonical, literal_suffix, literal_suffix ? "x-final" : (kind == "l" ? "x-link" : ""))
+			if (!rc) { literal_targets = 1; return }
+			if (rc < 0) return
 			targets[++ntargets] = base
 			if (collect_x) record_x_root(base, path, literal_suffix ? "" : kind)
 		}
@@ -2137,7 +2163,7 @@ filter_rules() {
 				next
 			}
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?{}]/) refuse()
-			allowed = allowed_root(path, selected)
+			allowed = allowed_root(path, selected, 0, 0, (type ~ /^[rR]$/) ? "leaf" : "")
 			if (!selected) next
 			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
