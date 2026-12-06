@@ -2473,6 +2473,37 @@ for preview_path in "$dir/old.txt" "$dir/new.txt"; do
 		fail=1
 	fi
 done
+for preview_bad_arg in --bogus --with-sources --print-bogus dup-from0 prefix-in-use0; do
+	case "$preview_bad_arg" in
+		--with-sources)
+			set -- --with-sources
+			expected_err='tmpcleaner: --with-sources requires --print-rules or --check'
+			;;
+		dup-from0)
+			set -- --exclude-from0=- --exclude-from0=-
+			expected_err='tmpcleaner: --exclude-from0=- may only be specified once'
+			;;
+		prefix-in-use0)
+			set -- --prefix=/tmp --print-in-use0
+			expected_err='tmpcleaner: --print-in-use0 accepts no other arguments'
+			;;
+		*)
+			set -- "$preview_bad_arg"
+			expected_err="tmpcleaner: unsupported argument: $preview_bad_arg"
+			;;
+	esac
+	rm -f "$cfg/preview.prom" "$cfg/preview.clean"
+	status=0
+	TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+		TMPCLEANER_CONF=$conf CLEAN_SHIM_MARKER=$cfg/preview.clean \
+		sh "$here/tmpcleaner" "$@" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
+	if [ "$status" -ne 2 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] || [ -e "$cfg/preview.clean" ] ||
+		[ -s "$cfg/preview.out" ] || [ "$(cat "$cfg/preview.err")" != "$expected_err" ] ||
+		grep -Fq 'TMPCLEANER_PREVIEW=1:' "$cfg/preview.err" || grep -q '^[{]' "$cfg/preview.err"; then
+		echo "FAIL: TMPCLEANER_PREVIEW=1 with invalid CLI argument $preview_bad_arg must exit 2 without notice, JSON, metrics, or cleanup"
+		fail=1
+	fi
+done
 for preview_option in 0 2 yes 01; do
 	for preview_mode in clean check; do
 		set --
