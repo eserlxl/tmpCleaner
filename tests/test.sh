@@ -8253,7 +8253,102 @@ if [ -z "$suggest_rule" ] || [ "$status" -ne 1 ] || [ "$check_out" != "kept: $su
 	echo 'FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions'
 	fail=1
 fi
-rm -rf "$dir/rulekeep" "$suggest_awkward" "$cfg/rulekeep-suggest.conf"
+# %T, %b, and literal ] exclusions (including --suggest-exclusions output and
+# package rules) must attribute both x and X rules and their sources, while
+# unsupported specifiers and age-kept paths stay on the generic reason.
+spec_boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
+spec_krel=$(uname -r)
+spec_rel=${dir#/tmp/}/rulekeep/spec
+spec_pkg_root=$cfg/rulekeep-spec-root
+spec_pkg_source=$spec_pkg_root/usr/lib/tmpfiles.d/spec.conf
+mkdir -p "$dir/rulekeep/spec/temp-dir" "$dir/rulekeep/spec/boot-$spec_boot_id-svc" \
+	"$dir/rulekeep/spec/right]bracket" "$dir/rulekeep/spec/pct%%keep" "${spec_pkg_source%/*}"
+printf 'kept\n' > "$dir/rulekeep/spec/temp-dir/old"
+printf 'new\n' > "$dir/rulekeep/spec/temp-dir/fresh"
+printf 'kept\n' > "$dir/rulekeep/spec/temp-xonly"
+printf 'kept\n' > "$dir/rulekeep/spec/boot-$spec_boot_id-svc/old"
+printf 'kept\n' > "$dir/rulekeep/spec/bootx-$spec_boot_id-svc"
+printf 'kept\n' > "$dir/rulekeep/spec/right]bracket/old"
+printf 'kept\n' > "$dir/rulekeep/spec/right]xonly"
+printf 'kept\n' > "$dir/rulekeep/spec/pct%%keep/old"
+printf 'kept\n' > "$dir/rulekeep/spec/kernel-$spec_krel"
+old "$dir/rulekeep/spec/temp-dir/old" "$dir/rulekeep/spec/temp-dir" "$dir/rulekeep/spec/temp-xonly" \
+	"$dir/rulekeep/spec/boot-$spec_boot_id-svc/old" "$dir/rulekeep/spec/boot-$spec_boot_id-svc" \
+	"$dir/rulekeep/spec/bootx-$spec_boot_id-svc" "$dir/rulekeep/spec/right]bracket/old" \
+	"$dir/rulekeep/spec/right]bracket" "$dir/rulekeep/spec/right]xonly" \
+	"$dir/rulekeep/spec/pct%%keep/old" "$dir/rulekeep/spec/pct%%keep" \
+	"$dir/rulekeep/spec/kernel-$spec_krel" "$dir/rulekeep/spec"
+printf 'd %s/rulekeep/spec - - - amM:12h\nX %%T/%s/temp-xonly\nX %s/rulekeep/spec/bootx-%%b-*\nX %s/rulekeep/spec/right]xonly\nx "%s/rulekeep/spec/pct%%%%%%%%keep"\nx %s/rulekeep/spec/kernel-%%v\n' \
+	"$dir" "$spec_rel" "$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep-spec.conf"
+printf 'x %%T/%s/temp-dir\nx %s/rulekeep/spec/boot-%%b-*\n' \
+	"$spec_rel" "$dir" > "$spec_pkg_source"
+bracket_suggest=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_ROOT="$spec_pkg_root" TMPCLEANER_CONF="$cfg/rulekeep-spec.conf" \
+	sh "$here/tmpcleaner" --suggest-exclusions |
+	A="$dir/rulekeep/spec/right]bracket" LC_ALL=C awk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
+if [ "$bracket_suggest" != "x \"$dir/rulekeep/spec/right]bracket\"" ]; then
+	echo 'FAIL: --suggest-exclusions must emit an unescaped lone ] exclusion rule'
+	fail=1
+fi
+printf '%s\n' "$bracket_suggest" >> "$cfg/rulekeep-spec.conf"
+for spec_case in temp-dir/old temp-xonly "boot-$spec_boot_id-svc/old" "bootx-$spec_boot_id-svc" \
+	'right]bracket/old' 'right]xonly' 'pct%%keep/old' temp-dir/fresh "kernel-$spec_krel"; do
+	spec_rule=
+	spec_src=
+	case "$spec_case" in
+		temp-dir/old)
+			spec_rule="x %T/$spec_rel/temp-dir"
+			spec_src=$spec_pkg_source
+			;;
+		temp-xonly)
+			spec_rule="X %T/$spec_rel/temp-xonly"
+			spec_src=$cfg/rulekeep-spec.conf
+			;;
+		"boot-$spec_boot_id-svc/old")
+			spec_rule="x $dir/rulekeep/spec/boot-%b-*"
+			spec_src=$spec_pkg_source
+			;;
+		"bootx-$spec_boot_id-svc")
+			spec_rule="X $dir/rulekeep/spec/bootx-%b-*"
+			spec_src=$cfg/rulekeep-spec.conf
+			;;
+		'right]bracket/old')
+			spec_rule=$bracket_suggest
+			spec_src=$cfg/rulekeep-spec.conf
+			;;
+		'right]xonly')
+			spec_rule="X $dir/rulekeep/spec/right]xonly"
+			spec_src=$cfg/rulekeep-spec.conf
+			;;
+		'pct%%keep/old')
+			spec_rule="x \"$dir/rulekeep/spec/pct%%%%keep\""
+			spec_src=$cfg/rulekeep-spec.conf
+			;;
+	esac
+	if [ -n "$spec_rule" ]; then
+		expected_plain="tmpcleaner: kept by configuration rule: $spec_rule"
+		expected_src=$(printf '%s\ntmpcleaner: rule source: %s' "$expected_plain" "$spec_src")
+	else
+		expected_plain='tmpcleaner: not old enough, or kept by a configuration rule'
+		expected_src=$expected_plain
+	fi
+	status=0
+	check_out=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_ROOT="$spec_pkg_root" TMPCLEANER_CONF="$cfg/rulekeep-spec.conf" \
+		sh "$here/tmpcleaner" --check "$dir/rulekeep/spec/$spec_case" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/spec/$spec_case" ] ||
+		[ "$(cat "$cfg/check.err")" != "$expected_plain" ]; then
+		echo "FAIL: --check must handle %T, %b, literal ], %% and unsupported specifiers ($spec_case)"
+		fail=1
+	fi
+	status=0
+	check_out=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_ROOT="$spec_pkg_root" TMPCLEANER_CONF="$cfg/rulekeep-spec.conf" \
+		sh "$here/tmpcleaner" --check "$dir/rulekeep/spec/$spec_case" --with-sources 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/spec/$spec_case" ] ||
+		[ "$(cat "$cfg/check.err")" != "$expected_src" ]; then
+		echo "FAIL: --check --with-sources must attribute %T, %b, literal ] and %% rules ($spec_case)"
+		fail=1
+	fi
+done
+rm -rf "$dir/rulekeep" "$suggest_awkward" "$cfg/rulekeep-suggest.conf" "$cfg/rulekeep-spec.conf" "$spec_pkg_root"
 suggest_awkward=
 status=0
 shim env FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_CONF=$cfg/marker.conf \

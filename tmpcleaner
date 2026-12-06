@@ -1550,7 +1550,7 @@ build_excl() {
 	rm -f "$3.z"
 }
 
-# Resolve the same temporary-directory specifier for package selection and cleanup scope checks.
+# Resolve the same temporary-directory specifier for package selection, cleanup scope, and --check.
 tmp_specifiers_awk='
 	function expand_tmp(path, strict, expanded, spec, cmd, saved, got, status) {
 		while (match(path, /%.|%$/)) {
@@ -1568,7 +1568,8 @@ tmp_specifiers_awk='
 			} else if (strict && spec == "%b") {
 				if (boot_id == "") {
 					cmd = "/proc/sys/kernel/random/boot_id"
-					got = (getline boot_id < cmd); status = close(cmd)
+					saved = RS; RS = "\0"; got = (getline boot_id < cmd); status = close(cmd); RS = saved
+					sub(/\n$/, "", boot_id)
 					gsub(/-/, "", boot_id)
 					if (got != 1 || status != 0 || boot_id !~ /^[0-9a-f]{32}$/) exit 1
 				}
@@ -2698,7 +2699,7 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
-			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk "$tmpfiles_fields_awk"'
+			reason=$(CANDIDATES=$scratch/keep-candidates CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C awk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function holders(target, holders_file, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
 					while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
@@ -2765,7 +2766,7 @@ if [ -n "$check$check0" ]; then
 					configured = total - generated
 					for (i = 1; i <= configured; i++) {
 						type = decode_action(lines[i])
-						# x! applies only at boot; escapes, specifiers, letter ranges and [:class:]
+						# x! applies only at boot; escapes, other specifiers, letter ranges and [:class:]
 						# or "/" sets are decoded by tmpfiles in ways this matcher does not copy.
 						# Ascending digit ranges mean the same in every locale.
 						if (type !~ /^[xX][-=~^+$]*$/) continue
@@ -2776,8 +2777,8 @@ if [ -n "$check$check0" ]; then
 							rule = substr(quoted, 2, length(quoted) - 2)
 						} else if (f[2] ~ /^\047[^\047]*\047$/) rule = substr(f[2], 2, length(f[2]) - 2)
 						else rule = f[2]
-						s = rule; gsub(/%%/, "", s)
-						if (index(s, "%")) continue
+						rule = expand_tmp(rule, 1)
+						if (rule == "") continue
 						escaped = 0
 						if (index(rule, "\\")) {
 							if (quoted == "") continue
@@ -2818,11 +2819,10 @@ if [ -n "$check$check0" ]; then
 								s = substr(s, RSTART + RLENGTH)
 							}
 							s = t s
-							if (index(s, "[") || index(s, "]")) continue
+							if (index(s, "[")) continue
 						}
 						gsub(/\/+/, "/", rule)
 						sub(/\/$/, "", rule)
-						gsub(/%%/, "%", rule)
 						for (p = target; p != ""; sub(/\/[^\/]*$/, "", p)) {
 							if (escaped ? rule == p : glob_matches(rule, p)) {
 								# Report the full configured line, including any age on an X rule.
