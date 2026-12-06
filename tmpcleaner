@@ -2253,28 +2253,21 @@ generate_rules() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
-	# Keep the original x/X lines and their source positions for --check.
-	LC_ALL=C gawk "$tmpfiles_fields_awk"'
-		{ sub(/\015$/, "") }
-		keep_action($0)
-	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-rules" || {
-		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
-		exit "$errstatus"
-	}
 	set --
 	[ "$tmpfiles_version" -lt 256 ] || set -- --dry-run
-	# A non-matching --prefix skips user and age checks. Parse the full fields,
-	# including when the action is quoted or C-escaped (X = 0x58, x = 0x78).
-	# Blank lines preserve the backend's line numbers for the original rules.
-	LC_ALL=C gawk -v dry_run="$#" '
-		{ sub(/\015$/, "") }
-		match($0, /^([ \t]*["\047]*)([xX]|\\(130|170|x[57]8|u00[57]8|U000000[57]8))/, head) {
-			# x and X parse the same fields. The live probe uses x with --create.
-			if (dry_run) print
-			else print head[1] "x" substr($0, RLENGTH + 1)
-			next
+	# Keep the original x/X lines for --check and probe their full fields without
+	# --prefix; blank lines preserve line numbers, and live --create uses x for X (0x58).
+	KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk -v dry_run="$#" "$tmpfiles_fields_awk"'
+		BEGIN { keep_rules = ENVIRON["KEEP_RULES"]; printf "" > keep_rules }
+		{
+			sub(/\015$/, "")
+			if (!keep_action($0)) { print ""; next }
+			print > keep_rules
+			if (!dry_run && match($0, /^([ \t]*["\047]*)(X|\\(130|x58|u0058|U00000058))/, head))
+				print head[1] "x" substr($0, RLENGTH + 1)
+			else print
 		}
-		{ print "" }
+		END { if (close(keep_rules) != 0) exit 1 }
 	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
