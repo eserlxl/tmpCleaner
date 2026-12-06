@@ -1510,7 +1510,7 @@ x_rule_paths() {
 		BEGIN {
 			RS = "\0"
 			path_max = 4096
-			if (form == "rule") {
+			if (form != "literal") {
 				for (i = 1; i <= 31; i++) controls[sprintf("%c", i)] = sprintf("\\x%02x", i)
 				controls["\177"] = "\\x7f"
 			}
@@ -1536,9 +1536,8 @@ x_rule_paths() {
 				gsub(/[\001-\037\177]/, "?", shown)
 				printf "%stmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor %s\n", ENVIRON["WARN_TAG"], shown > "/dev/stderr"
 			}
-			if (form == "literal") {
-				print path
-			} else if (form == "rule") {
+			if (form == "literal") print path
+			else {
 				# Even four bytes per pattern byte keep the quoted rule within the 1 MiB line limit.
 				gsub(/["\\]/, "\\\\&", pattern)
 				gsub(/%/, "%%", pattern)
@@ -1547,8 +1546,6 @@ x_rule_paths() {
 					pattern = substr(pattern, 1, pos - 1) controls[substr(pattern, pos, 1)] substr(pattern, pos + 1)
 				}
 				print "x \"" pattern "\""
-			} else {
-				print pattern
 			}
 		}' "$@"
 }
@@ -2787,11 +2784,7 @@ if [ -n "$check$check0" ]; then
 					# Apply the marker walk's exclusions to the expiry diagnostic too.
 					if [ -s "$scratch/nested-mounts" ] && grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; then continue; fi
 					[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
-					if ! MDIR=$mdir LC_ALL=C awk '
-						BEGIN { RS = "\0"; target = ENVIRON["MDIR"] }
-						$0 == target { found = 1; exit }
-						END { exit !found }
-					' "$scratch/markers"; then
+					if ! grep -Fzxq -- "$mdir" "$scratch/markers"; then
 						mdir_shown=$(printf '%s' "$mdir" | LC_ALL=C tr '\001-\037\177' '[?*]')
 						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2 || exit 2
 						break
