@@ -862,6 +862,58 @@ with socket.socket(socket.AF_UNIX) as abstract:
 PY
 	rmdir "$rel_root"
 
+	# Scope an isolated child (no inherited socket fds) so AF_INET alone tests the
+	# fail-safe fallback in unlisted_unix_socket(), and AF_INET plus a listed AF_UNIX
+	# socket exercises unix_fdinfo() returning 0 for AF_INET and 1 for AF_UNIX.
+	fdinfo_root=$(mktemp -d "$dir/fdinfo.XXXXXX")
+	printf 'd %s - - - amM:12h\n' "$fdinfo_root" > "$cfg/fdinfo.conf"
+	old "$fdinfo_root/old"
+	TMPCLEANER_CONF=$cfg/fdinfo.conf FIND_SHIM_ROOT=$fdinfo_root python3 - "$here/tmpcleaner" "$fdinfo_root" <<'PY'
+import os, socket, subprocess, sys
+cleaner, root = sys.argv[1:]
+child = r"""
+import os, socket, subprocess, sys
+cleaner, root = sys.argv[1:]
+os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+stale = root + "/stale"
+with socket.socket(socket.AF_UNIX) as sock:
+    sock.bind(stale)
+os.utime(stale, (1, 1))
+with socket.socket(socket.AF_INET) as inet:
+    subprocess.run(["sh", cleaner], check=True)
+    if not os.path.exists(stale):
+        sys.exit("FAIL: an open AF_INET socket with no listed AF_UNIX socket should keep the stale socket")
+    if os.path.exists(root + "/old"):
+        sys.exit("FAIL: an old regular file beside an open AF_INET socket should be removed")
+    with socket.socket(socket.AF_UNIX) as listed:
+        with open(f"/proc/self/fdinfo/{listed.fileno()}", "rb") as fdinfo:
+            has_scm_fds = b"\nscm_fds:" in fdinfo.read()
+        subprocess.run(["sh", cleaner], check=True)
+        if has_scm_fds:
+            if os.path.exists(stale):
+                sys.exit("FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket")
+        else:
+            if not os.path.exists(stale):
+                sys.exit("FAIL: without kernel scm_fds fdinfo, an open AF_INET socket should keep the stale socket")
+            os.unlink(stale)
+            print("SKIP: fdinfo non-Unix socket skip check (kernel fdinfo lacks scm_fds)")
+"""
+res = subprocess.run(
+    [sys.executable, "-c", child, cleaner, root],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    close_fds=True,
+)
+if res.stdout:
+    sys.stdout.buffer.write(res.stdout)
+if res.returncode != 0:
+    if res.stderr:
+        sys.stderr.buffer.write(res.stderr)
+    sys.exit(res.returncode)
+PY
+	rmdir "$fdinfo_root"
+
 	python3 -c '
 import signal, socket, sys
 root = sys.argv[1]
