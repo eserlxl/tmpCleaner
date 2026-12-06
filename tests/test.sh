@@ -50,6 +50,70 @@ conf=$cfg/conf
 shimdir=$cfg/bin
 mkdir "$shimdir"
 
+# Run the package smoke test before installing the developer suite's PATH shims.
+if ! pkg_check_out=$(sh "$here/tests/check-package.sh" 2>&1) || [ "$pkg_check_out" != PASS ]; then
+	[ -z "$pkg_check_out" ] || printf '%s\n' "$pkg_check_out"
+	echo 'FAIL: package smoke check must pass before PATH shims are installed'
+	exit 1
+fi
+pkg_check_dir=$cfg/pkg-check
+mkdir -p "$pkg_check_dir/tests"
+cp -- "$here/tests/check-package.sh" "$pkg_check_dir/tests/check-package.sh"
+cp -- "$here/tmpcleaner.conf" "$pkg_check_dir/tmpcleaner.conf"
+for pkg_case in exclude-in-options exclude-moved-to-options exclude-from0-missing exclude-in-top-options prefix-in-filters prefix-missing-from-options; do
+	if ! PKG_CASE=$pkg_case LC_ALL=C awk '
+		BEGIN { mode = ENVIRON["PKG_CASE"] }
+		mode == "exclude-in-options" && /^  --prefix=PATH / {
+			print
+			print "  --exclude-extra=PATH     Misplaced exclusion option"
+			mutated = 1
+			next
+		}
+		mode == "exclude-moved-to-options" && /^  --exclude-prefix=PATH / {
+			saved = $0
+			next
+		}
+		mode == "exclude-moved-to-options" && /^  --prefix=PATH / && saved != "" {
+			print
+			print saved
+			mutated = 1
+			next
+		}
+		mode == "exclude-from0-missing" && /^  --exclude-from0=FILE / {
+			mutated = 1
+			next
+		}
+		mode == "exclude-in-top-options" && /^  --check0 / {
+			print
+			print "  --exclude-extra=PATH     Misplaced exclusion option"
+			mutated = 1
+			next
+		}
+		mode == "prefix-in-filters" && /^  --exclude-prefix=PATH / {
+			print
+			print "  --prefix=PATH            Misplaced prefix option"
+			mutated = 1
+			next
+		}
+		mode == "prefix-missing-from-options" && /^  --prefix=PATH / {
+			mutated = 1
+			next
+		}
+		{ print }
+		END { exit !mutated }
+	' "$here/tmpcleaner" > "$pkg_check_dir/tmpcleaner"; then
+		echo "FAIL: could not construct misplaced-option help fixture ($pkg_case)"
+		exit 1
+	fi
+	if pkg_check_out=$(sh "$pkg_check_dir/tests/check-package.sh" 2>&1) ||
+		! printf '%s\n' "$pkg_check_out" | grep -Fq 'misclassified --prefix or --exclude-*'; then
+		[ -z "$pkg_check_out" ] || printf '%s\n' "$pkg_check_out"
+		echo "FAIL: package smoke check must reject misplaced help option ($pkg_case)"
+		exit 1
+	fi
+done
+rm -rf "$pkg_check_dir"
+
 outside_tmpdir() {
 	for base in /var/tmp /dev/shm "${TMPDIR:-}" "${XDG_RUNTIME_DIR:-}" "$cfg"; do
 		[ -n "$base" ] || continue

@@ -29,10 +29,30 @@ expect() {
 sh -n "$here/tmpcleaner" || { echo "FAIL: tmpcleaner does not parse" >&2; fail=1; }
 expect 0 'Usage: tmpcleaner' --help
 expect 0 'Cleanup filters' --help
-expect 0 'Passed through to systemd-tmpfiles' --help
+expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
-if awk '/^Passed through to systemd-tmpfiles/,/^$/ { if (/--exclude-/) found = 1 } END { exit !found }' "$home/out"; then
-	echo "FAIL: tmpcleaner --help misclassified --exclude-* under systemd-tmpfiles pass-through options" >&2
+if ! LC_ALL=C awk '
+	/^$/ { section = ""; next }
+	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
+	/^Cleanup options/ { section = "options"; if ($0 ~ /--exclude-/) bad = 1; next }
+	/^[^[:space:]-]/ { section = "other"; next }
+	section == "filters" {
+		if ($0 ~ /^  --exclude-prefix=/) has_exclude_prefix = 1
+		if ($0 ~ /^  --exclude-from0=/) has_exclude_from0 = 1
+		if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1
+		next
+	}
+	section == "options" {
+		if ($0 ~ /^  --prefix=/) has_prefix = 1
+		if ($0 ~ /--exclude-/) bad = 1
+		next
+	}
+	/^[[:space:]]*--(exclude-|prefix([=[:space:]]|$))/ && index($0, "          ") != 1 { bad = 1 }
+	END {
+		exit !(has_exclude_prefix && has_exclude_from0 && has_prefix && !bad)
+	}
+' "$home/out"; then
+	echo "FAIL: tmpcleaner --help misclassified --prefix or --exclude-* options" >&2
 	fail=1
 fi
 expect 2 'unsupported argument: --bogus' --bogus
