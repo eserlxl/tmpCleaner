@@ -342,6 +342,12 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 		printf '/proc/999999999/task/999999999/ns/net\0%s\0/proc/%s/task/%s/ns/net\0%s\0' "\$FIND_SHIM_NETNS" "\$FIND_SHIM_PID" "\$FIND_SHIM_PID" "\$FIND_SHIM_NETNS"
 		exit 0 ;;
 esac
+if [ -n "\${FIND_SHIM_EXTRA_LINKS:-}" ] && [ "\${1:-}" = /proc/self/ns/mnt ]; then
+	find_rc=0
+	"$(command -v find)" "\$@" || find_rc=\$?
+	cat "\$FIND_SHIM_EXTRA_LINKS" || exit 2
+	exit "\$find_rc"
+fi
 # Complete-walk controls must not inherit unreadable host /tmp subtrees.
 if [ "\$1" = /tmp ]; then
 	shift
@@ -571,6 +577,42 @@ if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
 	for arg do
 		[ "\$arg" != /proc/self/mountinfo ] || arg=\$MOUNTINFO_SHIM_FILE
 		shift
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${PROC_SHIM_ROOT:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in
+			*'function check_visibility('*)
+				arg=\$(PROC_SHIM_PROG=\$arg "$(command -v gawk)" '
+					function sub_all(str, old, rep, pos, out) {
+						while ((pos = index(str, old)) > 0) {
+							out = out substr(str, 1, pos - 1) rep
+							str = substr(str, pos + length(old))
+							hits++
+						}
+						return out str
+					}
+					BEGIN {
+						prog = ENVIRON["PROC_SHIM_PROG"]
+						q = sprintf("%c", 34)
+						nl = sprintf("%c", 10)
+						helper = "function proc_shim_file(path) { "
+						helper = helper "if (index(path, " q "/proc/999999" q ") == 1) return ENVIRON[" q "PROC_SHIM_ROOT" q "] substr(path, 6); "
+						helper = helper "return path }" nl
+						n = split("status maps environ net/unix", names, " ")
+						for (i = 1; i <= n; i++) {
+							hits = 0
+							old = "file = task " q "/" names[i] q
+							rep = "file = proc_shim_file(task " q "/" names[i] q ")"
+							prog = sub_all(prog, old, rep)
+							if (!hits) exit 1
+						}
+						printf "%s%s", helper, prog
+					}
+				') || exit 1 ;;
+		esac
 		set -- "\$@" "\$arg"
 	done
 fi
@@ -7141,6 +7183,266 @@ for visibility in closed exited denied-exited; do
 	fi
 	finish_scan_worker
 done
+# Visibility rechecks distinguish single-threaded zombie leaders and zombie
+# workers from multi-threaded zombie leaders whose workers may still be live.
+fake_proc=$cfg/fake-proc
+mkdir -p "$fake_proc/999999001" "$fake_proc/999999002" "$fake_proc/999999003/task/999999004"
+printf 'Name:\tzombie1\nState:\tZ (zombie)\nTgid:\t999999001\nPid:\t999999001\nThreads:\t1\n' > "$fake_proc/999999001/status"
+printf 'Name:\tzombie2\nState:\tZ (zombie)\nTgid:\t999999002\nPid:\t999999002\nThreads:\t2\n' > "$fake_proc/999999002/status"
+printf 'Name:\tzworker\nState:\tZ (zombie)\nTgid:\t999999003\nPid:\t999999004\nThreads:\t2\n' > "$fake_proc/999999003/task/999999004/status"
+for zombie_case in leader-single worker; do
+	zombie_denied=/proc/999999001/task
+	[ "$zombie_case" = leader-single ] || zombie_denied=/proc/999999003/task/999999004/fd
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	status=0
+	check_out=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $fresh/old" ] || [ ! -e "$fresh/old" ] ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo "FAIL: strict check must tolerate an unreadable zombie task ($zombie_case)"
+		fail=1
+	fi
+	rm -f "$cfg/complete-scan.prom"
+	status=0
+	shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+		grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+		echo "FAIL: strict cleanup must tolerate an unreadable zombie task ($zombie_case)"
+		fail=1
+	fi
+done
+for complete_scan in 1 unset ''; do
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	set -- env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR=/proc/999999002/task \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+	[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
+	expected_status=0
+	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
+	status=0
+	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
+		! grep -Fq 'incomplete visibility into live processes (/proc/999999002)' "$cfg/complete-scan.err"; then
+		echo "FAIL: multi-threaded zombie leader check must report partial visibility (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 2 ]; then
+		if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict multi-threaded zombie leader check must refuse without a verdict'
+			fail=1
+		fi
+		expected_status=1
+	elif [ "$check_out" != "would be removed: $fresh/old" ]; then
+		echo 'FAIL: tolerated multi-threaded zombie leader check must retain the usual verdict'
+		fail=1
+	fi
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] ||
+		! grep -Fq 'incomplete visibility into live processes (/proc/999999002)' "$cfg/complete-scan.err" ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
+		echo "FAIL: multi-threaded zombie leader cleanup must mark the scan partial (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 1 ]; then
+		if [ ! -e "$fresh/old" ] || [ ! -e "$fresh/held" ] || [ -e "$cfg/complete-scan.called" ] ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+			! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict multi-threaded zombie leader cleanup must remove nothing'
+			fail=1
+		fi
+	elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
+		echo 'FAIL: tolerated multi-threaded zombie leader cleanup must clean old files and keep held files'
+		fail=1
+	fi
+done
+# maps read errors on one thread are suppressed when a sibling thread supplies
+# the process mappings, but mark the scan partial if every thread fails.
+mkdir -p "$fake_proc/999999101/task/999999101/maps" "$fake_proc/999999101/task/999999102"
+printf 'Name:\tmapthread\nState:\tS (sleeping)\nTgid:\t999999101\nPid:\t999999101\nThreads:\t2\n' > "$fake_proc/999999101/task/999999101/status"
+printf 'Name:\tmapthread\nState:\tS (sleeping)\nTgid:\t999999101\nPid:\t999999102\nThreads:\t2\n' > "$fake_proc/999999101/task/999999102/status"
+touch "$fresh/mapped-fallback"
+old "$fresh/mapped-fallback"
+fake_tmpdev=$(stat -c %d /tmp)
+fake_devhex=$(printf '%02x:%02x' "$(((fake_tmpdev >> 8) & 0xfff))" "$(((fake_tmpdev & 0xff) | ((fake_tmpdev >> 12) & 0xfff00)))")
+fake_map_ino=$(stat -c %i "$fresh/mapped-fallback")
+printf '7f0000000000-7f0000001000 r--p 00000000 %s %s %s\n' "$fake_devhex" "$fake_map_ino" "$fresh/mapped-fallback" > "$fake_proc/999999101/task/999999102/maps"
+printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
+	/proc/999999101/task/999999101/ns/mnt 'mnt:[4026539990]' \
+	/proc/999999101/task/999999101/root / \
+	/proc/999999101/task/999999102/ns/mnt 'mnt:[4026539990]' \
+	/proc/999999101/task/999999102/root / > "$cfg/extra-links"
+status=0
+fb_rules=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$fresh/mapped-fallback\"" ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: --print-rules must protect mappings read through a sibling thread without warning'
+	fail=1
+fi
+touch "$fresh/old"
+old "$fresh/old" "$fresh/held" "$fresh/mapped-fallback"
+rm -f "$cfg/complete-scan.prom"
+status=0
+shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/mapped-fallback" ] || [ ! -e "$fresh/held" ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: strict cleanup must succeed when a sibling thread supplies maps'
+	fail=1
+fi
+rm -f "$fake_proc/999999101/task/999999102/maps"
+mkdir "$fake_proc/999999101/task/999999102/maps"
+for complete_scan in 1 unset ''; do
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	set -- env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+	[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
+	expected_status=0
+	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
+	status=0
+	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
+		! grep -Eq 'incomplete visibility into live processes \(/proc/999999101/task/99999910[12]\)' "$cfg/complete-scan.err"; then
+		echo "FAIL: unreadable maps on all threads check must report partial visibility (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 2 ]; then
+		if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict unreadable maps check must refuse without a verdict'
+			fail=1
+		fi
+		expected_status=1
+	elif [ "$check_out" != "would be removed: $fresh/old" ]; then
+		echo 'FAIL: tolerated unreadable maps check must retain the usual verdict'
+		fail=1
+	fi
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] ||
+		! grep -Eq 'incomplete visibility into live processes \(/proc/999999101/task/99999910[12]\)' "$cfg/complete-scan.err" ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
+		echo "FAIL: unreadable maps on all threads cleanup must mark the scan partial (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 1 ]; then
+		if [ ! -e "$fresh/old" ] || [ ! -e "$fresh/mapped-fallback" ] || [ ! -e "$fresh/held" ] ||
+			[ -e "$cfg/complete-scan.called" ] ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+			! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict unreadable maps cleanup must remove nothing'
+			fail=1
+		fi
+	elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
+		echo 'FAIL: tolerated unreadable maps cleanup must clean old files and keep held files'
+		fail=1
+	fi
+done
+rm -f "$fresh/mapped-fallback"
+# net/unix read errors on the first namespace member are suppressed when a later
+# member supplies the table, but mark the scan partial if every member fails.
+mkdir -p "$fake_proc/999999201/task/999999201/net/unix" "$fake_proc/999999202/task/999999202/net"
+printf 'Name:\tsock1\nState:\tS (sleeping)\nTgid:\t999999201\nPid:\t999999201\nThreads:\t1\n' > "$fake_proc/999999201/task/999999201/status"
+printf 'Name:\tsock2\nState:\tS (sleeping)\nTgid:\t999999202\nPid:\t999999202\nThreads:\t1\n' > "$fake_proc/999999202/task/999999202/status"
+printf 'Num       RefCount Protocol Flags    Type St Inode Path\n' > "$fake_proc/999999202/task/999999202/net/unix"
+netns_sock=
+if command -v python3 >/dev/null; then
+	netns_sock=$fresh/netns-fallback.sock
+	python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()' "$netns_sock"
+	touch -h -d '13 hours ago' "$netns_sock"
+	printf '0000000000000000: 00000002 00000000 00010000 0001 01 4294967291 %s\n' "$netns_sock" >> "$fake_proc/999999202/task/999999202/net/unix"
+fi
+host_mntns=$(readlink /proc/self/ns/mnt)
+printf '%s\0%s\0%s\0%s\0%s\0%s\0' \
+	/proc/999999201/task/999999201/ns/net 'net:[4026539991]' \
+	/proc/999999202/task/999999202/ns/mnt "$host_mntns" \
+	/proc/999999202/task/999999202/ns/net 'net:[4026539991]' > "$cfg/extra-links"
+status=0
+fb_rules=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
+if [ "$status" -ne 0 ] || { [ -n "$netns_sock" ] && ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$netns_sock\""; } ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: --print-rules must protect sockets read through a fallback netns member without warning'
+	fail=1
+fi
+touch "$fresh/old"
+old "$fresh/old" "$fresh/held"
+rm -f "$cfg/complete-scan.prom"
+status=0
+shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || { [ -n "$netns_sock" ] && [ ! -S "$netns_sock" ]; } || [ ! -e "$fresh/held" ] ||
+	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: strict cleanup must succeed when a fallback netns member supplies net/unix'
+	fail=1
+fi
+rm -f "$fake_proc/999999202/task/999999202/net/unix"
+mkdir "$fake_proc/999999202/task/999999202/net/unix"
+for complete_scan in 1 unset ''; do
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	set -- env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+	[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
+	expected_status=0
+	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
+	status=0
+	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
+		! grep -Eq 'incomplete visibility into live processes \(/proc/99999920[12]/task/99999920[12]\)' "$cfg/complete-scan.err"; then
+		echo "FAIL: unreadable net/unix on all members check must report partial visibility (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 2 ]; then
+		if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict unreadable net/unix check must refuse without a verdict'
+			fail=1
+		fi
+		expected_status=1
+	elif [ "$check_out" != "would be removed: $fresh/old" ]; then
+		echo 'FAIL: tolerated unreadable net/unix check must retain the usual verdict'
+		fail=1
+	fi
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+	status=0
+	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] ||
+		! grep -Eq 'incomplete visibility into live processes \(/proc/99999920[12]/task/99999920[12]\)' "$cfg/complete-scan.err" ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
+		echo "FAIL: unreadable net/unix on all members cleanup must mark the scan partial (complete=$complete_scan)"
+		fail=1
+	fi
+	if [ "$expected_status" = 1 ]; then
+		if [ ! -e "$fresh/old" ] || { [ -n "$netns_sock" ] && [ ! -S "$netns_sock" ]; } || [ ! -e "$fresh/held" ] ||
+			[ -e "$cfg/complete-scan.called" ] ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
+			! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict unreadable net/unix cleanup must remove nothing'
+			fail=1
+		fi
+	elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
+		echo 'FAIL: tolerated unreadable net/unix cleanup must clean old files and keep held files'
+		fail=1
+	fi
+done
+rm -rf "$fake_proc" "$cfg/extra-links" "$fresh/netns-fallback.sock"
 # Verification batches for TMPDIR and Unix sockets must distinguish vanished
 # targets, denied live candidates, and sentinel-only batch truncation.
 start_tmpdir_verify_worker() {
