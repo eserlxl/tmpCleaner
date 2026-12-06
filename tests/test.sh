@@ -441,7 +441,8 @@ esac
 # The aged X tests exercise real keep-only probes unless the caller explicitly
 # substitutes a cleanup status or post-cleanup hook (as for fixtures outside /tmp).
 if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ] &&
-	[ -z "\${CLEAN_SHIM_POST_STATUS:-}" ] && [ -z "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
+	[ -z "\${CLEAN_SHIM_POST_STATUS:-}" ] && [ -z "\${CLEAN_SHIM_POST_UNLINK:-}" ] &&
+	[ -z "\${CLEAN_SHIM_POST_REDIRECT_LINK:-}" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
@@ -461,7 +462,24 @@ if [ -n "\${CLEAN_SHIM_KEEP_RULE:-}" ] && grep -Fxq -- "\$CLEAN_SHIM_KEEP_RULE";
 if [ -n "\${CLEAN_SHIM_POST_STATUS:-}" ]; then
 	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
 	[ -z "\${CLEAN_SHIM_POST_NO_SEARCH:-}" ] || chmod a-x -- "\$CLEAN_SHIM_POST_NO_SEARCH" || exit 1
+	if [ -n "\${CLEAN_SHIM_POST_REDIRECT_LINK:-}" ]; then
+		if [ -n "\${CLEAN_SHIM_POST_REDIRECT_TARGET:-}" ]; then
+			ln -sfn -- "\$CLEAN_SHIM_POST_REDIRECT_TARGET" "\$CLEAN_SHIM_POST_REDIRECT_LINK" || exit 1
+		else
+			rm -f -- "\$CLEAN_SHIM_POST_REDIRECT_LINK" || exit 1
+		fi
+	fi
 	exit "\$CLEAN_SHIM_POST_STATUS"
+fi
+if [ -n "\${CLEAN_SHIM_POST_REDIRECT_LINK:-}" ]; then
+	shim_rc=0
+	"$(command -v systemd-tmpfiles)" "\$@" || shim_rc=\$?
+	if [ -n "\${CLEAN_SHIM_POST_REDIRECT_TARGET:-}" ]; then
+		ln -sfn -- "\$CLEAN_SHIM_POST_REDIRECT_TARGET" "\$CLEAN_SHIM_POST_REDIRECT_LINK" || exit 1
+	else
+		rm -f -- "\$CLEAN_SHIM_POST_REDIRECT_LINK" || exit 1
+	fi
+	exit "\$shim_rc"
 fi
 if [ -n "\${CLEAN_SHIM_POST_UNLINK:-}" ]; then
 	shim_rc=0
@@ -7776,6 +7794,24 @@ if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run "--prefix=$
 	echo 'FAIL: the aliased preview must count only the two eligible siblings of the held file'
 	fail=1
 fi
+# Selecting both overlapping aliases announces the same two hard links twice; count each once.
+if ! TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --dry-run \
+	"--prefix=$count_root/overlap" "--prefix=$count_root/alias/overlap" \
+	3< "$count_held" >/dev/null 2> "$cfg/count.log" ||
+	! grep -Fxq "Would remove \"$count_nested/old\"" "$cfg/count.log" ||
+	! grep -Fxq "Would remove \"$count_root/alias/overlap/nested/old\"" "$cfg/count.log" ||
+	! grep -Fxq 'tmpcleaner: would remove 2 files and 0 directories (about 10 bytes)' "$cfg/count.log" ||
+	! grep -Fxq "tmpcleaner:   2 (10 bytes) under $dir" "$cfg/count.log"; then
+	echo 'FAIL: overlapping alias dry-run must count each file and its bytes once while keeping hard links separate'
+	fail=1
+fi
+if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --print-removable0 \
+	"--prefix=$count_root/overlap" "--prefix=$count_root/alias/overlap" \
+	3< "$count_held" > "$cfg/count.out" 2> "$cfg/count.log" ||
+	! printf '%s\0' "$count_nested/hard" "$count_nested/old" | cmp -s - "$cfg/count.out"; then
+	echo 'FAIL: overlapping alias --print-removable0 must export each stable pathname once'
+	fail=1
+fi
 count_files=10 count_dirs=0 count_bytes=11
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
@@ -7863,6 +7899,122 @@ while IFS= read -r count_line; do
 	[ ! -e "$count_path" ] || { echo "FAIL: counted fixture still exists: $count_path"; fail=1; }
 done < "$cfg/count.expected"
 rm -rf "$count_root" "$cfg/count-source"
+# Overlapping aliases count files, leaf symlinks, directories and bytes once while
+# keeping distinct hard-link names separate, and a redirected parent symlink between
+# walks must never publish surviving files as removed.
+alias_root=$(mktemp -d "$dir/alias-acct.XXXXXX")
+mkdir -p "$alias_root/real/sub/empty" "$alias_root/real/sub/blocked"
+printf '12345' > "$alias_root/real/sub/old"
+ln "$alias_root/real/sub/old" "$alias_root/real/sub/hard"
+ln -s old "$alias_root/real/sub/leaf"
+printf 'kept' > "$alias_root/real/sub/blocked/fresh"
+old "$alias_root/real/sub/old" "$alias_root/real/sub/empty" "$alias_root/real/sub/blocked"
+touch -h -d '13 hours ago' "$alias_root/real/sub/leaf"
+ln -s "$alias_root/real" "$alias_root/alias-a"
+ln -s "$alias_root/real" "$alias_root/alias-b"
+printf 'd %s/alias-a/sub - - - amM:12h\nd %s/alias-b/sub - - - amM:12h\n' \
+	"$alias_root" "$alias_root" > "$cfg/alias-acct.conf"
+if ! TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+	! grep -Fxq "Would remove \"$alias_root/alias-a/sub/old\"" "$cfg/alias-acct.err" ||
+	! grep -Fxq "Would remove \"$alias_root/alias-b/sub/old\"" "$cfg/alias-acct.err" ||
+	! grep -Fxq 'tmpcleaner: would remove 3 files and 1 directories (about 13 bytes)' "$cfg/alias-acct.err" ||
+	! grep -Fxq "tmpcleaner:   4 (13 bytes) under $dir" "$cfg/alias-acct.err"; then
+	echo 'FAIL: dual overlapping aliases must count hard links, leaf symlinks, directories and bytes once in --dry-run'
+	fail=1
+fi
+if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --print-removable0 \
+	> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" ||
+	! printf '%s\0' "$alias_root/real/sub/empty" "$alias_root/real/sub/hard" \
+		"$alias_root/real/sub/leaf" "$alias_root/real/sub/old" | cmp -s - "$cfg/alias-acct.out"; then
+	echo 'FAIL: dual overlapping aliases must export stable pathnames once in --print-removable0'
+	fail=1
+fi
+alias_suggest_expected=$(printf '# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (5 bytes) would be removed under %s\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\n# 1 entries (0 bytes) would be removed under %s\nx "%s"\n' \
+	"$alias_root/real/sub/hard" "$alias_root/real/sub/hard" \
+	"$alias_root/real/sub/old" "$alias_root/real/sub/old" \
+	"$alias_root/real/sub/leaf" "$alias_root/real/sub/leaf" \
+	"$alias_root/real/sub/empty" "$alias_root/real/sub/empty")
+status=0
+alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out" != "$alias_suggest_expected" ]; then
+	echo 'FAIL: dual overlapping aliases must deduplicate counts and bytes in --suggest-exclusions'
+	fail=1
+fi
+mkdir -p "$alias_root/dir-a/nested/sub" "$alias_root/dir-b/nested/sub" "$alias_root/dir-empty"
+printf 'surviving' > "$alias_root/dir-a/nested/sub/keep"
+printf 'd %s/parent-alias/nested/sub - - - amM:12h\n' "$alias_root" > "$cfg/alias-acct.conf"
+for redirect_case in to-b:0 to-b:42 to-empty:0 to-dangling:0 unlink:0; do
+	redirect_kind=${redirect_case%:*} backend_status=${redirect_case#*:}
+	expected_failure=null
+	[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+	case "$redirect_kind" in
+		to-b) redirect_target=$alias_root/dir-b ;;
+		to-empty) redirect_target=$alias_root/dir-empty ;;
+		to-dangling) redirect_target=$alias_root/missing-target ;;
+		unlink) redirect_target='' ;;
+	esac
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	: > "$cfg/summary.prom"
+	status=0
+	CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
+		CLEAN_SHIM_POST_REDIRECT_TARGET=$redirect_target \
+		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: a cleanup root parent changed between snapshots' "$cfg/summary.err" ||
+		! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+		! summary_metrics_ok 0 0 0 0; then
+		echo "FAIL: redirecting a parent symlink ($redirect_kind, status $backend_status) must withhold removals without reporting surviving files"
+		fail=1
+	fi
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	status=0
+	CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
+		CLEAN_SHIM_POST_REDIRECT_TARGET=$redirect_target \
+		TMPCLEANER_LIST=1 TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+	if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/alias-acct.err" ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: a cleanup root parent changed between snapshots' "$cfg/alias-acct.err"; then
+		echo "FAIL: redirecting a parent symlink ($redirect_kind, status $backend_status) must not publish prose disappearance records"
+		fail=1
+	fi
+done
+for redirect_mode in --print-removable0 --suggest-exclusions; do
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	status=0
+	CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias CLEAN_SHIM_POST_REDIRECT_TARGET=$alias_root/dir-b \
+		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" "$redirect_mode" \
+		> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/alias-acct.out" ] ||
+		! grep -Fq 'snapshot parent changed during the preview' "$cfg/alias-acct.err"; then
+		echo "FAIL: redirecting a parent symlink during $redirect_mode must abort without publishing paths"
+		fail=1
+	fi
+done
+# Deleting a nested directory beneath an unchanged parent symlink still publishes complete counts.
+rm -f "$alias_root/dir-a/nested/sub/keep"
+printf '1234' > "$alias_root/dir-a/nested/sub/old"
+old "$alias_root/dir-a/nested/sub/old" "$alias_root/dir-a/nested/sub" "$alias_root/dir-a/nested"
+ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+printf 'd %s/dir-a - - - amM:12h\nd %s/parent-alias/nested/sub - - - amM:12h\n' \
+	"$alias_root" "$alias_root" > "$cfg/alias-acct.conf"
+: > "$cfg/summary.prom"
+status=0
+TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+	> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$alias_root/dir-a/nested" ] ||
+	! summary_ok 0 null 1 2 4 true || ! summary_metrics_ok 1 2 4 1; then
+	echo 'FAIL: removing a nested parent directory under an unchanged alias must still report complete counts'
+	fail=1
+fi
+rm -rf "$alias_root" "$cfg/alias-acct.conf" "$cfg/alias-acct.out" "$cfg/alias-acct.err" "$cfg/summary.err" "$cfg/summary.prom"
 
 # TMPDIR reaches scratch through a symlink. Its physical name can contain glob and control bytes.
 # The single-quoted root also exercises the removal-count parser.
