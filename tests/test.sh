@@ -9663,6 +9663,15 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must warn on /tmp-level and depth-4 markers, keep depth-2 markers quiet, and leave misplaced marker directories unprotected'
 	fail=1
 fi
+status=0
+shim env FIND_SHIM_DEPTH_ONE_MARKER=1 markers_warned=1 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq 'tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: /tmp/.tmpcleaner-keep' "$cfg/marker.err" ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker.err"; then
+	echo 'FAIL: --dry-run must still warn on misplaced markers when markers_warned=1 is set in the environment'
+	fail=1
+fi
 # More than 5 misplaced markers cap individual warnings at 5 (masking control
 # bytes as ?) and append the "... and N more" summary; depth > 6 is not scanned.
 ctrl_misplaced="$dir/job/$(printf 'd\001\t\177')/.tmpcleaner-keep"
