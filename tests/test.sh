@@ -658,6 +658,84 @@ fi
 if [ -n "\${AWK_SHIM_DESCENDANTS:-}" ] && [ -n "\${DESCENDANTS:-}" ]; then
 	export DESCENDANTS="\$AWK_SHIM_DESCENDANTS"
 fi
+if [ -n "\${AWK_SHIM_MOUNT_PATTERN:-}" ] && [ -n "\${WALK_ROOT:-}" ] && [ -n "\${REAL_ROOT:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */nested-mounts) arg=\$AWK_SHIM_MOUNT_PATTERN ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_X_EXCLUDES:-}" ]; then
+	case "\$*" in
+		*'-v form=literal '*)
+			for arg do
+				shift
+				case "\$arg" in */excludes|*/excludes-without) arg=\$AWK_SHIM_X_EXCLUDES ;; esac
+				set -- "\$@" "\$arg"
+			done ;;
+	esac
+fi
+if [ -n "\${AWK_SHIM_X_SORTED:-}" ]; then
+	case "\$*" in
+		*'-v form=rule '*)
+			for arg do
+				shift
+				case "\$arg" in */sorted|*/sorted-without) arg=\$AWK_SHIM_X_SORTED ;; esac
+				set -- "\$@" "\$arg"
+			done ;;
+	esac
+fi
+if [ -n "\${AWK_SHIM_PROTECTED:-}" ] && [ -n "\${PROTECTED:-}" ]; then
+	export PROTECTED="\$AWK_SHIM_PROTECTED"
+fi
+if [ -n "\${AWK_SHIM_FILTER_MOUNTS:-}" ] && [ -n "\${PROTECTED:-}" ] && [ -n "\${MOUNTS:-}" ]; then
+	export MOUNTS="\$AWK_SHIM_FILTER_MOUNTS"
+fi
+if [ -n "\${AWK_SHIM_SYMLINKS:-}" ] && [ -n "\${PROTECTED:-}" ] && [ -n "\${SYMLINKS:-}" ]; then
+	export SYMLINKS="\$AWK_SHIM_SYMLINKS"
+fi
+if [ -n "\${AWK_SHIM_INCLUDE_PREFIXES:-}" ] && [ -n "\${PROTECTED:-}" ] && [ -n "\${INCLUDE_PREFIXES:-}" ]; then
+	export INCLUDE_PREFIXES="\$AWK_SHIM_INCLUDE_PREFIXES"
+fi
+if [ -n "\${AWK_SHIM_RULES_RAW:-}" ] && [ -n "\${PROTECTED:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */rules-raw) arg=\$AWK_SHIM_RULES_RAW ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_EXCL:-}" ] && [ -n "\${PROTECTED:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */excl|*/excl-without) arg=\$AWK_SHIM_EXCL ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+metrics_shim_hit=0
+if [ -n "\${AWK_SHIM_METRICS_PROTECTED:-}" ] && [ -z "\${HOLDERS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in
+			*/export-sorted)
+				arg=\$AWK_SHIM_METRICS_PROTECTED
+				metrics_shim_hit=1
+				;;
+		esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_METRICS_MARKED:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in
+			*/markers-sorted)
+				arg=\$AWK_SHIM_METRICS_MARKED
+				metrics_shim_hit=1
+				;;
+		esac
+		set -- "\$@" "\$arg"
+	done
+fi
 if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
 	case "\$1" in
 		*'getline line < "/proc/self/mountinfo"'*)
@@ -717,6 +795,12 @@ case "\$*" in
 		[ -z "\${DURATION_SHIM_SIGNAL_PID:-}" ] || kill -TERM "\$DURATION_SHIM_SIGNAL_PID"
 		[ -z "\${DURATION_SHIM_FAIL:-}" ] || exit 1 ;;
 esac
+if [ "\$metrics_shim_hit" = 1 ] && [ -n "\${AWK_SHIM_METRICS_STATUS:-}" ]; then
+	rc=0
+	"$(command -v gawk)" "\$@" || rc=\$?
+	printf '%s\n' "\$rc" > "\$AWK_SHIM_METRICS_STATUS"
+	exit "\$rc"
+fi
 exec "$(command -v gawk)" "\$@"
 SHIM
 cat > "$shimdir/realpath" <<SHIM
@@ -6127,6 +6211,86 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefai
 	fail=1
 fi
 rm -f "$dir/escapefail.txt" "$cfg/escapefail.out" "$cfg/escapefail.err"
+# Protection-layer NUL loaders and rule readers must fail closed on directories and unterminated records.
+prot_root=$(mktemp -d "$dir/prot-loader.XXXXXX")
+printf 'd "%s" - - - amM:12h\n' "$prot_root" > "$cfg/prot.conf"
+printf 'keep me\n' > "$prot_root/old.txt"
+old "$prot_root/old.txt"
+printf '%s' "$prot_root/fake-mnt" > "$cfg/prot-mounts-trunc"
+printf '%s' "$prot_root/excl" > "$cfg/prot-excludes-trunc"
+printf '%s\0%s' "$prot_root/excl" "$prot_root/other" > "$cfg/prot-sorted-trunc"
+printf '%s\0%s' "$prot_root/lnk" '/tmp' > "$cfg/prot-symlinks-trunc"
+printf '%s' "$prot_root" > "$cfg/prot-include-trunc"
+for prot_case in \
+	mount-pattern-dir mount-pattern-trunc \
+	x-excludes-dir x-excludes-trunc x-sorted-dir x-sorted-trunc \
+	filter-protected-dir filter-protected-trunc \
+	filter-mounts-dir filter-mounts-trunc \
+	filter-symlinks-dir filter-symlinks-trunc \
+	filter-include-dir filter-include-trunc \
+	filter-rules-raw-dir filter-excl-dir; do
+	for prot_mode in real rules check dry; do
+		case "$prot_case:$prot_mode" in
+			filter-include-*:rules|filter-include-*:check) continue ;;
+			filter-include-*:*) ;;
+			*:dry) continue ;;
+		esac
+		case "$prot_case" in
+			mount-pattern-dir) set -- "AWK_SHIM_MOUNT_PATTERN=$cfg" ;;
+			mount-pattern-trunc) set -- "AWK_SHIM_MOUNT_PATTERN=$cfg/prot-mounts-trunc" ;;
+			x-excludes-dir) set -- "AWK_SHIM_X_EXCLUDES=$cfg" ;;
+			x-excludes-trunc) set -- "AWK_SHIM_X_EXCLUDES=$cfg/prot-excludes-trunc" ;;
+			x-sorted-dir) set -- "AWK_SHIM_X_SORTED=$cfg" ;;
+			x-sorted-trunc) set -- "AWK_SHIM_X_SORTED=$cfg/prot-sorted-trunc" ;;
+			filter-protected-dir) set -- "AWK_SHIM_PROTECTED=$cfg" ;;
+			filter-protected-trunc) set -- "AWK_SHIM_PROTECTED=$cfg/prot-sorted-trunc" ;;
+			filter-mounts-dir) set -- "AWK_SHIM_FILTER_MOUNTS=$cfg" ;;
+			filter-mounts-trunc) set -- "AWK_SHIM_FILTER_MOUNTS=$cfg/prot-mounts-trunc" ;;
+			filter-symlinks-dir) set -- "AWK_SHIM_SYMLINKS=$cfg" ;;
+			filter-symlinks-trunc) set -- "AWK_SHIM_SYMLINKS=$cfg/prot-symlinks-trunc" ;;
+			filter-include-dir) set -- "AWK_SHIM_INCLUDE_PREFIXES=$cfg" ;;
+			filter-include-trunc) set -- "AWK_SHIM_INCLUDE_PREFIXES=$cfg/prot-include-trunc" ;;
+			filter-rules-raw-dir) set -- "AWK_SHIM_RULES_RAW=$cfg" ;;
+			filter-excl-dir) set -- "AWK_SHIM_EXCL=$cfg" ;;
+		esac
+		rm -rf "$cfg/prot.clean" "$cfg/prot.out" "$cfg/prot.err" "$cfg/failure.prom" "$cfg/failure.lck"
+		status=0
+		case "$prot_mode:$prot_case" in
+			real:filter-include-*)
+				printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
+				env "$@" CLEAN_SHIM_MARKER=$cfg/prot.clean TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_CONF=$cfg/prot.conf \
+					sh "$here/tmpcleaner" "--prefix=$prot_root" > "$cfg/prot.out" 2> "$cfg/prot.err" || status=$? ;;
+			dry:filter-include-*)
+				env "$@" CLEAN_SHIM_MARKER=$cfg/prot.clean TMPCLEANER_CONF=$cfg/prot.conf \
+					sh "$here/tmpcleaner" --dry-run "--prefix=$prot_root" > "$cfg/prot.out" 2> "$cfg/prot.err" || status=$? ;;
+			real:*)
+				printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
+				env "$@" CLEAN_SHIM_MARKER=$cfg/prot.clean TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_CONF=$cfg/prot.conf \
+					sh "$here/tmpcleaner" > "$cfg/prot.out" 2> "$cfg/prot.err" || status=$? ;;
+			rules:*)
+				env "$@" CLEAN_SHIM_MARKER=$cfg/prot.clean TMPCLEANER_CONF=$cfg/prot.conf \
+					sh "$here/tmpcleaner" --print-rules > "$cfg/prot.out" 2> "$cfg/prot.err" || status=$? ;;
+			check:*)
+				env "$@" CLEAN_SHIM_MARKER=$cfg/prot.clean TMPCLEANER_CONF=$cfg/prot.conf \
+					sh "$here/tmpcleaner" --check "$prot_root/old.txt" > "$cfg/prot.out" 2> "$cfg/prot.err" || status=$? ;;
+		esac
+		prot_expected=1
+		[ "$prot_mode" != check ] || prot_expected=2
+		if [ "$status" -ne "$prot_expected" ] || [ -s "$cfg/prot.out" ] || [ -e "$cfg/prot.clean" ] || [ ! -f "$prot_root/old.txt" ] ||
+			! grep -Fq 'nothing was removed' "$cfg/prot.err" ||
+			{ [ "$prot_mode" = real ] && ! { failure_metrics_ok && grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/failure.prom"; }; }; then
+			echo "FAIL: protection loader must fail closed without emitting rules or cleaning ($prot_case, $prot_mode)"
+			fail=1
+		fi
+		if [ ! -f "$prot_root/old.txt" ]; then
+			printf 'keep me\n' > "$prot_root/old.txt"
+			old "$prot_root/old.txt"
+		fi
+	done
+done
+rm -rf "$prot_root" "$cfg/prot.conf" "$cfg/prot.clean" "$cfg/prot.out" "$cfg/prot.err" \
+	"$cfg/prot-mounts-trunc" "$cfg/prot-excludes-trunc" "$cfg/prot-sorted-trunc" \
+	"$cfg/prot-symlinks-trunc" "$cfg/prot-include-trunc" "$cfg/failure.prom" "$cfg/failure.lck"
 # Exclusion formatting must emit escaped x rules directly in awk without invoking sed or tr.
 escape_root=$(mktemp -d "$dir/escape-direct.XXXXXX")
 escape_tools=$cfg/escape-tools
@@ -10835,6 +10999,38 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$marked_sort_ok" -lt 3 
 	echo 'FAIL: real run must preserve tmpcleaner_marked_directories and exit 0 when sorting markers succeeds'
 	fail=1
 fi
+printf '%s' "$dir/open a%b.txt" > "$cfg/metrics-export-trunc"
+printf '%s' "$dir/job" > "$cfg/metrics-markers-trunc"
+for metrics_fail_case in export-dir export-trunc markers-dir markers-trunc; do
+	rm -rf "$cfg/metrics-loader.prom" "$cfg/metrics-loader.lck" "$cfg/metrics-loader.status"
+	status=0
+	case "$metrics_fail_case" in
+		export-dir) set -- "AWK_SHIM_METRICS_PROTECTED=$cfg" ;;
+		export-trunc) set -- "AWK_SHIM_METRICS_PROTECTED=$cfg/metrics-export-trunc" ;;
+		markers-dir) set -- "AWK_SHIM_METRICS_MARKED=$cfg" ;;
+		markers-trunc) set -- "AWK_SHIM_METRICS_MARKED=$cfg/metrics-markers-trunc" ;;
+	esac
+	env "$@" AWK_SHIM_METRICS_STATUS="$cfg/metrics-loader.status" \
+		TMPCLEANER_CONF=$cfg/marker-sort.conf TMPCLEANER_METRICS=$cfg/metrics-loader.prom \
+		sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+	metrics_protected=$(LC_ALL=C gawk '$1 == "tmpcleaner_protected_paths" { print $2; exit }' "$cfg/metrics-loader.prom" 2>/dev/null || :)
+	metrics_marked=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/metrics-loader.prom" 2>/dev/null || :)
+	case "$metrics_protected" in ''|*[!0-9]*) metrics_protected=-1 ;; esac
+	case "$metrics_marked" in ''|*[!0-9]*) metrics_marked=-1 ;; esac
+	metrics_ok=0
+	case "$metrics_fail_case" in
+		export-*) if [ "$metrics_protected" -eq 0 ] && [ "$metrics_marked" -ge 3 ]; then metrics_ok=1; fi ;;
+		markers-*) if [ "$metrics_marked" -eq 0 ] && [ "$metrics_protected" -ge 1 ]; then metrics_ok=1; fi ;;
+	esac
+	if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$metrics_ok" != 1 ] ||
+		[ "$(cat "$cfg/metrics-loader.status" 2>/dev/null || :)" != 1 ] ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/metrics-loader.prom" ||
+		[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
+		echo "FAIL: real run must reject unreadable or truncated metrics count input and leave the affected gauge at 0 ($metrics_fail_case)"
+		fail=1
+	fi
+done
+rm -rf "$cfg/metrics-export-trunc" "$cfg/metrics-markers-trunc" "$cfg/metrics-loader.prom" "$cfg/metrics-loader.lck" "$cfg/metrics-loader.status"
 rm -rf "$cfg/marker-sort.conf" "$cfg/marker-sort-fail.prom" "$cfg/marker-sort-fail.lck" "$cfg/marker-sort-ok.prom" "$cfg/marker-sort-ok.lck"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check "$dir/job/old" \

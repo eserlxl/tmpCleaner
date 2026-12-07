@@ -888,6 +888,8 @@ read_mounts() {
 mount_pattern() {
 	WALK_ROOT=$1 REAL_ROOT=$2 LC_ALL=C gawk '
 		BEGIN { RS = "\0"; root = ENVIRON["REAL_ROOT"] }
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+		RT != "\0" { failed = 1; exit 1 }
 		{
 			if (index($0, root "/") == 1) point = ENVIRON["WALK_ROOT"] substr($0, length(root) + 1)
 			else if ($0 == root || index(root, $0 "/") == 1) point = ENVIRON["WALK_ROOT"]
@@ -895,7 +897,8 @@ mount_pattern() {
 			gsub(/[][\\.^$*+?(){}|]/, "\\\\&", point)
 			printf "%s(%s)", separator, point
 			separator = "|"
-		}' "$scratch/nested-mounts"
+		}
+		END { if (failed || fflush() != 0) exit 1 }' "$scratch/nested-mounts"
 }
 
 # Check each batch's sentinel in awk. Only an ordinary tool exit with per-entry
@@ -1542,11 +1545,14 @@ x_rule_paths() {
 			RS = "\0"
 			if (form != "literal") init_controls()
 		}
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+		RT != "\0" { failed = 1; exit 1 }
 		{
 			shorten_x_pattern($0, out)
 			if (out["path"] != $0) warn_ancestor(out["path"])
 			print (form == "literal" ? out["path"] : "x " quote_tmpfiles(out["pattern"]))
-		}' "$@"
+		}
+		END { if (failed || fflush() != 0) exit 1 }' "$@"
 }
 
 escape_x_rules() {
@@ -2102,14 +2108,21 @@ filter_rules() {
 		BEGIN {
 			init_controls()
 			RS = "\0"
-			while ((got = (getline prefix < ENVIRON["PROTECTED"])) > 0) prefixes[prefix] = 1
-			if (got < 0 || !length(prefixes)) refuse()
-			close(ENVIRON["PROTECTED"])
+			protected_file = ENVIRON["PROTECTED"]
+			while ((got = (getline prefix < protected_file)) > 0) {
+				if (RT != "\0") refuse("cannot read protected paths")
+				prefixes[prefix] = 1
+			}
+			if (got < 0 || close(protected_file) != 0 || !length(prefixes)) refuse("cannot read protected paths")
 			mounts_file = ENVIRON["MOUNTS"]
-			while ((got = (getline point < mounts_file)) > 0) mounts[++mount_count] = point
+			while ((got = (getline point < mounts_file)) > 0) {
+				if (RT != "\0") refuse("cannot read nested mounts")
+				mounts[++mount_count] = point
+			}
 			if (got < 0 || close(mounts_file) != 0) refuse("cannot read nested mounts")
 			link_file = ENVIRON["SYMLINKS"]
 			while ((got = (getline point < link_file)) > 0) {
+				if (RT != "\0") refuse("cannot read symlink paths")
 				if (point == "/tmp") { links_scanned = 1; continue }
 				if (sub(/^!/, "", point)) { unscanned[point] = 1; continue }
 				parent = point; sub(/\/[^/]*$/, "", parent)
@@ -2118,7 +2131,10 @@ filter_rules() {
 			if (got < 0 || close(link_file) != 0) refuse("cannot read symlink paths")
 			include_file = ENVIRON["INCLUDE_PREFIXES"]
 			if (include_file != "") {
-				while ((got = (getline p < include_file)) > 0) includes[simplify(p)] = 1
+				while ((got = (getline p < include_file)) > 0) {
+					if (RT != "\0") refuse("cannot read --prefix filters")
+					includes[simplify(p)] = 1
+				}
 				if (got < 0 || close(include_file) != 0) refuse("cannot read --prefix filters")
 			}
 			RS = "\n"
@@ -2130,6 +2146,7 @@ filter_rules() {
 			keep_index = ENVIRON["KEEP_INDEX"]
 			if (keep_index != "") printf "" > keep_index
 		}
+		BEGINFILE { if (ERRNO != "") refuse("cannot read rules") }
 		{
 			sub(/\015$/, "")
 			# tmpfiles also treats a raw NUL as a line ending.
@@ -3815,12 +3832,22 @@ done
 # count too. Scratch files sit in one private directory (mode 0700, random
 # name) that the rules exclude and the snapshots skip.
 generate_rules "$scratch/walk-roots"
-if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C gawk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/export-sorted" 2>/dev/null); then
+if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C gawk '
+	BEGIN { RS = "\0" }
+	BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+	RT != "\0" { failed = 1; exit 1 }
+	END { if (failed) exit 1; print NR + 0; if (fflush() != 0) exit 1 }
+' "$scratch/export-sorted" 2>/dev/null); then
 	metric_protected=$protected
 fi
 if [ -n "${TMPCLEANER_METRICS:-}" ] &&
 	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" > "$scratch/markers-sorted" 2>/dev/null &&
-	marked=$(LC_ALL=C gawk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/markers-sorted" 2>/dev/null); then
+	marked=$(LC_ALL=C gawk '
+	BEGIN { RS = "\0" }
+	BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+	RT != "\0" { failed = 1; exit 1 }
+	END { if (failed) exit 1; print NR + 0; if (fflush() != 0) exit 1 }
+' "$scratch/markers-sorted" 2>/dev/null); then
 	metric_marked=$marked
 fi
 sizes_file=''
