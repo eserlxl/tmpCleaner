@@ -383,7 +383,7 @@ tmpcleaner_removed_directories $metric_directories
 # HELP tmpcleaner_removed_bytes Apparent size in bytes of non-directory entries observed removed in the last run.
 # TYPE tmpcleaner_removed_bytes gauge
 tmpcleaner_removed_bytes $metric_bytes
-# HELP tmpcleaner_counts_available Whether the removal gauges of the last run hold complete counts.
+# HELP tmpcleaner_counts_available Whether the last run exited 0 with complete removal counts.
 # TYPE tmpcleaner_counts_available gauge
 tmpcleaner_counts_available $metric_counts
 # HELP tmpcleaner_protected_paths Number of in-use /tmp paths the last run protected from cleanup.

@@ -173,7 +173,9 @@ run cannot obtain complete counts.
 from two complete walks, even when all three removal gauges are zero. If
 either walk is incomplete or removal accounting fails, all three removal
 gauges and the availability gauge are `0`. A failed run also sets the
-availability gauge to `0`.
+availability gauge to `0`. A backend failure after two complete walks still
+publishes the observed removal gauges next to that `0`, while the JSON record
+of the same run reports zero counts and `counts_available:false`.
 
 `tmpcleaner_protected_paths` is the number of unique in-use `/tmp` paths the
 last run protected from cleanup (excluding the scratch directory and its

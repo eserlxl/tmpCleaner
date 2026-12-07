@@ -10507,6 +10507,28 @@ if [ "$status" -ne 42 ] ||
 	echo 'FAIL: a first-ever failing run must write 0 for tmpcleaner_last_success_timestamp_seconds'
 	fail=1
 fi
+# A backend failure after two complete walks still publishes the observed
+# removal gauges, while the availability gauge stays 0 for the failed run.
+mkdir "$dir/backend-gauges"
+printf 'backend gauge fixture\n' > "$dir/backend-gauges/old"
+backend_gauge_bytes=$(wc -c < "$dir/backend-gauges/old")
+old "$dir/backend-gauges/old"
+printf 'd %s/backend-gauges - - - amM:12h\n' "$dir" > "$cfg/backend-gauges.conf"
+rm -f "$cfg/backend-gauges.prom"
+status=0
+shim env CLEAN_SHIM_POST_STATUS=42 TMPCLEANER_CONF=$cfg/backend-gauges.conf TMPCLEANER_METRICS=$cfg/backend-gauges.prom \
+	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/backend-gauges.err" || status=$?
+if [ "$status" -ne 42 ] || [ -e "$dir/backend-gauges/old" ] ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories 0' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq "tmpcleaner_removed_bytes $backend_gauge_bytes" "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 42' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/backend-gauges.prom"; then
+	echo 'FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts'
+	fail=1
+fi
+rm -rf "$dir/backend-gauges" "$cfg/backend-gauges.conf" "$cfg/backend-gauges.prom" "$cfg/backend-gauges.err"
 for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 	status=0
 	shim env DATE_SHIM_VALUE=${duration_case%:*} CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=${duration_case#*:} \
@@ -10723,7 +10745,7 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_bytes Apparent size in bytes of non-directory entries observed removed in the last run.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_removed_bytes gauge' "$cfg/metrics.prom" &&
 	grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/metrics.prom" &&
-	grep -Fxq '# HELP tmpcleaner_counts_available Whether the removal gauges of the last run hold complete counts.' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_counts_available Whether the last run exited 0 with complete removal counts.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_counts_available gauge' "$cfg/metrics.prom" &&
 	grep -Fxq 'tmpcleaner_counts_available 1' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_protected_paths Number of in-use /tmp paths the last run protected from cleanup.' "$cfg/metrics.prom" &&
