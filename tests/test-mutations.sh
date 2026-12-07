@@ -29,6 +29,7 @@ after-walk-failure	elif [ "$walk_state" = partial ]; then	elif false; then	FAIL:
 removable0-forged-skip	$0 in forged {	0 {	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
 removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
 escape-fail-closed	escape_x_rules '\n' "$2" > "$3" || return 1	escape_x_rules '\n' "$2" > "$3" || :	FAIL: a failed exclusion escape must stop
+quoted-target-refusal	if (length(path) >= path_max) refuse(label " exceeds the tmpfiles path limit")	if (length(path) > path_max) refuse(label " exceeds the tmpfiles path limit")	FAIL: --print-rules must refuse an overlong narrowed X glob match before running the backend
 EOF
 }
 

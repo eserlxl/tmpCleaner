@@ -13301,6 +13301,132 @@ kill "$alias_deep_pid"; wait "$alias_deep_pid" 2>/dev/null || :
 forget_pid "$alias_deep_pid"
 rm -rf "$alias_deep_root" "$cfg/alias-deep.conf" "$cfg/alias-deep.rules" "$cfg/alias-deep.err"
 
+# Narrowed X and aged x glob matches whose quoted_target() escaped length reaches
+# PATH_MAX (4096) must stop every mode before running the backend, while a
+# 4095-byte escaped match (leaving literal ] unescaped) remains accepted.
+glob_deep_root=$dir/glob-deep
+glob_deep_other=$glob_deep_root/other
+glob_deep_base=$glob_deep_root/base
+while [ "$((3900 - ${#glob_deep_base}))" -gt 255 ]; do
+	glob_deep_base=$glob_deep_base/$deep_part
+done
+glob_deep_base=$glob_deep_base/$(printf '%0*d' "$((3900 - 1 - ${#glob_deep_base}))" 0)
+glob_deep_stars=$(printf '%095d' 0 | tr 0 '*')
+glob_deep_esc_stars=$(printf '%095d' 0 | sed 's/0/\\\\*/g')
+glob_deep_fit="$glob_deep_base/fit]$glob_deep_stars"
+glob_deep_over="$glob_deep_base/over]$glob_deep_stars"
+glob_deep_excl=$glob_deep_base/keep
+glob_deep_fit_rule="$glob_deep_base/fit]$glob_deep_esc_stars"
+mkdir -p "$glob_deep_other" "$glob_deep_fit" "$glob_deep_over" "$glob_deep_excl"
+if [ "${#glob_deep_base}" -ne 3900 ] || [ "${#glob_deep_fit}" -ne 4000 ] || [ "${#glob_deep_over}" -ne 4001 ]; then
+	echo 'FAIL: narrowed glob PATH_MAX fixture lengths did not hit the 4095/4096 escaped boundary'
+	fail=1
+fi
+touch "$glob_deep_other/old" "$glob_deep_fit/old" "$glob_deep_over/old" "$glob_deep_excl/old"
+old "$glob_deep_other/old" "$glob_deep_fit/old" "$glob_deep_over/old" "$glob_deep_excl/old"
+for glob_deep_type in X x; do
+	glob_deep_rule="$glob_deep_type \"$glob_deep_base/*\" - - - mM:1h"
+	glob_deep_err="tmpcleaner: cannot safely interpret rule with in-use protection: $glob_deep_type glob match exceeds the tmpfiles path limit: $glob_deep_rule"
+	printf 'd "%s" - - - mM:12h\n%s\n' "$glob_deep_other" "$glob_deep_rule" > "$cfg/glob-deep.conf"
+	rm -f "$cfg/glob-deep.clean"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/glob-deep.clean \
+		TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/glob-deep.out" ] || [ -e "$cfg/glob-deep.clean" ] ||
+		! grep -Fxq -- "$glob_deep_err" "$cfg/glob-deep.err" ||
+		! grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' "$cfg/glob-deep.err"; then
+		echo "FAIL: --print-rules must refuse an overlong narrowed $glob_deep_type glob match before running the backend"
+		fail=1
+	fi
+	rm -f "$cfg/glob-deep.clean"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/glob-deep.clean \
+		TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/glob-deep.out" ] || [ -e "$cfg/glob-deep.clean" ] ||
+		[ ! -f "$glob_deep_other/old" ] || [ ! -f "$glob_deep_fit/old" ] ||
+		[ ! -f "$glob_deep_over/old" ] || [ ! -f "$glob_deep_excl/old" ] ||
+		! grep -Fxq -- "$glob_deep_err" "$cfg/glob-deep.err" ||
+		! grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' "$cfg/glob-deep.err"; then
+		echo "FAIL: cleanup must refuse an overlong narrowed $glob_deep_type glob match without running the backend"
+		fail=1
+	fi
+	rm -f "$cfg/glob-deep.clean"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/glob-deep.clean \
+		TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" --check "$glob_deep_other/old" "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/glob-deep.out" ] || [ -e "$cfg/glob-deep.clean" ] ||
+		! grep -Fxq -- "$glob_deep_err" "$cfg/glob-deep.err" ||
+		! grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' "$cfg/glob-deep.err"; then
+		echo "FAIL: --check must refuse an overlong narrowed $glob_deep_type glob match without printing a verdict"
+		fail=1
+	fi
+	rm -f "$cfg/glob-deep.clean"
+	status=0
+	printf '%s\0' "$glob_deep_other/old" |
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/glob-deep.clean \
+		TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/glob-deep.out" ] || [ -e "$cfg/glob-deep.clean" ] ||
+		! grep -Fxq -- "$glob_deep_err" "$cfg/glob-deep.err" ||
+		! grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' "$cfg/glob-deep.err"; then
+		echo "FAIL: --check0 must refuse an overlong narrowed $glob_deep_type glob match without printing a verdict"
+		fail=1
+	fi
+done
+rm -rf "$glob_deep_over"
+for glob_deep_type in X x; do
+	glob_deep_rule="$glob_deep_type \"$glob_deep_base/*\" - - - mM:1h"
+	printf 'd "%s" - - - mM:12h\n%s\n' "$glob_deep_other" "$glob_deep_rule" > "$cfg/glob-deep.conf"
+	touch "$glob_deep_other/old" "$glob_deep_fit/old" "$glob_deep_fit/fresh" "$glob_deep_excl/old"
+	old "$glob_deep_other/old" "$glob_deep_fit/old" "$glob_deep_excl/old"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" \
+		--print-rules "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/glob-deep.err" ] ||
+		! grep -Fxq -- "x \"$glob_deep_base/*\"" "$cfg/glob-deep.out" ||
+		! grep -Fxq -- "$glob_deep_type \"$glob_deep_fit_rule\" - - - mM:1h" "$cfg/glob-deep.out" ||
+		! grep -Fxq -- "x \"$glob_deep_excl\"" "$cfg/glob-deep.out" ||
+		grep -Fxq -- "$glob_deep_type \"$glob_deep_excl\" - - - mM:1h" "$cfg/glob-deep.out"; then
+		echo "FAIL: --print-rules must accept a 4095-byte escaped narrowed $glob_deep_type glob match"
+		fail=1
+	fi
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" \
+		--check "$glob_deep_other/old" "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/glob-deep.err" ] ||
+		[ "$(cat "$cfg/glob-deep.out")" != "would be removed: $glob_deep_other/old" ]; then
+		echo "FAIL: --check must accept a 4095-byte escaped narrowed $glob_deep_type glob match"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$glob_deep_other/old" |
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" \
+		--check0 "--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/glob-deep.err" ] ||
+		! printf 'removed\0%s\0' "$glob_deep_other/old" | cmp -s - "$cfg/glob-deep.out"; then
+		echo "FAIL: --check0 must accept a 4095-byte escaped narrowed $glob_deep_type glob match"
+		fail=1
+	fi
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/glob-deep.conf sh "$here/tmpcleaner" \
+		"--exclude-prefix=$glob_deep_excl" \
+		> "$cfg/glob-deep.out" 2> "$cfg/glob-deep.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/glob-deep.out" ] ||
+		[ -e "$glob_deep_other/old" ] || [ -e "$glob_deep_fit/old" ] ||
+		[ ! -f "$glob_deep_fit/fresh" ] || [ ! -f "$glob_deep_excl/old" ] ||
+		[ "$(cat "$cfg/glob-deep.err")" != 'tmpcleaner: 2 files and 0 directories disappeared during the run' ]; then
+		echo "FAIL: cleanup must accept and clean a 4095-byte escaped narrowed $glob_deep_type glob match"
+		fail=1
+	fi
+done
+rm -rf "$glob_deep_root" "$cfg/glob-deep.conf" "$cfg/glob-deep.out" "$cfg/glob-deep.err" "$cfg/glob-deep.clean"
+
 # Omit directory birth time so only ctime can keep a newly extracted empty
 # directory, even on a test filesystem that reports birth time.
 dir2=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
