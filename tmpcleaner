@@ -2086,9 +2086,13 @@ filter_rules() {
 		}
 		# Narrowing a glob must not give an X a different directory rule from
 		# which to inherit an age, including rules later in the configuration.
-		function ambiguous_owner(pattern, root, parts, dirs, depth, i, wildcard) {
+		# A same-depth unaged directory rule blocks inheritance for an unaged X,
+		# while a strict-ancestor unaged directory rule does not.
+		function ambiguous_owner(pattern, root, state, unaged, parts, dirs, depth, nparts, i, wildcard) {
 			depth = split(root, dirs, "/")
-			if (split(pattern, parts, "/") < depth) return 0
+			nparts = split(pattern, parts, "/")
+			if (nparts < depth) return 0
+			if (!state && (!unaged || nparts != depth)) return 0
 			for (i = 2; i <= depth; i++) {
 				if (!possible_component(dirs[i], parts[i])) return 0
 				if (parts[i] ~ /[[*?]/) wildcard = 1
@@ -2188,7 +2192,10 @@ filter_rules() {
 				# Keep new glob matches out of parent walks until the next scan.
 				# Only the checked targets below can start independent cleanup.
 				emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
-				if (type == "X" && ntargets) narrowed[path] = $0
+				if (type == "X" && ntargets) {
+					if (!(path in narrowed) || (!has_age && !narrowed_unaged[path])) narrowed[path] = $0
+					narrowed_unaged[path] = narrowed_unaged[path] || !has_age
+				}
 				asort(targets)
 				for (i = 1; i <= ntargets; i++) emit($1 " " quoted_target(targets[i], type " glob match") rest)
 				next
@@ -2196,14 +2203,19 @@ filter_rules() {
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?{}]/) refuse()
 			allowed = allowed_root(path, selected, 0, 0, (type ~ /^[rR]$/) ? "leaf" : ((type ~ /^[xX]$/) ? "x-final" : ""))
 			if (!selected) next
+			# First d/D/v/q/Q wins per path: 2 = aged, 1 = quoted/escaped non-dash, 0 = unaged.
+			# Record selected owners even if protected so narrowing cannot drop them.
+			if (type ~ /^[dDvqQ]$/ && action !~ /!/) {
+				owner_state = has_age ? 2 : (((6 in f) && f[6] != "-") ? 1 : 0)
+				if (!(lexical in owners)) owners[lexical] = owner_state
+			}
 			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
 				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
 				next
 			}
-			# The narrowing check includes possible owners with a quoted or escaped dash.
-			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && (6 in f) && f[6] != "-")
-				owners[lexical] = has_age || owners[lexical]
+			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && !(lexical in active_owners))
+				active_owners[lexical] = owner_state
 			if (collect_x && allowed > 0) record_x_root(lexical, lexical)
 			if (walk_roots != "" && type ~ /^[dDevqQCrR]$/)
 				record_root(lexical, (action !~ /!/ && has_age) ? $0 : "")
@@ -2219,19 +2231,21 @@ filter_rules() {
 		}
 		END {
 			if (refused) exit 1
-			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root)) {
+			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root, owners[root], narrowed_unaged[pattern])) {
 				$0 = narrowed[pattern]
 				refuse("cannot narrow X glob across a directory age rule")
 			}
-			# An X without an explicit age can inherit from a later directory rule.
+			# An X without an explicit age can inherit from a later directory rule,
+			# unless a same-path unaged directory rule blocks inheritance.
 			for (pattern in inherited) {
+				if ((pattern in active_owners) && active_owners[pattern] < 2) continue
 				p = pattern
 				do {
-					if ((p in owners) && owners[p]) {
+					if ((p in active_owners) && active_owners[p] == 2) {
 						for (root in inherited[pattern]) record_root(root, "X")
 						break
 					}
-				} while (sub(/\/[^/]*$/, "", p))
+				} while (sub(/\/[^/]*$/, "", p) && p != "")
 			}
 		}' "$scratch/rules-raw" "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
 }

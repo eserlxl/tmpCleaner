@@ -7171,12 +7171,92 @@ printf 'X "%s/job-*/cache"\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.
 # Quoted and escaped ages conservatively count as set.
 for owner_age in mM:1h '"-"' '\x2d'; do
 	printf 'd "%s/job-free" - - - %s\n' "$marker_top" "$owner_age" > "$cfg/root-filter.conf"
+	rm -f "$cfg/filter.clean"
 	status=0
 	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
 		sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
 		! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
 		echo "FAIL: narrowing an X glob must not cross a directory with age $owner_age"
+		fail=1
+	fi
+done
+# First directory rule wins per path: an unaged strict-ancestor d still permits
+# narrowing even before a duplicate aged d, while an earlier aged d still blocks it.
+for unaged_case in dash omitted; do
+	if [ "$unaged_case" = dash ]; then
+		printf 'd "%s/job-free" 0755 - - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+	else
+		printf 'd "%s/job-free" 0755 - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+	fi
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	if [ "$status" -ne 0 ] || grep -Fq 'cannot narrow X glob' "$cfg/filter.err" ||
+		! grep -Fq "X \"$marker_top/job-free/cache\"" "$cfg/filter.out"; then
+		echo "FAIL: first-wins unaged strict-ancestor duplicate d ($unaged_case) must allow narrowing X glob"
+		fail=1
+	fi
+done
+printf 'd "%s/job-free" 0755 - - mM:1h\nd "%s/job-free" 0755 - - -\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+rm -f "$cfg/filter.clean"
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+	sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+	echo 'FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob'
+	fail=1
+fi
+# Narrowing an unaged X glob across a same-depth unaged directory rule
+# (including a protected owner path or first-unaged duplicate) must abort.
+printf 'X "%s/job-*"\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
+for owner_type in d D v q Q; do
+	printf '%s "%s/job-free" 0755 - - -\n' "$owner_type" "$marker_top" > "$cfg/root-filter.conf"
+	rm -f "$cfg/filter.clean"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+		sh "$here/tmpcleaner" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
+		! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+		echo "FAIL: narrowing an unaged X glob must not cross a same-depth unaged $owner_type rule"
+		fail=1
+	fi
+done
+for unaged_case in free-omitted kept-dash kept-omitted dup-dash dup-omitted kept-dup-dash; do
+	case "$unaged_case" in
+		free-omitted)
+			printf 'd "%s/job-free" 0755 - -\n' "$marker_top" > "$cfg/root-filter.conf"
+			set --
+			;;
+		kept-dash)
+			printf 'd "%s/job-kept" 0755 - - -\n' "$marker_top" > "$cfg/root-filter.conf"
+			set -- "--exclude-prefix=$marker_top/job-kept"
+			;;
+		kept-omitted)
+			printf 'd "%s/job-kept" 0755 - -\n' "$marker_top" > "$cfg/root-filter.conf"
+			set -- "--exclude-prefix=$marker_top/job-kept"
+			;;
+		dup-dash)
+			printf 'd "%s/job-free" 0755 - - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+			set --
+			;;
+		dup-omitted)
+			printf 'd "%s/job-free" 0755 - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+			set --
+			;;
+		kept-dup-dash)
+			printf 'd "%s/job-kept" 0755 - - -\nd "%s/job-kept" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
+			set -- "--exclude-prefix=$marker_top/job-kept"
+			;;
+	esac
+	rm -f "$cfg/filter.clean"
+	status=0
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -e "$cfg/filter.clean" ] || [ ! -f "$marker_top/job-free/cache/old" ] ||
+		! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+		echo "FAIL: narrowing an unaged X glob must abort for same-depth unaged d ($unaged_case)"
 		fail=1
 	fi
 done
@@ -7193,6 +7273,46 @@ if [ "$backend_major" -ge 262 ]; then
 	if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" ||
 		[ ! -f "$bracket_cache/old" ] || [ -e "$bracket_cache/older" ]; then
 		echo 'FAIL: a narrowed X under a literal ] must inherit the longer directory age'
+		fail=1
+	fi
+	unaged_root=$marker_top/unaged-root
+	unaged_alias=$marker_top/unaged-alias
+	mkdir -p "$unaged_root/work/sub/deep" "$unaged_root/work/keep"
+	ln -s "$unaged_root" "$unaged_alias"
+	old "$unaged_root/work/keep/old" "$unaged_root/work/sub/deep/old"
+	rm -f "$cfg/root-filter.conf.d/50-cache.conf"
+	for unaged_case in dash omitted; do
+		if [ "$unaged_case" = dash ]; then
+			printf 'd "%s/work" 0755 - - mM:1h\nd "%s/work/sub" 0755 - - -\nX "%s/work/*"\n' \
+				"$unaged_root" "$unaged_root" "$unaged_root" > "$cfg/root-filter.conf"
+		else
+			printf 'd "%s/work" 0755 - - mM:1h\nd "%s/work/sub" 0755 - -\nX "%s/work/*"\n' \
+				"$unaged_root" "$unaged_root" "$unaged_root" > "$cfg/root-filter.conf"
+		fi
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --dry-run \
+			> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		if [ "$status" -ne 0 ] || grep -Fq 'Would remove' "$cfg/filter.err"; then
+			echo "FAIL: un-narrowed unaged X glob with same-depth unaged d ($unaged_case) must remove nothing"
+			fail=1
+		fi
+		status=0
+		CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --dry-run "--exclude-prefix=$unaged_root/work/sub" \
+			> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		if [ "$status" -ne 1 ] || grep -Fq 'Would remove' "$cfg/filter.err" ||
+			! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/filter.err"; then
+			echo "FAIL: --exclude-prefix narrowing an unaged X glob across same-depth unaged d ($unaged_case) must abort"
+			fail=1
+		fi
+	done
+	rm -f "$unaged_root/work/keep/old"
+	printf 'd "%s/work" 0755 - - mM:1h\nd "%s/work/sub" 0755 - - -\nX "%s/work/sub"\nd "%s/work" 0755 - - mM:1h\n' \
+		"$unaged_root" "$unaged_root" "$unaged_root" "$unaged_alias" > "$cfg/root-filter.conf"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --suggest-exclusions \
+		> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	if [ "$status" -ne 0 ] || [ "$(sed -n '/^x /p' "$cfg/filter.out")" != "x \"$unaged_alias/work/sub\"" ]; then
+		echo 'FAIL: literal X at an unaged d path must not be recorded as an active cleanup root'
 		fail=1
 	fi
 fi
