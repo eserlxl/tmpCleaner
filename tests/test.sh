@@ -603,6 +603,12 @@ fi
 if [ -n "\${AWK_SHIM_BEFORE:-}" ] && [ -n "\${BEFORE:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
 	export BEFORE="\$AWK_SHIM_BEFORE"
 fi
+if [ -n "\${AWK_SHIM_BEFORE_MAP:-}" ] && [ -n "\${BEFORE_MAP:-}" ]; then
+	export BEFORE_MAP="\$AWK_SHIM_BEFORE_MAP"
+fi
+if [ -n "\${AWK_SHIM_AFTER_MAP:-}" ] && [ -n "\${AFTER_MAP:-}" ]; then
+	export AFTER_MAP="\$AWK_SHIM_AFTER_MAP"
+fi
 if [ -n "\${AWK_SHIM_SIZES:-}" ] && [ -n "\${SIZES:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
 	export SIZES="\$AWK_SHIM_SIZES"
 fi
@@ -6768,6 +6774,107 @@ if [ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s' "$dir" "$dir")" ]; then
 	fail=1
 fi
 chmod 700 "$filter_root/private"
+# Prefix and suffix bounds in possible_component() keep disjoint sibling symlinks
+# on the validation fast-path while matching symlinks in links[base] force
+# enumeration and abort before cleanup.
+for disjoint_link in job-1-other other-1-cache job_1-cache job-1_cache job-; do
+	ln -s "$scope_outside" "$filter_root/inside/$disjoint_link"
+done
+printf 'd "%s/keep" - - - mM:12h\nX "%s/inside/job-*-cache" - - - mM:1h\n' \
+	"$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+: > "$cfg/filter.walks"
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+	TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
+	> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/filter.err" ] ||
+	! grep -Fxq "X \"$filter_root/inside/job-*-cache\" - - - mM:1h" "$cfg/filter.out" ||
+	[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s' "$dir" "$dir")" ]; then
+	echo 'FAIL: disjoint sibling symlinks must preserve the X-glob validation fast-path in --print-rules'
+	fail=1
+fi
+: > "$cfg/filter.walks"
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+	CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/root-filter.conf \
+	sh "$here/tmpcleaner" "--prefix=$filter_root/keep" \
+	> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/filter.out" ] ||
+	[ ! -f "$filter_root/keep/old" ] || [ ! -f "$outside_dir/old" ] ||
+	[ "$(cat "$scope_outside/sentinel")" != untouched ] ||
+	[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n%s\n%s' "$dir" "$dir" "$filter_root/keep" "$filter_root/keep")" ]; then
+	echo 'FAIL: disjoint sibling symlinks must preserve the X-glob validation fast-path in cleanup mode'
+	fail=1
+fi
+ln -s "$scope_outside" "$filter_root/inside/job-1-cache"
+for mode in real dry rules check; do
+	case "$mode" in
+		real) set -- "--prefix=$filter_root/keep" ;;
+		dry) set -- --dry-run "--prefix=$filter_root/keep" ;;
+		rules) set -- --print-rules ;;
+		check) set -- --check "$dir/old.txt" ;;
+	esac
+	rm -f "$cfg/filter.clean"
+	: > "$cfg/filter.walks"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	expected_status=1
+	[ "$mode" != check ] || expected_status=2
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+		[ ! -f "$filter_root/keep/old" ] || [ ! -f "$outside_dir/old" ] ||
+		[ "$(cat "$scope_outside/sentinel")" != untouched ] ||
+		[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ] ||
+		! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err" ||
+		! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+		echo "FAIL: a matching prefix/suffix symlink in links[base] must force enumeration and abort $mode before cleanup"
+		fail=1
+	fi
+done
+# Exact-suffix-length symlinks (length(name) == length(suffix)) must also force enumeration.
+rm -f "$filter_root/inside/job-1-cache" "$filter_root/inside/other-1-cache" "$filter_root/inside/job_1-cache"
+ln -s "$scope_outside" "$filter_root/inside/cache"
+printf 'd "%s/keep" - - - mM:12h\nX "%s/inside/*-cache" - - - mM:1h\n' \
+	"$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+: > "$cfg/filter.walks"
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+	TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
+	> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/filter.err" ] ||
+	! grep -Fxq "X \"$filter_root/inside/*-cache\" - - - mM:1h" "$cfg/filter.out" ||
+	[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s' "$dir" "$dir")" ]; then
+	echo 'FAIL: a symlink shorter than the X-glob suffix must stay on the validation fast-path'
+	fail=1
+fi
+ln -s "$scope_outside" "$filter_root/inside/-cache"
+for mode in real rules check; do
+	case "$mode" in
+		real) set -- "--prefix=$filter_root/keep" ;;
+		rules) set -- --print-rules ;;
+		check) set -- --check "$dir/old.txt" ;;
+	esac
+	rm -f "$cfg/filter.clean"
+	: > "$cfg/filter.walks"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/filter.walks \
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/filter.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+	expected_status=1
+	[ "$mode" != check ] || expected_status=2
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/filter.out" ] || [ -e "$cfg/filter.clean" ] ||
+		[ ! -f "$filter_root/keep/old" ] || [ ! -f "$outside_dir/old" ] ||
+		[ "$(cat "$scope_outside/sentinel")" != untouched ] ||
+		[ "$(cat "$cfg/filter.walks")" != "$(printf '%s\n%s\n-H' "$dir" "$dir")" ] ||
+		! grep -Fq 'cleanup root is outside /tmp' "$cfg/filter.err" ||
+		! grep -Fq 'nothing was removed' "$cfg/filter.err"; then
+		echo "FAIL: an exact-suffix-length symlink must force enumeration and abort $mode before cleanup"
+		fail=1
+	fi
+done
+rm -f "$filter_root/inside/job-1-other" "$filter_root/inside/job-1_cache" \
+	"$filter_root/inside/job-" "$filter_root/inside/cache" "$filter_root/inside/-cache"
 # Unreadable directories matching or inside an X glob's parent, and unexpected or
 # quoted find stderr lines in WALK_ERRORS, must force x_targets to re-enumerate.
 dac_drop=
@@ -11826,6 +11933,193 @@ for redirect_mode in --print-removable0 --suggest-exclusions; do
 		fail=1
 	fi
 done
+# Redirecting a parent symlink outside /tmp between snapshots must skip walking
+# the outside target (parent_state=outside) and withhold removal counts.
+scope_outside=$(outside_tmpdir tmpcleaner-alias-outside)
+mkdir -p "$scope_outside/nested/sub"
+printf 'untouched\n' > "$scope_outside/nested/sub/sentinel"
+for backend_status in 0 42; do
+	expected_failure=null
+	[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	: > "$cfg/summary.prom"
+	: > "$cfg/alias-acct.walks"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/alias-acct.walks \
+		CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
+		CLEAN_SHIM_POST_REDIRECT_TARGET=$scope_outside \
+		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		[ "$(cat "$scope_outside/nested/sub/sentinel")" != untouched ] ||
+		[ "$(cat "$cfg/alias-acct.walks")" != "$(printf '%s\n%s\n%s' "$dir" "$dir" "$alias_root/dir-a/nested/sub")" ] ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: a cleanup root parent changed between snapshots' "$cfg/summary.err" ||
+		! grep -Fxq "tmpcleaner_last_exit_status $backend_status" "$cfg/summary.prom" ||
+		! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+		! summary_metrics_ok 0 0 0 0; then
+		echo "FAIL: redirecting a parent symlink outside /tmp (status $backend_status) must skip walking outside and withhold counts"
+		fail=1
+	fi
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	: > "$cfg/alias-acct.walks"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/alias-acct.walks \
+		CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
+		CLEAN_SHIM_POST_REDIRECT_TARGET=$scope_outside \
+		TMPCLEANER_LIST=1 TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+	if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		[ "$(cat "$scope_outside/nested/sub/sentinel")" != untouched ] ||
+		[ "$(cat "$cfg/alias-acct.walks")" != "$(printf '%s\n%s\n%s' "$dir" "$dir" "$alias_root/dir-a/nested/sub")" ] ||
+		grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/alias-acct.err" ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: a cleanup root parent changed between snapshots' "$cfg/alias-acct.err"; then
+		echo "FAIL: redirecting a parent symlink outside /tmp (status $backend_status) must not walk outside or publish prose records"
+		fail=1
+	fi
+done
+for redirect_mode in --print-removable0 --suggest-exclusions; do
+	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+	: > "$cfg/alias-acct.walks"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir FIND_SHIM_CHECK_LOG=$cfg/alias-acct.walks \
+		CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias CLEAN_SHIM_POST_REDIRECT_TARGET=$scope_outside \
+		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" "$redirect_mode" \
+		> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+	expected_outside_err='snapshot parent changed during the preview'
+	[ "$redirect_mode" != --print-removable0 ] || expected_outside_err='snapshot after the preview is incomplete'
+	if [ "$status" -ne 1 ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ "$(cat "$scope_outside/nested/sub/sentinel")" != untouched ] ||
+		[ "$(cat "$cfg/alias-acct.walks")" != "$(printf '%s\n%s\n%s' "$dir" "$dir" "$alias_root/parent-alias/nested/sub")" ] ||
+		! grep -Fq "$expected_outside_err" "$cfg/alias-acct.err"; then
+		echo "FAIL: redirecting a parent symlink outside /tmp during $redirect_mode must skip outside walk and abort"
+		fail=1
+	fi
+done
+rm -rf "$scope_outside" "$cfg/alias-acct.walks"
+scope_outside=
+# Structural root-map errors in parent_mappings_unchanged() must exit 2
+# ("the snapshot comparison failed") while preserving cleanup and backend status,
+# and same-parent outside/empty-parent map states must still trigger exit 1.
+map_root=$alias_root/parent-alias/nested/sub
+map_parent=$alias_root/dir-a/nested
+: > "$cfg/map-empty"
+printf 'ok' > "$cfg/map-trunc-state"
+printf 'ok\0' > "$cfg/map-trunc-root"
+printf 'ok\0%s' "$map_root" > "$cfg/map-trunc-root-nul"
+printf 'ok\0%s\0' "$map_root" > "$cfg/map-trunc-parent"
+printf 'ok\0%s\0%s' "$map_root" "$map_parent" > "$cfg/map-trunc-nul"
+printf 'ok\0%s\0%s\0' "$alias_root/other-alias/nested/sub" "$map_parent" > "$cfg/map-root-mismatch"
+printf 'ok\0%s\0%s\0ok\0%s\0%s\0' "$map_root" "$map_parent" "$map_root" "$map_parent" > "$cfg/map-extra"
+printf 'outside\0%s\0%s\0' "$map_root" "$map_parent" > "$cfg/map-outside"
+printf 'ok\0%s\0\0' "$map_root" > "$cfg/map-empty-before"
+printf 'ok\0%s\0\0' "$map_root" > "$cfg/map-empty-after"
+ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
+for map_err_case in \
+	before-dir before-empty before-trunc-state before-trunc-root before-trunc-root-nul before-trunc-parent before-trunc-nul \
+	after-dir after-empty after-trunc-state after-trunc-root after-trunc-root-nul after-trunc-parent after-trunc-nul \
+	root-mismatch after-extra; do
+	case "$map_err_case" in
+		before-dir) set -- "AWK_SHIM_BEFORE_MAP=$cfg" "AWK_SHIM_AFTER_MAP=$cfg/map-empty" ;;
+		before-empty) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-empty" ;;
+		before-trunc-state) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-state" ;;
+		before-trunc-root) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-root" ;;
+		before-trunc-root-nul) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-root-nul" ;;
+		before-trunc-parent) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-parent" ;;
+		before-trunc-nul) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-nul" ;;
+		after-dir) set -- "AWK_SHIM_AFTER_MAP=$cfg" ;;
+		after-empty) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-empty" ;;
+		after-trunc-state) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-trunc-state" ;;
+		after-trunc-root) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-trunc-root" ;;
+		after-trunc-root-nul) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-trunc-root-nul" ;;
+		after-trunc-parent) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-trunc-parent" ;;
+		after-trunc-nul) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-trunc-nul" ;;
+		root-mismatch) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-root-mismatch" ;;
+		after-extra) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-extra" ;;
+	esac
+	for backend_status in 0 42; do
+		expected_failure=null
+		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+		printf 'visible' > "$alias_root/dir-a/nested/sub/seen"
+		old "$alias_root/dir-a/nested/sub/seen"
+		: > "$cfg/summary.prom"
+		status=0
+		env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_POST_STATUS=$backend_status \
+			TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+			TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+			> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
+		if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/alias-acct.out" ] ||
+			[ -e "$alias_root/dir-a/nested/sub/seen" ] || [ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+			! grep -Fq 'tmpcleaner: removal counts unavailable: the snapshot comparison failed' "$cfg/summary.err" ||
+			grep -Fq 'a cleanup root parent changed between snapshots' "$cfg/summary.err" ||
+			! grep -Fxq "tmpcleaner_last_exit_status $backend_status" "$cfg/summary.prom" ||
+			! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+			! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: malformed root-map comparison ($map_err_case, status $backend_status) must report snapshot comparison failure and preserve backend status"
+			fail=1
+		fi
+	done
+done
+for map_prose_case in before-trunc-nul root-mismatch after-extra; do
+	case "$map_prose_case" in
+		before-trunc-nul) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-trunc-nul" ;;
+		root-mismatch) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-root-mismatch" ;;
+		after-extra) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-extra" ;;
+	esac
+	printf 'visible' > "$alias_root/dir-a/nested/sub/seen"
+	old "$alias_root/dir-a/nested/sub/seen"
+	status=0
+	env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_POST_STATUS=42 \
+		TMPCLEANER_LIST=1 TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+	if [ "$status" -ne 42 ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ -e "$alias_root/dir-a/nested/sub/seen" ] || [ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/alias-acct.err" ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: the snapshot comparison failed' "$cfg/alias-acct.err"; then
+		echo "FAIL: malformed root-map comparison ($map_prose_case) must not publish prose disappearance records"
+		fail=1
+	fi
+	printf 'visible' > "$alias_root/dir-a/nested/sub/seen"
+	old "$alias_root/dir-a/nested/sub/seen"
+	for preview_map_mode in --print-removable0 --suggest-exclusions; do
+		status=0
+		env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/alias-acct.conf \
+			sh "$here/tmpcleaner" "$preview_map_mode" \
+			> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/alias-acct.out" ] ||
+			! grep -Fq 'snapshot parent changed during the preview' "$cfg/alias-acct.err"; then
+			echo "FAIL: malformed root-map comparison ($map_prose_case) during $preview_map_mode must abort without publishing paths"
+			fail=1
+		fi
+	done
+done
+for map_state_case in before-outside after-outside empty-parent; do
+	case "$map_state_case" in
+		before-outside) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-outside" ;;
+		after-outside) set -- "AWK_SHIM_AFTER_MAP=$cfg/map-outside" ;;
+		empty-parent) set -- "AWK_SHIM_BEFORE_MAP=$cfg/map-empty-before" "AWK_SHIM_AFTER_MAP=$cfg/map-empty-after" ;;
+	esac
+	printf 'visible' > "$alias_root/dir-a/nested/sub/seen"
+	old "$alias_root/dir-a/nested/sub/seen"
+	: > "$cfg/summary.prom"
+	status=0
+	env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir CLEAN_SHIM_POST_STATUS=0 \
+		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
+		> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.out" ] ||
+		[ -e "$alias_root/dir-a/nested/sub/seen" ] || [ ! -f "$alias_root/dir-a/nested/sub/keep" ] ||
+		! grep -Fq 'tmpcleaner: removal counts unavailable: a cleanup root parent changed between snapshots' "$cfg/summary.err" ||
+		! summary_ok 0 null 0 0 0 false || ! summary_metrics_ok 0 0 0 0; then
+		echo "FAIL: parent_mappings_unchanged() must reject $map_state_case even when resolved parents match"
+		fail=1
+	fi
+done
+rm -f "$alias_root/dir-a/nested/sub/seen" "$cfg/map-empty" "$cfg/map-trunc-state" "$cfg/map-trunc-root" \
+	"$cfg/map-trunc-root-nul" "$cfg/map-trunc-parent" "$cfg/map-trunc-nul" \
+	"$cfg/map-root-mismatch" "$cfg/map-extra" "$cfg/map-outside" "$cfg/map-empty-before" "$cfg/map-empty-after"
 # Deleting a nested directory beneath an unchanged parent symlink still publishes complete counts.
 rm -f "$alias_root/dir-a/nested/sub/keep"
 printf '1234' > "$alias_root/dir-a/nested/sub/old"
