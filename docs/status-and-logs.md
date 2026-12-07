@@ -153,6 +153,18 @@ gauges for the Prometheus `node_exporter` textfile collector. Preview modes
 `--check0`, `--suggest-exclusions`) never touch the file, and a write failure
 logs one line to stderr without changing the run's exit status.
 
+Publication serializes concurrent runs on a persistent sibling `<name>.lck`
+directory in the textfile collector directory (for example `tmpcleaner.lck`
+alongside `tmpcleaner.prom`). Keeping `<name>.lck` across runs lets concurrent
+writers lock the same inode without matching `*.prom`. `tmpcleaner` creates
+`<name>.lck` with mode `0700`, requires it to be a non-symlink directory owned
+by the invoking user, and acquires an exclusive `flock` with a 10-second
+timeout (`flock -w 10`). If `<name>.lck` is a symlink, not a directory, owned
+by another user, or contended past 10 seconds, publication is skipped, any
+staged temporary file is removed, and `tmpcleaner` logs `cannot write metrics`
+to stderr while leaving the existing `.prom` file and cleanup exit status
+intact.
+
 `tmpcleaner_removed_bytes` is the summed apparent byte size (`find` `%s`) of
 non-directory entries observed to disappear during the run, or `0` when the
 run cannot obtain complete counts.
@@ -249,9 +261,10 @@ publish exit status `129`, `130`, and `143`, while `SIGKILL` leaves the
 previous file in place.
 
 The service runs with `ProtectSystem=strict`, which leaves only `/tmp`
-and the runtime directory `/run/tmpcleaner` writable, so the drop-in must also
-allow the collector directory
-(`sudo systemctl edit tmpcleaner.service`):
+and the runtime directory `/run/tmpcleaner` writable, so the drop-in must allow
+the whole collector directory (`sudo systemctl edit tmpcleaner.service`), not
+just the `.prom` file, for the staged temporary file and the persistent
+`<name>.lck` lock directory described above:
 
 ```ini
 [Service]
