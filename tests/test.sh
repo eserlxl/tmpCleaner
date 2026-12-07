@@ -1171,6 +1171,55 @@ if res.returncode != 0:
 PY
 	rmdir "$fdinfo_root"
 
+	# Each live socket queues its name both as its holder and as this namespace
+	# see it, so 1000 sockets cross the 200-path verify() batch many times, and every
+	# batch must keep its sockets and merge their holder. Unbatched, their
+	# full-length names would exceed the kernel's limit on one argument (sh -c's
+	# command string).
+	longsock_root=$(mktemp -d "$dir/longsock.XXXXXX")
+	printf 'd %s - - - amM:12h\n' "$longsock_root" > "$cfg/longsock.conf"
+	TMPCLEANER_CONF=$cfg/longsock.conf FIND_SHIM_ROOT=$longsock_root python3 - "$here/tmpcleaner" "$longsock_root" <<'PY'
+import os, resource, socket, subprocess, sys
+cleaner, root = sys.argv[1:]
+os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft != resource.RLIM_INFINITY and soft < 1100:
+    if hard != resource.RLIM_INFINITY and hard < 1100:
+        sys.exit(f"FAIL: the batch socket fixture needs 1100 descriptors; the hard limit is {hard}")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (1100, hard))
+# 107 bytes fill sun_path up to its terminating NUL.
+paths = [f"{root}/{i:04d}".ljust(107, "x") for i in range(1000)]
+socks = []
+try:
+    for path in paths:
+        sock = socket.socket(socket.AF_UNIX)
+        socks.append(sock)
+        sock.bind(path)
+        sock.listen()
+        os.utime(path, (1, 1))
+    # The holder PID reaches a socket only through its batch's merged outcome.
+    records = subprocess.run(["sh", cleaner, "--print-holders0"], check=True, stdout=subprocess.PIPE).stdout.split(b"\0")
+    holders = dict(zip(records[0::2], records[1::2]))
+    pid = str(os.getpid()).encode()
+    unheld = [path for path in paths if pid not in holders.get(os.fsencode(path), b"").split()]
+    if unheld:
+        sys.exit(f"FAIL: --print-holders0 should name PID {os.getpid()} for all {len(paths)} live sockets across verify() batches; {len(unheld)} lack it, such as {unheld[0]}")
+    subprocess.run(["sh", cleaner], check=True)
+    removed = [path for path in paths if not os.path.exists(path)]
+    if removed:
+        sys.exit(f"FAIL: cleaning should keep all {len(paths)} live sockets across verify() batches; {len(removed)} removed, such as {removed[0]}")
+finally:
+    for sock in socks:
+        sock.close()
+# Closed, the same aged sockets are removed, so the kept ones were not kept by age.
+subprocess.run(["sh", cleaner], check=True)
+left = [path for path in paths if os.path.exists(path)]
+if left:
+    sys.exit(f"FAIL: the next run should remove all {len(paths)} closed sockets; {len(left)} left, such as {left[0]}")
+PY
+	rmdir "$longsock_root"
+	rm -f "$cfg/longsock.conf"
+
 	python3 -c '
 import signal, socket, sys
 root = sys.argv[1]
@@ -1509,6 +1558,76 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 		fi
 	fi
 done
+# Each holder queues its own TMPDIR, so 201 holders cross the 200-path verify()
+# batch, and every batch must protect its directory.
+tmpdir_saved_pids=$pids
+tmpdir_batch_pids=
+tmpdir_batch_i=1
+while [ "$tmpdir_batch_i" -le 201 ]; do
+	mkdir "$tmpdir_root/batch$tmpdir_batch_i"
+	touch "$tmpdir_root/batch$tmpdir_batch_i/f"
+	old "$tmpdir_root/batch$tmpdir_batch_i/f"
+	(cd / && TMPDIR=$tmpdir_root/batch$tmpdir_batch_i exec sleep infinity) </dev/null >/dev/null 2>&1 &
+	tmpdir_batch_pids="$tmpdir_batch_pids $!"
+	pids="$pids $!"
+	tmpdir_batch_i=$((tmpdir_batch_i + 1))
+done
+set --
+for tmpdir_pid in $tmpdir_batch_pids; do set -- "$@" "/proc/$tmpdir_pid/environ"; done
+waited=0
+until TMPDIR_TEST_ROOT=$tmpdir_root LC_ALL=C gawk '
+	BEGIN { RS = "\0" }
+	index($0, "TMPDIR=" ENVIRON["TMPDIR_TEST_ROOT"] "/batch") == 1 { found++ }
+	END { exit found != 201 }
+' "$@" 2>/dev/null; do
+	if [ "$waited" -ge 100 ]; then
+		echo 'FAIL: timed out waiting for the 201 TMPDIR holders'
+		exit 1
+	fi
+	waited=$((waited + 1))
+	sleep 0.1
+done
+tmpdir_batch_listed() {
+	TMPDIR_TEST_ROOT=$tmpdir_root LC_ALL=C gawk '
+		BEGIN { RS = "\0" }
+		{ seen[$0] = 1 }
+		END {
+			for (i = 1; i <= 201; i++)
+				if (!((ENVIRON["TMPDIR_TEST_ROOT"] "/batch" i) in seen)) exit 1
+		}
+	' "$1"
+}
+tmpdir_batch_files() {
+	tmpdir_batch_i=1
+	while [ "$tmpdir_batch_i" -le 201 ]; do
+		if [ "$1" = kept ]; then
+			[ -e "$tmpdir_root/batch$tmpdir_batch_i/f" ] || return 1
+		else
+			[ ! -e "$tmpdir_root/batch$tmpdir_batch_i/f" ] || return 1
+		fi
+		tmpdir_batch_i=$((tmpdir_batch_i + 1))
+	done
+}
+if ! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
+	! tmpdir_batch_listed "$cfg/tmpdir.inuse-protected"; then
+	echo 'FAIL: --print-in-use0 must list all 201 live TMPDIRs across verify() batches'
+	fail=1
+fi
+if ! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" ||
+	! tmpdir_batch_files kept; then
+	echo 'FAIL: all 201 live TMPDIRs must keep their idle old files across verify() batches'
+	fail=1
+fi
+for tmpdir_pid in $tmpdir_batch_pids; do kill "$tmpdir_pid"; done
+for tmpdir_pid in $tmpdir_batch_pids; do wait "$tmpdir_pid" 2>/dev/null || :; done
+pids=$tmpdir_saved_pids
+# Without their holders, the same files are removed, so they were not kept by age.
+if ! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" ||
+	! tmpdir_batch_files gone; then
+	echo 'FAIL: the 201 TMPDIR files must be removed once their holders exit'
+	fail=1
+fi
+rm -rf "$tmpdir_root"/batch*
 # An unresolvable TMPDIR must not exceed the shell argument limit when quoted.
 tmpdir_overlong=$(gawk 'BEGIN { printf "/tmp/"; for (i = 0; i < 40000; i++) printf "%c", 39 }')
 touch "$tmpdir_root/job/f"
