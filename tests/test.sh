@@ -3215,6 +3215,16 @@ status=0; low=$(pr 2>"$cfg/pr.err") || status=$?
 	fail=1
 }
 rm -f "$cfg/pr.err"
+# Unlimited tmpfs and ramfs print '-' for block usage too; it counts as 0.
+setdf ' -     -'
+status=0; low=$(pr 2>"$cfg/pr.err") || status=$?
+[ "$status" = 0 ] && [ "$(printf '%s\n' "$low" | grep '^d ')" = "$configured_age" ] &&
+	[ "$(cat "$cfg/pr.err")" = 'tmpcleaner: /tmp is 0% full (blocks 0%, inodes 0%), below 90%; keeping the configured age' ] || {
+	echo "FAIL: '-' blocks and '-' inodes should count as 0 and keep the configured age"
+	fail=1
+}
+rm -f "$cfg/pr.err"
+setdf ' 50%     -'
 shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --dry-run 2>&1 >/dev/null |
 	grep -Fxq 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), below 90%; keeping the configured age' || {
 	echo "FAIL: --dry-run should report below-threshold usage"
@@ -3238,7 +3248,7 @@ low_err=$(shim env TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT
 	echo "FAIL: a real run below the pressure threshold must not log the below-threshold line"
 	fail=1
 }
-for case_ in ' 90%     -' ' 95%     -' ' 50%   95%' ' 95%   50%'; do
+for case_ in ' 90%     -' ' 95%     -' ' 50%   95%' ' 95%   50%' ' -   95%'; do
 	setdf "$case_"
 	status=0; high=$(pr 2>/dev/null) || status=$?
 	[ "$status" = 0 ] && printf '%s\n' "$high" | grep -Eq "^d $dir - - - amM:30m$" || {

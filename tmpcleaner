@@ -835,9 +835,11 @@ failure=''
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	dfout=$(df --output=pcent,ipcent /tmp) || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
 	usage_line=$(printf '%s\n' "$dfout" | sed -n '2p') || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
-	parsed=$(printf '%s\n' "$usage_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\)%[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
+	parsed=$(printf '%s\n' "$usage_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
 	[ -n "$parsed" ] || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
 	block_use=${parsed% *}
+	block_use=${block_use%\%}
+	[ "$block_use" != - ] || block_use=0
 	inode_use=${parsed#* }
 	inode_use=${inode_use%\%}
 	[ "$inode_use" != - ] || inode_use=0
