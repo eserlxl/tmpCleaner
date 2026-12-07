@@ -11637,6 +11637,30 @@ for name in keep/f job-1/f new keep/new 5 mixed lock7-x 2024-01-02; do
 		fail=1
 	fi
 done
+# Both negated set spellings, [!...] and [^...], still get a named rule, and a
+# name inside the negated set stays removable.
+printf 'x %s/rulekeep/n[!0-9]\nx %s/rulekeep/m[^0-9]\n' "$dir" "$dir" >> "$cfg/rulekeep.conf"
+for name in nx my n5 m7; do
+	printf 'old\n' > "$dir/rulekeep/$name"
+	old "$dir/rulekeep/$name"
+done
+for name in nx my n5 m7; do
+	case "$name" in
+		nx) expected_status=1 expected_out="kept: $dir/rulekeep/$name"
+			expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/n[!0-9]" ;;
+		my) expected_status=1 expected_out="kept: $dir/rulekeep/$name"
+			expected_err="tmpcleaner: kept by configuration rule: x $dir/rulekeep/m[^0-9]" ;;
+		*) expected_status=0 expected_out="would be removed: $dir/rulekeep/$name" expected_err= ;;
+	esac
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/$name" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ "$check_out" != "$expected_out" ] ||
+		[ "$(cat "$cfg/check.err")" != "$expected_err" ]; then
+		echo "FAIL: --check must attribute negated bracket set rules for rulekeep/$name"
+		fail=1
+	fi
+done
+rm -f "$dir/rulekeep/nx" "$dir/rulekeep/my" "$dir/rulekeep/n5" "$dir/rulekeep/m7"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/boot" 2>"$cfg/check.err") || status=$?
 if [ "$status" -gt 1 ] || grep -q 'kept by configuration rule' "$cfg/check.err"; then
