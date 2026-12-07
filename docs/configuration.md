@@ -268,14 +268,16 @@ can otherwise prevent cleanup on every run. This bounds snapshot age at
 cleanup start; it does not protect files opened after the scan. See
 [protection limits](what-gets-deleted.md#limits).
 
-## Use a shorter age when /tmp is nearly full
+## Use a different age when /tmp is nearly full
 
 Pressure mode is off by default. Set both `TMPCLEANER_FULL_PERCENT` (threshold
 percentage of `/tmp` usage, an integer from 1 to 100) and `TMPCLEANER_FULL_AGE`
 (age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`,
 in the same format as `TMPCLEANER_AGE`) to enable it. With only one variable
 set, it is ignored with a warning and the usual age applies. Invalid values
-always stop the run before cleaning.
+always stop the run before cleaning. `TMPCLEANER_FULL_AGE` is not compared
+with the configured age: a value longer than it lengthens retention while
+`/tmp` is full.
 
 Run `sudo systemctl edit tmpcleaner.service` and add, for example:
 
@@ -308,9 +310,11 @@ failed; `0` if no override was selected before exit. See [run metrics](status-an
 If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
 mode, and nothing is removed.
 
-**The shorter age applies to every unprotected file**, so recent temporary
-work can be deleted sooner. In-use protection and configured exclusions
-still apply.
+**The pressure age replaces the duration of every aged `d` and `D` rule**, so
+the files those rules clean (all of `/tmp` under the shipped rule) can be
+deleted sooner and recent temporary work with them. Rules of other types keep
+their own ages: `x` and `X` rules with an age, and `e`, `v`, `q`, `Q` and `C`
+rules. In-use protection and configured exclusions still apply.
 
 ## List removed paths
 
