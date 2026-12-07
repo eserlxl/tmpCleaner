@@ -3617,10 +3617,10 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		while ((got = (getline root < roots_file)) > 0) {
 			if (RT != "\0" || (getline rule < roots_file) != 1 || RT != "\0") { failed = 1; exit 1 }
 			if (rule == "") continue
-			lexical_roots[root] = 1
 			key = stable_path(root)
-			roots[key] = 1
-			if (decode_action(rule) ~ /^[rR]/ && (!(key in direct) || !(root in direct[key]))) direct[key][root] = rule
+			action = decode_action(rule)
+			if (action !~ /^r/) root_rules[key][root] = 1
+			if (action ~ /^[rR]/ && (!(key in direct) || !(root in direct[key]))) direct[key][root] = rule
 		}
 		if (got < 0 || close(roots_file) != 0) { failed = 1; exit 1 }
 		sizes_file = ENVIRON["SIZES"]
@@ -3635,6 +3635,13 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 	}
 	END {
+		for (key in root_rules) {
+			for (root in root_rules[key]) {
+				if (refused_root(root)) continue
+				roots[key] = 1
+				lexical_roots[root] = 1
+			}
+		}
 		for (path in files) suggest(path, sizes[path], file_paths[path])
 		for (path in dirs) if (!(path in blocked)) suggest(path, 0, dir_paths[path])
 		for (g in group) {
