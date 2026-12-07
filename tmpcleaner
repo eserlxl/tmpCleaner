@@ -2918,7 +2918,7 @@ if [ -n "$check$check0" ]; then
 				# x also keeps everything under a matched directory, X only the path.
 				# Writes every matched configured candidate to CANDIDATES and returns the
 				# first candidate, configured count, and text for the caller to verify.
-				function keep_rule(target, keep_file, got, line, lines, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
+				function keep_rule(target, keep_file, got, line, lines, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c, t, set, kept, k) {
 					for (i = 1; i < 32; i++) ctrl[sprintf("x%02x", i)] = sprintf("%c", i)
 					ctrl["x7f"] = sprintf("%c", 127)
 					RS = "\n"
