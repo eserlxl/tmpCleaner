@@ -15120,10 +15120,30 @@ for suggest_status in 1 0; do
 		fail=1
 	fi
 done
-grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
-	echo "FAIL: aur/aurgen.install.yaml must pin systemd>=256 in depends"
-	fail=1
-}
+aur_depends=$(gawk '
+	/^  depends:$/ { deps = 1; next }
+	deps && /^    - / { print; next }
+	deps { exit }
+' "$here/aur/aurgen.install.yaml")
+# Each runtime tool docs/installation.md requires (diffutils is optional) must be a package dependency.
+requirements_line=$(grep -F 'GNU coreutils' "$here/docs/installation.md")
+for dep in 'systemd>=256' 'coreutils>=8.32' findutils gawk grep sed util-linux; do
+	grep -Fxq "    - '$dep'" <<EOF_DEPS || {
+$aur_depends
+EOF_DEPS
+		echo "FAIL: aur/aurgen.install.yaml must list $dep in package.depends"
+		fail=1
+	}
+done
+for tool in 'coreutils >= 8.32' findutils gawk grep sed util-linux; do
+	case $requirements_line in
+	*"$tool"*) ;;
+	*)
+		echo "FAIL: docs/installation.md requirements must name $tool, matching the AUR depends"
+		fail=1
+		;;
+	esac
+done
 
 timer_triggers=$(gawk '
 	/^\[Timer\]$/ { timer = 1; next }

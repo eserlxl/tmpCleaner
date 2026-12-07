@@ -122,6 +122,12 @@ package:
   source: 'archive'
   depends:
     - 'systemd>=256'
+    - 'coreutils>=8.32'
+    - 'findutils'
+    - 'gawk'
+    - 'grep'
+    - 'sed'
+    - 'util-linux'
   conflicts:
     - 'tmpcleaner'
   backup:
