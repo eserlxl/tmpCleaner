@@ -10330,9 +10330,61 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
 	echo 'FAIL: --check must preserve attribution when an unparsed glob exclusion overlaps a matched rule'
 	fail=1
 fi
+# Three nested aged x drivers (two shorter active drivers plus a longer blocking
+# driver) must exercise multi-driver subset retention and attribute the 7d rule.
+mkdir -p "$dir/rulekeep/job-1/sub/deep" "$cfg/rulekeep-multi-driver.conf.d"
+printf 'kept\n' > "$dir/rulekeep/job-1/sub/deep/old"
+old "$dir/rulekeep/job-1/sub/deep/old" "$dir/rulekeep/job-1/sub/deep" "$dir/rulekeep/job-1/sub" "$dir/rulekeep/job-1"
+multi_driver_nested=$cfg/rulekeep-multi-driver.conf.d/50-seven-day.conf
+printf 'x %s/rulekeep/job-1 - - - amM:1h\nx %s/rulekeep/job-1/sub - - - amM:2h\n' "$dir" "$dir" > "$cfg/rulekeep-multi-driver.conf"
+printf 'x %s/rulekeep/job-1/sub/deep - - - amM:7d\nx %s/rulekeep/job-1/sub/deep/old\n' "$dir" "$dir" > "$multi_driver_nested"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-multi-driver.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/sub/deep/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/sub/deep/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-1/sub/deep - - - amM:7d" ]; then
+	echo 'FAIL: --check must attribute the blocking aged x rule when multiple active aged x drivers are retained'
+	fail=1
+fi
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-multi-driver.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/sub/deep/old" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/sub/deep/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-1/sub/deep - - - amM:7d\ntmpcleaner: rule source: %s' "$dir" "$multi_driver_nested")" ]; then
+	echo 'FAIL: --check --with-sources must attribute the blocking aged x rule when multiple active aged x drivers are retained'
+	fail=1
+fi
+# An unparsed-glob aged X cleanup driver (omitted from keep-candidates and
+# keep-ancestor-x) must be retained so overlapping child x rules still attribute.
+mkdir -p "$dir/rulekeep/job-a" "$cfg/rulekeep-unparsed-x.conf.d"
+printf 'kept\n' > "$dir/rulekeep/job-a/old"
+old "$dir/rulekeep/job-a/old" "$dir/rulekeep/job-a"
+unparsed_x_keep=$cfg/rulekeep-unparsed-x.conf.d/50-old.conf
+unparsed_x_overlap=$cfg/rulekeep-unparsed-x.conf.d/60-overlap.conf
+printf 'X %s/rulekeep/job-[a-z]* - - - amM:12h\n' "$dir" > "$cfg/rulekeep-unparsed-x.conf"
+printf 'x %s/rulekeep/job-a/old\n' "$dir" > "$unparsed_x_keep"
+printf 'x %s/rulekeep/job-a/o*\n' "$dir" > "$unparsed_x_overlap"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-unparsed-x.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-a/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-a/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-a/old" ]; then
+	echo 'FAIL: --check must retain an unparsed-glob aged X driver and attribute the first overlapping child x rule'
+	fail=1
+fi
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-unparsed-x.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-a/old" --with-sources 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-a/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: x %s/rulekeep/job-a/old\ntmpcleaner: rule source: %s' "$dir" "$unparsed_x_keep")" ]; then
+	echo 'FAIL: --check --with-sources must retain an unparsed-glob aged X driver and attribute the first overlapping child x rule'
+	fail=1
+fi
 rm -rf "$cfg/rulekeep-standalone-x.conf" "$cfg/rulekeep-standalone-x.conf.d" \
 	"$cfg/rulekeep-standalone-aged.conf" "$cfg/rulekeep-standalone-aged.conf.d" \
-	"$cfg/rulekeep-aged-override.conf" "$cfg/rulekeep-unparsed.conf"
+	"$cfg/rulekeep-aged-override.conf" "$cfg/rulekeep-unparsed.conf" \
+	"$cfg/rulekeep-multi-driver.conf" "$cfg/rulekeep-multi-driver.conf.d" \
+	"$cfg/rulekeep-unparsed-x.conf" "$cfg/rulekeep-unparsed-x.conf.d"
 printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/overridden\nd %s/rulekeep/overridden - - - amM:12h\nx %s/rulekeep/overridden/sub\n' \
 	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep-override.conf"
 status=0
