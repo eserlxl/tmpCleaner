@@ -462,6 +462,18 @@ case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 		printf '%s\n' "\$d"
 		exit 0
 		;;
+	full-suggest-out:-d|full-suggest-out:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
+		ln -s /dev/full "\$d/suggest-out" || exit 1
+		printf '%s\n' "\$d"
+		exit 0
+		;;
+	no-suggest-spill:-d|no-suggest-spill:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
+		mkdir "\$d/suggest-comments" "\$d/suggest-paths" "\$d/suggest-rules" || exit 1
+		printf '%s\n' "\$d"
+		exit 0
+		;;
 esac
 exec "$(command -v mktemp)" "\$@"
 SHIM
@@ -824,8 +836,9 @@ if [ -n "\${PROC_SHIM_ROOT:-}" ]; then
 fi
 case "\$*" in
 	*'-v form=rule '*)
-		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != 1 ] || exit 1
-		case "\$*" in */suggest-paths*) [ "\${AWK_SHIM_ESCAPE_FAIL:-}" != suggest ] || exit 1 ;; esac ;;
+		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != 1 ] || exit 1 ;;
+	*'-v mode=--suggest-exclusions '*)
+		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != suggest ] || exit 1 ;;
 	*'scan_age = int(finish * 100'*)
 		[ -z "\${SCAN_AGE_SHIM_FAIL:-}" ] || exit 1 ;;
 	*'elapsed = finish - start'*)
@@ -6287,6 +6300,22 @@ AWK_SHIM_ESCAPE_FAIL=suggest TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --sugge
 if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefail.txt" ] ||
 	! grep -Fq 'cannot generate exclusion suggestions' "$cfg/escapefail.err"; then
 	echo 'FAIL: a failed exclusion escape must stop --suggest-exclusions cleanly'
+	fail=1
+fi
+status=0
+MKTEMP_SHIM_FAIL=full-suggest-out TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --suggest-exclusions \
+	> "$cfg/escapefail.out" 2> "$cfg/escapefail.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefail.txt" ] ||
+	! grep -Fxq 'tmpcleaner: cannot generate exclusion suggestions' "$cfg/escapefail.err"; then
+	echo 'FAIL: a failed staged output write must stop --suggest-exclusions with empty stdout'
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --suggest-exclusions \
+	> /dev/full 2> "$cfg/escapefail.err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -e "$dir/escapefail.txt" ] ||
+	! grep -Fxq 'tmpcleaner: cannot generate exclusion suggestions' "$cfg/escapefail.err"; then
+	echo 'FAIL: a failed stdout write must stop --suggest-exclusions cleanly'
 	fail=1
 fi
 rm -f "$dir/escapefail.txt" "$cfg/escapefail.out" "$cfg/escapefail.err"
@@ -12202,6 +12231,43 @@ if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
 	echo 'FAIL: applying overlapping nested aliased suggestions must prevent removals on --dry-run and real cleanup'
 	fail=1
 fi
+# Two overlong aliases in one group that shorten to the same ancestor must emit
+# one x rule per group, warn once for that ancestor, and skip the old spill files.
+alias_overlong_part=$(printf '%0200d' 0 | tr 0 ']')
+alias_overlong_base=$alias_root/overlong
+alias_overlong_level=0
+while [ "$alias_overlong_level" -lt 11 ]; do
+	alias_overlong_base=$alias_overlong_base/$alias_overlong_part
+	alias_overlong_level=$((alias_overlong_level + 1))
+done
+alias_overlong_ancestor="$alias_overlong_base/pct%tab${tab}end"
+alias_overlong_conf_ancestor="$alias_overlong_base/pct%%tab${tab}end"
+mkdir -p "$alias_overlong_ancestor/real/sub"
+printf '12' > "$alias_overlong_ancestor/real/sub/a"
+printf '345' > "$alias_overlong_ancestor/real/sub/b"
+old "$alias_overlong_ancestor/real/sub/a" "$alias_overlong_ancestor/real/sub/b"
+ln -s "$alias_overlong_ancestor/real" "$alias_overlong_ancestor/alias-a*"
+ln -s "$alias_overlong_ancestor/real" "$alias_overlong_ancestor/alias-b*"
+printf 'd "%s/alias-a*/sub" - - - amM:12h\nd "%s/alias-b*/sub" - - - amM:12h\n' \
+	"$alias_overlong_conf_ancestor" "$alias_overlong_conf_ancestor" > "$cfg/alias-acct.conf"
+alias_overlong_preview=$(printf '<6>Would remove "%s/alias-a*/sub/a"\n<6>Would remove "%s/alias-b*/sub/a"\n<6>Would remove "%s/alias-a*/sub/b"\n<6>Would remove "%s/alias-b*/sub/b"\n' \
+	"$alias_overlong_ancestor" "$alias_overlong_ancestor" "$alias_overlong_ancestor" "$alias_overlong_ancestor")
+alias_overlong_rule='x "'"$alias_overlong_base"'/pct%%tab\x09end"'
+alias_overlong_shown="$alias_overlong_base/pct%tab?end"
+alias_overlong_expected=$(printf '# 1 entries (3 bytes) would be removed under %s\n%s\n# 1 entries (2 bytes) would be removed under %s\n%s\n' \
+	"$alias_overlong_shown/real/sub/b" "$alias_overlong_rule" \
+	"$alias_overlong_shown/real/sub/a" "$alias_overlong_rule")
+alias_overlong_warn="tmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor $alias_overlong_shown"
+status=0
+alias_suggest_out=$(MKTEMP_SHIM_FAIL=no-suggest-spill CLEAN_SHIM_STDERR=$alias_overlong_preview CLEAN_SHIM_STATUS=0 \
+	TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$alias_suggest_out" != "$alias_overlong_expected" ] ||
+	[ "$(cat "$cfg/alias-acct.err")" != "$alias_overlong_warn" ]; then
+	echo 'FAIL: overlong aliased suggestions must deduplicate per group, warn once, and format without spill files'
+	fail=1
+fi
+rm -rf "$alias_root/overlong"
 # A refused aliased d root must not split entries cleaned by an active parent rule.
 mkdir -p "$alias_root/real/refused-d/sub"
 printf '12' > "$alias_root/real/refused-d/sub/old1"

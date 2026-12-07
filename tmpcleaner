@@ -3539,8 +3539,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		echo "${err_tag}tmpcleaner: --suggest-exclusions snapshot parent changed during the preview" >&2
 		exit "$errstatus"
 	fi
-	ROOTS=$scratch/walk-roots ROOTS_MAP=$scratch/before-roots COMMENTS=$scratch/suggest-comments PATHS=$scratch/suggest-paths \
-		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C gawk -v mode=--suggest-exclusions "$tmpfiles_fields_awk$removable_preview_awk"'
+	ROOTS=$scratch/walk-roots ROOTS_MAP=$scratch/before-roots OUT=$scratch/suggest-out \
+		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C gawk -v mode=--suggest-exclusions "$x_escape_awk$tmpfiles_fields_awk$removable_preview_awk"'
 	function lexical_group(path, parent, child) {
 		parent = child = path
 		while (sub(/\/[^/]*$/, "", parent)) {
@@ -3610,6 +3610,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 	}
 	BEGIN {
+		init_controls()
 		roots_file = ENVIRON["ROOTS"]
 		while ((got = (getline root < roots_file)) > 0) {
 			if (RT != "\0" || (getline rule < roots_file) != 1 || RT != "\0") { failed = 1; exit 1 }
@@ -3646,10 +3647,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			group_label[g] = (n == 1 ? lex_paths[1] : g)
 		}
 		by_bytes = (ENVIRON["TOP"] == "bytes")
-		comments = ENVIRON["COMMENTS"]
-		paths = ENVIRON["PATHS"]
-		printf "" > comments
-		printf "" > paths
+		out_file = ENVIRON["OUT"]
+		printf "" > out_file
 		for (;;) {
 			best = ""
 			for (g in group) {
@@ -3663,35 +3662,25 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			gsub(/[\001-\037\177]/, "?", shown)
 			n = asorti(group_paths[best], lex_paths)
 			if (by_bytes)
-				printf "%d%c# %d entries (%.0f bytes) would be removed under %s%c", n, 0, group[best], group_bytes[best], shown, 0 > comments
+				printf "# %d entries (%.0f bytes) would be removed under %s\n", group[best], group_bytes[best], shown > out_file
 			else
-				printf "%d%c# %d entries would be removed under %s%c", n, 0, group[best], shown, 0 > comments
-			for (i = 1; i <= n; i++) printf "%s%c", lex_paths[i], 0 > paths
+				printf "# %d entries would be removed under %s\n", group[best], shown > out_file
+			delete seen_rules
+			for (i = 1; i <= n; i++) {
+				shorten_x_pattern(lex_paths[i], formatted)
+				if (formatted["path"] != lex_paths[i]) warn_ancestor(formatted["path"])
+				rule = "x " quote_tmpfiles(formatted["pattern"])
+				if (!seen_rules[rule]++) printf "%s\n", rule > out_file
+			}
 			delete group[best]
 			delete group_bytes[best]
 			delete group_label[best]
 			delete group_paths[best]
 		}
-		if (close(comments) != 0 || close(paths) != 0) exit 1
+		if (close(out_file) != 0) exit 1
 	}
 	' "$scratch/before" "$scratch/after-preview" 'RS=\n' "$scratch/preview" &&
-		escape_x_rules '\0' "$scratch/suggest-paths" > "$scratch/suggest-rules" &&
-		COMMENTS=$scratch/suggest-comments RULES=$scratch/suggest-rules LC_ALL=C gawk '
-			BEGIN {
-				RS = "\0"
-				comments = ENVIRON["COMMENTS"]
-				rules = ENVIRON["RULES"]
-				while ((c = (getline count < comments)) > 0) {
-					if (RT != "\0" || count !~ /^[1-9][0-9]*$/ || (getline comment < comments) != 1 || RT != "\0") exit 1
-					printf "%s\n", comment
-					for (i = 1; i <= count + 0; i++) {
-						if ((getline rule < rules) != 1 || RT != "\0") exit 1
-						printf "%s\n", rule
-					}
-				}
-				if (c < 0 || (getline rule < rules) != 0 || close(comments) != 0 || close(rules) != 0) exit 1
-			}
-		' || {
+		cat "$scratch/suggest-out" || {
 		echo "${err_tag}tmpcleaner: cannot generate exclusion suggestions" >&2
 		exit "$errstatus"
 	}
