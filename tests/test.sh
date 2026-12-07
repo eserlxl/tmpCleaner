@@ -668,18 +668,8 @@ if [ -n "\${AWK_SHIM_CHECK_KEEP_LOG:-}" ] && [ -n "\${CHECK:-}" ]; then
 		cat -- "\$keep_seen" >> "\$AWK_SHIM_CHECK_KEEP_LOG"
 	fi
 fi
-if [ -n "\${AWK_SHIM_MOUNTS:-}" ]; then
-	if [ -n "\${CHECK_PATH:-}" ]; then
-		for arg do
-			shift
-			case "\$arg" in */nested-mounts) arg=\$AWK_SHIM_MOUNTS ;; esac
-			set -- "\$@" "\$arg"
-		done
-	elif [ -n "\${MOUNTS:-}" ]; then
-		case "\$*" in
-			*/check0-resolved) export MOUNTS="\$AWK_SHIM_MOUNTS" ;;
-		esac
-	fi
+if [ -n "\${AWK_SHIM_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ] && [ -n "\${CHECK_PATH+x}" ]; then
+	export MOUNTS="\$AWK_SHIM_MOUNTS"
 fi
 if [ -n "\${AWK_SHIM_JUDGE_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ] && [ -n "\${CHECK_RESULT:-}" ]; then
 	export MOUNTS="\$AWK_SHIM_JUDGE_MOUNTS"
@@ -8096,13 +8086,13 @@ rm -rf "$xdev_root" "$cfg/xdev.conf" "$cfg/xdev.err"
 # Simulate a mount on the same filesystem even when mount namespaces are unavailable.
 nested_tree=$(mktemp -d "$dir/nested-check.XXXXXX")
 nested_sim=$nested_tree/parent
-mkdir -p "$nested_sim/submount/priv" "$nested_sim/submount/dir" "$nested_sim/submount/locked"
-touch "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/priv/child"
-old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/dir" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv" "$nested_sim/submount/locked" "$nested_sim/submount" "$nested_sim"
+mkdir -p "$nested_sim/submount/priv/deep" "$nested_sim/submount/dir" "$nested_sim/submount/locked"
+touch "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf"
+old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_sim/submount/dir/file" "$nested_sim/submount/dir" "$nested_sim/submount/priv/deep/leaf" "$nested_sim/submount/priv/deep" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv" "$nested_sim/submount/locked" "$nested_sim/submount" "$nested_sim"
 chmod 111 "$nested_sim/submount/priv"
 chmod 000 "$nested_sim/submount/locked"
 printf 'd %s - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
-gawk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; next } { print }' \
+gawk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; print "997 998 0:97 / " p "/priv/deep rw - tmpfs tmpfs rw"; next } { print }' \
 	/proc/self/mountinfo > "$cfg/mount.nested"
 touch "$nested_tree/.tmpcleaner-keep"
 printf '999 1 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$nested_tree" >> "$cfg/mount.nested"
@@ -8114,7 +8104,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $nested_sim/plain
 	echo 'FAIL: a mounted marker file must neither protect its parent nor be reported as expired'
 	fail=1
 fi
-for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child"; do
+for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf"; do
 	status=0
 	check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
 		sh "$here/tmpcleaner" --check "$check_target" 2> "$cfg/nested.err") || status=$?
@@ -8132,10 +8122,10 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $nested_sim" ]; then
 	fail=1
 fi
 status=0
-printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim" |
+printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf" "$nested_sim" |
 	MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
 	sh "$here/tmpcleaner" --check0 > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
-printf 'removed\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim" > "$cfg/nested.expected"
+printf 'removed\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf" "$nested_sim" > "$cfg/nested.expected"
 if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
 	echo "FAIL: --check0 must keep paths on a nested /tmp mount without descending into foreign entries"
 	fail=1
@@ -8212,6 +8202,17 @@ if ! MOUNTINFO_SHIM_FILE=$cfg/mount.nested FIND_SHIM_CHECK_LOG=$cfg/nested.walks
 	fail=1
 fi
 rm -rf "$nested_tree" "$cfg/nested-check.conf" "$cfg/mount.nested" "$cfg/nested.err" "$cfg/nested.out" "$cfg/nested.expected" "$cfg/nested.paths" "$cfg/nested.walks" "$cfg/nested-small.awk" "$cfg/nested-many.awk"
+gawk '$5 !~ /^\/tmp\//' /proc/self/mountinfo > "$cfg/mount.none"
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+	MOUNTINFO_SHIM_FILE=$cfg/mount.none TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0kept\0%s\0' "$dir/old.txt" "$dir/new.txt" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 must judge batches when mountinfo lists no nested /tmp mounts'
+	fail=1
+fi
+rm -f "$cfg/mount.none" "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - amM:12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"

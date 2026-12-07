@@ -2415,24 +2415,42 @@ if [ "${1:-}" = --print-rules ]; then
 fi
 
 nested_mount_root() {
-	[ -s "$scratch/nested-mounts" ] || return 0
-	CHECK_PATH=$1 LC_ALL=C gawk '
-		BEGIN { RS = "\0"; p = ENVIRON["CHECK_PATH"] }
-		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
-		RT != "\0" { failed = 1; exit 2 }
-		$0 != "" { is_mount[$0] = 1 }
-		END {
-			if (failed) exit 2
+	check_path=$1
+	shift
+	[ -z "$check_path" ] || [ -s "$scratch/nested-mounts" ] || return 0
+	CHECK_PATH=$check_path MOUNTS=$scratch/nested-mounts LC_ALL=C gawk '
+		function mount_root(target, best, cur) {
 			best = ""
-			cur = p
+			cur = target
 			while (cur != "" && cur != "/tmp") {
 				if (cur in is_mount) best = cur
 				sub(/\/[^/]*$/, "", cur)
 			}
-			if (best != "") print best
-			if (fflush() != 0) exit 2
+			return best
 		}
-	' "$scratch/nested-mounts"
+		BEGIN {
+			RS = "\0"
+			mounts_file = ENVIRON["MOUNTS"]
+			while ((got = (getline m < mounts_file)) > 0) {
+				if (RT != "\0") { failed = 1; exit 2 }
+				if (m != "") is_mount[m] = 1
+			}
+			if (got < 0 || close(mounts_file) != 0) { failed = 1; exit 2 }
+			RS = "\n"
+			if (ENVIRON["CHECK_PATH"] != "") {
+				best = mount_root(ENVIRON["CHECK_PATH"])
+				if (best != "") print best
+				exit
+			}
+		}
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+		{
+			target = $0
+			if (RT != "\n" || (getline req) != 1 || RT != "\n" || (getline disp) != 1 || RT != "\n") { failed = 1; exit 2 }
+			printf "%s\n%s\n%s\n%s\n", target, req, disp, mount_root(target)
+		}
+		END { if (failed || fflush() != 0) exit 2 }
+	' "$@"
 }
 
 refuse_check() {
@@ -2717,43 +2735,17 @@ if [ -n "$check$check0" ]; then
 	check_preview "$scratch/rules"
 	if [ -n "$check0" ]; then
 		nested_root=
+		check0_targets=$scratch/check0-resolved
 		if [ -s "$scratch/nested-mounts" ]; then
 			# Match every target in one awk pass so large --check0 batches avoid O(N * depth) forks.
-			MOUNTS=$scratch/nested-mounts LC_ALL=C gawk '
-				BEGIN {
-					RS = "\0"
-					mounts_file = ENVIRON["MOUNTS"]
-					while ((got = (getline m < mounts_file)) > 0) {
-						if (RT != "\0") { failed = 1; exit 2 }
-						if (m != "") is_mount[m] = 1
-					}
-					if (got < 0 || close(mounts_file) != 0) { failed = 1; exit 2 }
-					RS = "\n"
-				}
-				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
-				{
-					target = $0
-					if (RT != "\n" || (getline req) != 1 || RT != "\n" || (getline disp) != 1 || RT != "\n") { failed = 1; exit 2 }
-					best = ""
-					cur = target
-					while (cur != "" && cur != "/tmp") {
-						if (cur in is_mount) best = cur
-						sub(/\/[^/]*$/, "", cur)
-					}
-					printf "%s\n%s\n%s\n%s\n", target, req, disp, best
-				}
-				END { if (failed || fflush() != 0) exit 2 }
-			' "$scratch/check0-resolved" > "$scratch/check0-nested" || exit 2
-			while IFS= read -r check && IFS= read -r requested && IFS= read -r shown && IFS= read -r nested_root; do
-				check_entries
-				printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
-			done < "$scratch/check0-nested" > "$scratch/check-entries" || exit 2
-		else
-			while IFS= read -r check && IFS= read -r requested && IFS= read -r shown; do
-				check_entries
-				printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
-			done < "$scratch/check0-resolved" > "$scratch/check-entries" || exit 2
+			nested_mount_root '' "$scratch/check0-resolved" > "$scratch/check0-nested" || exit 2
+			check0_targets=$scratch/check0-nested
 		fi
+		while IFS= read -r check && IFS= read -r requested && IFS= read -r shown &&
+			{ [ "$check0_targets" = "$scratch/check0-resolved" ] || IFS= read -r nested_root; }; do
+			check_entries
+			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
+		done < "$check0_targets" > "$scratch/check-entries" || exit 2
 		judge_check
 		cat "$scratch/verdicts" || exit 2
 		exit "$verdict"
