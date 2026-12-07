@@ -9730,7 +9730,11 @@ cat > "$cfg/marker-sort-bin/sort" <<SHIM
 for arg do
 	case "\$arg" in
 		*/markers)
-			"$(command -v sort)" "\$@" || exit \$?
+			if [ "\${MARKER_SORT_PARTIAL:-}" = 1 ]; then
+				LC_ALL=C "$(command -v gawk)" 'BEGIN { RS = "\0" } NR == 1 { printf "%s%c", \$0, 0; exit }' "\$arg" || exit \$?
+			else
+				"$(command -v sort)" "\$@" || exit \$?
+			fi
 			exit 2
 			;;
 	esac
@@ -9747,7 +9751,31 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/marker.out" ] || [ -e "$cfg/marker-export.p
 	echo 'FAIL: --print-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure'
 	fail=1
 fi
+printf 'd %s/job - - - amM:12h\nd %s - - - amM:12h\n' "$dir" "$marker_top" > "$cfg/marker-sort.conf"
+status=0
+MARKER_SORT_PARTIAL=1 PATH="$cfg/marker-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/marker-sort.conf \
+	TMPCLEANER_METRICS=$cfg/marker-sort-fail.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] ||
+	! grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/marker-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-fail.prom" ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
+	echo 'FAIL: real run must leave tmpcleaner_marked_directories at 0 when sorting markers fails after partial output'
+	fail=1
+fi
 rm -rf "$cfg/marker-sort-bin"
+status=0
+TMPCLEANER_CONF=$cfg/marker-sort.conf TMPCLEANER_METRICS=$cfg/marker-sort-ok.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+marked_sort_ok=$(LC_ALL=C awk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-sort-ok.prom" 2>/dev/null || :)
+case "$marked_sort_ok" in ''|*[!0-9]*) marked_sort_ok=-1 ;; esac
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$marked_sort_ok" -lt 3 ] ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-ok.prom" ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
+	echo 'FAIL: real run must preserve tmpcleaner_marked_directories and exit 0 when sorting markers succeeds'
+	fail=1
+fi
+rm -rf "$cfg/marker-sort.conf" "$cfg/marker-sort-fail.prom" "$cfg/marker-sort-fail.lck" "$cfg/marker-sort-ok.prom" "$cfg/marker-sort-ok.lck"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check "$dir/job/old" \
 	"--exclude-prefix=$dir/job" 2>"$cfg/check.err") || status=$?

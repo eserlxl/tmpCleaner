@@ -3718,7 +3718,9 @@ generate_rules "$scratch/walk-roots"
 if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(LC_ALL=C gawk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/export-sorted" 2>/dev/null); then
 	metric_protected=$protected
 fi
-if [ -n "${TMPCLEANER_METRICS:-}" ] && marked=$(LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" 2>/dev/null | LC_ALL=C gawk 'BEGIN { RS = "\0" } END { print NR + 0 }' 2>/dev/null); then
+if [ -n "${TMPCLEANER_METRICS:-}" ] &&
+	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" > "$scratch/markers-sorted" 2>/dev/null &&
+	marked=$(LC_ALL=C gawk 'BEGIN { RS = "\0" } END { print NR + 0 }' "$scratch/markers-sorted" 2>/dev/null); then
 	metric_marked=$marked
 fi
 sizes_file=''
