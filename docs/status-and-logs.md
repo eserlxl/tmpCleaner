@@ -283,9 +283,12 @@ ReadWritePaths=/var/lib/node_exporter/textfile_collector
 The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
 scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch
 files live outside `/tmp`, a full `/tmp` still gets cleaned, and `%T`
-exclusions keep resolving to `/tmp`. For manual runs where `TMPDIR` is unset,
-`tmpcleaner` falls back to a private scratch directory under `/dev/shm` when
-`/tmp` is full.
+exclusions keep resolving to `/tmp`. Otherwise scratch goes under `TMPDIR`, or
+`/tmp` when `TMPDIR` is unset. When that first location cannot create the
+directory or store a byte in it (for example a full `/tmp`), `tmpcleaner`
+retries once with a private scratch directory under `/dev/shm`; if that fails
+too, it stops with `tmpcleaner: cannot create a scratch directory` (exit 1, or
+2 for `--check`/`--check0`) before anything is cleaned.
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
 in a drop-in add to the shipped ones. An empty `OnUnitActiveSec=` clears both
