@@ -10405,6 +10405,114 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub"
 	fail=1
 fi
 rm -f "$cfg/find-multi.log"
+# Overriding aged x, same-path aged-before-unaged x, and unparsed-glob aged or
+# inheriting X rules under a parent d rule must skip overridden/shadowed outer x
+# rules and attribute the actual keeping rule and source file.
+mkdir -p "$dir/rulekeep/override-drivers/a/sub/deep" \
+	"$cfg/rulekeep-override-aged.conf.d" \
+	"$cfg/rulekeep-override-shadow.conf.d" \
+	"$cfg/rulekeep-override-unshadow.conf.d" \
+	"$cfg/rulekeep-override-unparsed-aged.conf.d" \
+	"$cfg/rulekeep-override-unparsed-inherit.conf.d" \
+	"$cfg/rulekeep-override-multi.conf.d"
+printf 'kept\n' > "$dir/rulekeep/override-drivers/a/kept"
+printf 'other\n' > "$dir/rulekeep/override-drivers/a/other"
+printf 'kept\n' > "$dir/rulekeep/override-drivers/a/sub/kept"
+printf 'other\n' > "$dir/rulekeep/override-drivers/a/sub/other"
+printf 'kept\n' > "$dir/rulekeep/override-drivers/a/sub/deep/kept"
+old "$dir/rulekeep/override-drivers/a/kept" "$dir/rulekeep/override-drivers/a/other" \
+	"$dir/rulekeep/override-drivers/a/sub/kept" "$dir/rulekeep/override-drivers/a/sub/other" \
+	"$dir/rulekeep/override-drivers/a/sub/deep/kept" "$dir/rulekeep/override-drivers/a/sub/deep" \
+	"$dir/rulekeep/override-drivers/a/sub" "$dir/rulekeep/override-drivers/a" \
+	"$dir/rulekeep/override-drivers"
+override_aged_keep=$cfg/rulekeep-override-aged.conf.d/50-keep.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a\nx %s/rulekeep/override-drivers/a/sub - - - amM:12h\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-aged.conf"
+printf 'x %s/rulekeep/override-drivers/a/sub/kept\n' "$dir" > "$override_aged_keep"
+override_shadow_keep=$cfg/rulekeep-override-shadow.conf.d/50-keep.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a - - - amM:12h\nx %s/rulekeep/override-drivers/a\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-shadow.conf"
+printf 'x %s/rulekeep/override-drivers/a/kept\n' "$dir" > "$override_shadow_keep"
+override_unshadow_keep=$cfg/rulekeep-override-unshadow.conf.d/50-keep.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a\nx %s/rulekeep/override-drivers/a - - - amM:12h\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-unshadow.conf"
+printf 'x %s/rulekeep/override-drivers/a/kept\n' "$dir" > "$override_unshadow_keep"
+override_unparsed_aged_keep=$cfg/rulekeep-override-unparsed-aged.conf.d/50-keep.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a\nX %s/rulekeep/override-drivers/a/[a-z]* - - - amM:12h\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-unparsed-aged.conf"
+printf 'x %s/rulekeep/override-drivers/a/sub/kept\n' "$dir" > "$override_unparsed_aged_keep"
+override_unparsed_inherit_keep=$cfg/rulekeep-override-unparsed-inherit.conf.d/50-keep.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a\nX %s/rulekeep/override-drivers/a/[a-z]*\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-unparsed-inherit.conf"
+printf 'x %s/rulekeep/override-drivers/a/sub/kept\n' "$dir" > "$override_unparsed_inherit_keep"
+override_multi_keep=$cfg/rulekeep-override-multi.conf.d/50-seven-day.conf
+printf 'd %s/rulekeep/override-drivers - - - amM:12h\nx %s/rulekeep/override-drivers/a\nx %s/rulekeep/override-drivers/a/sub - - - amM:12h\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-override-multi.conf"
+printf 'x %s/rulekeep/override-drivers/a/sub/deep - - - amM:7d\nx %s/rulekeep/override-drivers/a/sub/deep/kept\n' \
+	"$dir" "$dir" > "$override_multi_keep"
+for override_case in aged shadow unshadow unparsed-aged unparsed-inherit multi; do
+	case "$override_case" in
+		aged)
+			override_conf=$cfg/rulekeep-override-aged.conf
+			override_target=$dir/rulekeep/override-drivers/a/sub/kept
+			override_rule="x $dir/rulekeep/override-drivers/a/sub/kept"
+			override_src=$override_aged_keep
+			;;
+		shadow)
+			override_conf=$cfg/rulekeep-override-shadow.conf
+			override_target=$dir/rulekeep/override-drivers/a/kept
+			override_rule="x $dir/rulekeep/override-drivers/a/kept"
+			override_src=$override_shadow_keep
+			;;
+		unshadow)
+			override_conf=$cfg/rulekeep-override-unshadow.conf
+			override_target=$dir/rulekeep/override-drivers/a/kept
+			override_rule="x $dir/rulekeep/override-drivers/a"
+			override_src=$cfg/rulekeep-override-unshadow.conf
+			;;
+		unparsed-aged)
+			override_conf=$cfg/rulekeep-override-unparsed-aged.conf
+			override_target=$dir/rulekeep/override-drivers/a/sub/kept
+			override_rule="x $dir/rulekeep/override-drivers/a/sub/kept"
+			override_src=$override_unparsed_aged_keep
+			;;
+		unparsed-inherit)
+			[ "$backend_major" -ge 262 ] || continue
+			override_conf=$cfg/rulekeep-override-unparsed-inherit.conf
+			override_target=$dir/rulekeep/override-drivers/a/sub/kept
+			override_rule="x $dir/rulekeep/override-drivers/a/sub/kept"
+			override_src=$override_unparsed_inherit_keep
+			;;
+		multi)
+			override_conf=$cfg/rulekeep-override-multi.conf
+			override_target=$dir/rulekeep/override-drivers/a/sub/deep/kept
+			override_rule="x $dir/rulekeep/override-drivers/a/sub/deep - - - amM:7d"
+			override_src=$override_multi_keep
+			;;
+	esac
+	status=0
+	check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$override_conf sh "$here/tmpcleaner" \
+		--check "$override_target" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $override_target" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: $override_rule" ]; then
+		echo "FAIL: --check must preserve overriding cleanup drivers under a parent d rule ($override_case)"
+		fail=1
+	fi
+	status=0
+	check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$override_conf sh "$here/tmpcleaner" \
+		--check "$override_target" --with-sources 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $override_target" ] ||
+		[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: kept by configuration rule: %s\ntmpcleaner: rule source: %s' "$override_rule" "$override_src")" ]; then
+		echo "FAIL: --check --with-sources must preserve overriding cleanup drivers under a parent d rule ($override_case)"
+		fail=1
+	fi
+done
+rm -rf "$cfg/rulekeep-override-aged.conf" "$cfg/rulekeep-override-aged.conf.d" \
+	"$cfg/rulekeep-override-shadow.conf" "$cfg/rulekeep-override-shadow.conf.d" \
+	"$cfg/rulekeep-override-unshadow.conf" "$cfg/rulekeep-override-unshadow.conf.d" \
+	"$cfg/rulekeep-override-unparsed-aged.conf" "$cfg/rulekeep-override-unparsed-aged.conf.d" \
+	"$cfg/rulekeep-override-unparsed-inherit.conf" "$cfg/rulekeep-override-unparsed-inherit.conf.d" \
+	"$cfg/rulekeep-override-multi.conf" "$cfg/rulekeep-override-multi.conf.d"
 # Unsupported bracket sets must not abort the reason matcher for a path kept by age.
 printf 'd %s/rulekeep - - - amM:24h\nx %s/rulekeep/[z-a]*\nx %s/rulekeep/[!]-A]\nx %s/rulekeep/[]a]\n' \
 	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"

@@ -2683,12 +2683,14 @@ active_cleanup_keep_rules() {
 			if (n < 1 || n > last || (n in seen)) next
 			action = decode_action($0)
 			if (action ~ /!/) next
-			split_rule_fields($0, f)
-			if (!(6 in f) || rule_age(f[6]) == "") next
-			if (action ~ /^x/ || (action ~ /^X/ && !(n in cand) && !(n in ancestor_x))) {
-				seen[n] = 1
-				print n
+			if (action ~ /^X/) {
+				if ((n in cand) || (n in ancestor_x)) next
+			} else {
+				split_rule_fields($0, f)
+				if (!(6 in f) || rule_age(f[6]) == "") next
 			}
+			seen[n] = 1
+			print n
 		}
 	' "$check_index" "$check_rules" > "$scratch/keep-drivers"
 }
@@ -3092,51 +3094,56 @@ if [ -n "$check$check0" ]; then
 						retained_file=
 						omit_keep_rules 1 "$configured" 0 '' "$scratch/keep-ancestor-x" || exit 2
 						judge_without
-						if [ "$verdict" -eq 1 ]; then
+						base_verdict=$verdict
+						if [ "$base_verdict" -eq 1 ]; then
 							[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
-							active_cleanup_keep_rules "$configured" || exit 2
-							if [ -s "$scratch/keep-drivers" ]; then
-								omit_keep_rules 1 "$configured" 0 "$scratch/keep-drivers" "$scratch/keep-ancestor-x" || exit 2
-								judge_without
-								if [ "$verdict" -eq 0 ]; then
-									retained_file=$scratch/keep-drivers
-								elif [ "$verdict" -eq 1 ]; then
-									[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
-									driver_count=$(wc -l < "$scratch/keep-drivers") || exit 2
-									if [ "$driver_count" -gt 1 ]; then
-										: > "$scratch/keep-retained" || exit 2
-										retained_count=0
-										while IFS= read -r drv; do
-											omit_keep_rules 1 "$configured" "$drv" '' "$scratch/keep-ancestor-x" || exit 2
-											judge_without
-											if [ "$verdict" -eq 0 ]; then
-												printf '%s\n' "$drv" >> "$scratch/keep-retained" || exit 2
-												retained_count=$((retained_count + 1))
-											elif [ "$verdict" -ne 1 ]; then
-												exit 2
-											fi
-										done < "$scratch/keep-drivers"
-										if [ "$retained_count" -eq 1 ]; then
-											retained_file=$scratch/keep-retained
-											verdict=0
-										elif [ "$retained_count" -gt 1 ]; then
-											omit_keep_rules 1 "$configured" 0 "$scratch/keep-retained" "$scratch/keep-ancestor-x" || exit 2
-											judge_without
-											if [ "$verdict" -eq 0 ]; then
-												retained_file=$scratch/keep-retained
-											elif [ "$verdict" -ne 1 ]; then
-												exit 2
-											fi
-										fi
-									fi
-								else
-									exit 2
-								fi
-							fi
-						elif [ "$verdict" -ne 0 ]; then
+						elif [ "$base_verdict" -ne 0 ]; then
 							exit 2
 						fi
-						if [ "$verdict" -eq 0 ]; then
+						active_cleanup_keep_rules "$configured" || exit 2
+						if [ -s "$scratch/keep-drivers" ]; then
+							omit_keep_rules 1 "$configured" 0 "$scratch/keep-drivers" "$scratch/keep-ancestor-x" || exit 2
+							judge_without
+							if [ "$verdict" -eq 0 ]; then
+								retained_file=$scratch/keep-drivers
+								base_verdict=0
+							elif [ "$verdict" -eq 1 ]; then
+								if [ "$base_verdict" -eq 1 ]; then
+									[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+								fi
+								driver_count=$(wc -l < "$scratch/keep-drivers") || exit 2
+								if [ "$driver_count" -gt 1 ]; then
+									: > "$scratch/keep-retained" || exit 2
+									retained_count=0
+									while IFS= read -r drv; do
+										omit_keep_rules 1 "$configured" "$drv" '' "$scratch/keep-ancestor-x" || exit 2
+										judge_without
+										if [ "$verdict" -eq 0 ]; then
+											printf '%s\n' "$drv" >> "$scratch/keep-retained" || exit 2
+											retained_count=$((retained_count + 1))
+										elif [ "$verdict" -ne 1 ]; then
+											exit 2
+										fi
+									done < "$scratch/keep-drivers"
+									if [ "$retained_count" -eq 1 ]; then
+										retained_file=$scratch/keep-retained
+										base_verdict=0
+									elif [ "$retained_count" -gt 1 ]; then
+										omit_keep_rules 1 "$configured" 0 "$scratch/keep-retained" "$scratch/keep-ancestor-x" || exit 2
+										judge_without
+										if [ "$verdict" -eq 0 ]; then
+											retained_file=$scratch/keep-retained
+											base_verdict=0
+										elif [ "$verdict" -ne 1 ]; then
+											exit 2
+										fi
+									fi
+								fi
+							else
+								exit 2
+							fi
+						fi
+						if [ "$base_verdict" -eq 0 ]; then
 							while IFS= read -r cand; do
 								cand_n=${cand%% *}
 								cand_rule=${cand#* }
