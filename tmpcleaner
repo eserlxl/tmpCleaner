@@ -3513,15 +3513,18 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		for (i = 1; i <= n; i++) {
 			path = ordered[i]
 			if (index(path, "/tmp/") != 1 || path ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(path)) continue
-			if (path in direct) {
-				rule = direct[path]
-				gsub(/[\001-\037\177]/, "?", rule)
-				print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
-				continue
-			}
 			valid[++nvalid] = path
 		}
 		if (!nvalid) return
+		if (key in direct) {
+			n = asorti(direct[key], ordered)
+			for (i = 1; i <= n; i++) {
+				rule = direct[key][ordered[i]]
+				gsub(/[\001-\037\177]/, "?", rule)
+				print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
+			}
+			return
+		}
 		# The first ancestor that cleans its children determines which x rule will keep them.
 		# Keep counts deduplicated by stable pathname while collecting every lexical spelling
 		# systemd-tmpfiles walks so the emitted x rules match during aliased walks.
@@ -3560,7 +3563,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 			lexical_roots[root] = 1
 			key = stable_path(root)
 			roots[key] = 1
-			if (decode_action(rule) ~ /^[rR]/ && !(root in direct)) direct[root] = rule
+			if (decode_action(rule) ~ /^[rR]/ && (!(key in direct) || !(root in direct[key]))) direct[key][root] = rule
 		}
 		if (got < 0 || close(roots_file) != 0) { failed = 1; exit 1 }
 		sizes_file = ENVIRON["SIZES"]

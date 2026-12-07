@@ -11051,6 +11051,7 @@ if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --print-removable0 \
 	fail=1
 fi
 count_files=10 count_dirs=0 count_bytes=11
+r_direct_ok=0
 if [ "$backend_major" -ge 262 ]; then
 	touch "$count_root/r"
 	r_probe_status=0
@@ -11060,6 +11061,7 @@ if [ "$backend_major" -ge 262 ]; then
 		rm -f "$count_root/r" "$cfg/r-probe.err"
 		echo 'SKIP: r/R age-cleanup count check (unsafe / -> /tmp transition in user namespace)'
 	else
+		r_direct_ok=1
 		rm -f "$cfg/r-probe.err"
 		mkdir "$count_root/R"
 		touch "$count_root/R/old"
@@ -11279,6 +11281,80 @@ if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
 	[ ! -f "$alias_root/real/nest/sub/deep/old" ]; then
 	echo 'FAIL: applying overlapping nested aliased suggestions must prevent removals on --dry-run and real cleanup'
 	fail=1
+fi
+if [ "$backend_major" -ge 262 ]; then
+	# Direct aged r/R rules suppress ineffective x suggestions for every spelling
+	# of the same stable target while keeping valid exclusions for R directory children.
+	mkdir -p "$alias_root/real/direct/R-dir" "$alias_root/real/direct-multi"
+	printf '12' > "$alias_root/real/direct/r-file"
+	printf '345' > "$alias_root/real/direct/R-file"
+	printf '6789' > "$alias_root/real/direct/R-dir/old"
+	printf 'abc' > "$alias_root/real/direct/kept-by-x"
+	printf 'z' > "$alias_root/real/direct-multi/target"
+	printf 'ok' > "$alias_root/real/direct-multi/kept"
+	old "$alias_root/real/direct/r-file" "$alias_root/real/direct/R-file" \
+		"$alias_root/real/direct/R-dir/old" "$alias_root/real/direct/R-dir" \
+		"$alias_root/real/direct/kept-by-x" "$alias_root/real/direct" \
+		"$alias_root/real/direct-multi/target" "$alias_root/real/direct-multi/kept" \
+		"$alias_root/real/direct-multi"
+	for direct_alias_case in d-real-r-alias d-alias-r-real; do
+		if [ "$direct_alias_case" = d-real-r-alias ]; then
+			d_base=$alias_root/real/direct
+			r_base=$alias_root/alias-a/direct
+		else
+			d_base=$alias_root/alias-a/direct
+			r_base=$alias_root/real/direct
+		fi
+		printf 'd %s - - - mM:12h\nr %s/r-file - - - mM:12h\nR %s/R-file - - - mM:12h\nR %s/R-dir - - - mM:12h\n' \
+			"$d_base" "$r_base" "$r_base" "$r_base" > "$cfg/alias-acct.conf"
+		if [ "$r_direct_ok" = 1 ]; then
+			direct_alias_expected=$(printf '# 1 entries (4 bytes) would be removed under %s\nx "%s"\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\n' \
+				"$alias_root/real/direct/R-dir/old" "$alias_root/alias-a/direct/R-dir/old" "$alias_root/real/direct/R-dir/old" \
+				"$d_base/kept-by-x" "$d_base/kept-by-x")
+		else
+			direct_alias_expected=$(printf '# 1 entries (4 bytes) would be removed under %s\nx "%s"\n# 1 entries (3 bytes) would be removed under %s\nx "%s"\n' \
+				"$d_base/R-dir/old" "$d_base/R-dir/old" \
+				"$d_base/kept-by-x" "$d_base/kept-by-x")
+		fi
+		status=0
+		alias_suggest_out=$(TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/alias-acct.conf \
+			sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+		if [ "$status" -ne 0 ] || [ "$alias_suggest_out" != "$direct_alias_expected" ] ||
+			[ "$(wc -l < "$cfg/alias-acct.err")" -ne 3 ] ||
+			! grep -Fxq "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (r $r_base/r-file - - - mM:12h)." "$cfg/alias-acct.err" ||
+			! grep -Fxq "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (R $r_base/R-file - - - mM:12h)." "$cfg/alias-acct.err" ||
+			! grep -Fxq "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (R $r_base/R-dir - - - mM:12h)." "$cfg/alias-acct.err"; then
+			echo "FAIL: --suggest-exclusions must suppress ineffective x rules for aliased direct r/R targets ($direct_alias_case)"
+			fail=1
+		fi
+		if [ "$r_direct_ok" = 1 ]; then
+			printf '%s\n' "$alias_suggest_out" >> "$cfg/alias-acct.conf"
+			if ! TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" --dry-run \
+				> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || [ -s "$cfg/alias-acct.out" ] ||
+				! grep -Fxq 'tmpcleaner: would remove 2 files and 0 directories (about 5 bytes)' "$cfg/alias-acct.err" ||
+				grep -Fq '/R-dir/old"' "$cfg/alias-acct.err" || grep -Fq '/kept-by-x"' "$cfg/alias-acct.err"; then
+				echo "FAIL: applying suggested exclusions alongside aliased r/R rules must keep R children and sibling entries ($direct_alias_case)"
+				fail=1
+			fi
+		fi
+	done
+	# Multiple direct r/R rules targeting the same stable path through different aliases
+	# must suppress x suggestions and warn for each rule in deterministic order.
+	printf 'd %s/real/direct-multi - - - mM:12h\nr %s/alias-b/direct-multi/target - - - mM:12h\nR %s/alias-a/direct-multi/target - - - mM:12h\n' \
+		"$alias_root" "$alias_root" "$alias_root" > "$cfg/alias-acct.conf"
+	direct_multi_expected=$(printf '# 1 entries would be removed under %s\nx "%s"\n' \
+		"$alias_root/real/direct-multi/kept" "$alias_root/real/direct-multi/kept")
+	direct_multi_err_expected=$(printf '%s\n%s' \
+		"tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (R $alias_root/alias-a/direct-multi/target - - - mM:12h)." \
+		"tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (r $alias_root/alias-b/direct-multi/target - - - mM:12h).")
+	status=0
+	alias_suggest_out=$(TMPCLEANER_CONF=$cfg/alias-acct.conf \
+		sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/alias-acct.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$alias_suggest_out" != "$direct_multi_expected" ] ||
+		[ "$(cat "$cfg/alias-acct.err")" != "$direct_multi_err_expected" ]; then
+		echo 'FAIL: multiple aliased direct r/R rules for one target must suppress x rules and warn in deterministic order'
+		fail=1
+	fi
 fi
 mkdir -p "$alias_root/dir-a/nested/sub" "$alias_root/dir-b/nested/sub" "$alias_root/dir-empty"
 printf 'surviving' > "$alias_root/dir-a/nested/sub/keep"
