@@ -3620,6 +3620,38 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ]; then
 	echo 'FAIL: --print-removable0 must withhold all records when a snapshot cannot be read'
 	fail=1
 fi
+# A snapshot whose sort fails stops every preview mode with a diagnostic. The
+# backend marker tells the snapshot before the preview from the one after it.
+cat > "$shimdir/sort" <<SHIM
+#!/bin/sh
+case "\$*" in
+	*"-t   -k"*)
+		phase=before
+		[ ! -s "\$CLEAN_SHIM_MARKER" ] || phase=after
+		if [ "\${SORT_SHIM_SNAPSHOT_FAIL:-}" = "\$phase" ]; then
+			cat > /dev/null
+			exit 1
+		fi ;;
+esac
+exec "$(command -v sort)" "\$@"
+SHIM
+chmod +x "$shimdir/sort"
+for snapshot_case in --dry-run:before --suggest-exclusions:before --suggest-exclusions:after \
+	--print-removable0:before --print-removable0:after; do
+	snapshot_mode=${snapshot_case%:*}
+	old "$dir/old.txt"
+	: > "$cfg/removable.called"
+	status=0
+	SORT_SHIM_SNAPSHOT_FAIL=${snapshot_case##*:} CLEAN_SHIM_MARKER=$cfg/removable.called \
+		CLEAN_SHIM_STDERR="Would remove \"$dir/old.txt\"" CLEAN_SHIM_STATUS=0 \
+		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$snapshot_mode" > "$cfg/removable-partial.out" 2> "$cfg/removable-partial.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ] || [ ! -e "$dir/old.txt" ] ||
+		! grep -Fq "tmpcleaner: $snapshot_mode cannot snapshot the cleanup trees" "$cfg/removable-partial.err"; then
+		echo "FAIL: $snapshot_mode must exit 1 with a diagnostic when the snapshot ${snapshot_case##*:} the preview fails"
+		fail=1
+	fi
+done
+rm -f "$shimdir/sort"
 rm -f "$cfg/removable.called" "$cfg/removable-partial.out" "$cfg/removable-partial.err"
 # A path holding a newline prints a second preview line naming new.txt, which
 # is too young to remove: that forged line must never reach the list.

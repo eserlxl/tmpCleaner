@@ -3500,8 +3500,14 @@ snapshot() {
 	fi
 	IFS= read -r walk_state < "$scratch/snapshot-status"
 }
-removable_snapshot() {
-	if ! snapshot "$1" '' '' "$3" || [ "$walk_state" != complete ]; then
+preview_snapshot() {
+	# $1 mode, $2 before or after the preview, $3 output, $4 sizes file, $5 parent map.
+	# Only the first snapshot reads the root list.
+	if { [ "$2" = before ] && ! snapshot_roots; } || ! snapshot "$3" "$4" '' "$5"; then
+		printf '%s\n' "${err_tag}tmpcleaner: $1 cannot snapshot the cleanup trees" >&2
+		exit "$errstatus"
+	fi
+	if [ "$1" = --print-removable0 ] && [ "$walk_state" != complete ]; then
 		printf '%s\n' "${err_tag}tmpcleaner: --print-removable0 snapshot $2 the preview is incomplete" >&2
 		exit "$errstatus"
 	fi
@@ -3509,10 +3515,9 @@ removable_snapshot() {
 if [ "${1:-}" = --suggest-exclusions ]; then
 	generate_rules "$scratch/walk-roots"
 	tmp_age_rule "$scratch/cat" || :
-	snapshot_roots
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
-	snapshot "$scratch/before" "$sizes_file" '' "$scratch/before-roots"
+	preview_snapshot --suggest-exclusions before "$scratch/before" "$sizes_file" "$scratch/before-roots"
 	# Stream the preview to scratch and check its write independently of the backend status.
 	if ! {
 		status=0
@@ -3526,7 +3531,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
 		exit "$errstatus"
 	fi
-	snapshot "$scratch/after-preview" '' '' "$scratch/after-roots"
+	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots"
 	if ! parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots"; then
 		echo "${err_tag}tmpcleaner: --suggest-exclusions snapshot parent changed during the preview" >&2
 		exit "$errstatus"
@@ -3681,15 +3686,14 @@ fi
 for arg do
 	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
 		generate_rules "$scratch/walk-roots"
-		snapshot_roots
 		status=0
 		if [ "$arg" = --print-removable0 ]; then
-			removable_snapshot "$scratch/before" before "$scratch/before-roots"
+			preview_snapshot "$arg" before "$scratch/before" '' "$scratch/before-roots"
 			shift
 			# Forward backend stdout as diagnostics. Only its stderr supplies removal records.
 			parsed_tmpfiles --clean --dry-run "$@" - < "$scratch/rules" >&2 2> "$scratch/stderr" || status=$?
 		else
-			snapshot "$scratch/before" "$scratch/sizes" '' "$scratch/before-roots"
+			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots"
 			parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 		fi
 		cat "$scratch/stderr" >&2
@@ -3699,7 +3703,7 @@ for arg do
 		if [ "$arg" = --print-removable0 ]; then
 			# The backend splits names at CR and LF. Skip every line that could
 			# come from such a name seen before or after the preview.
-			removable_snapshot "$scratch/after-preview" after "$scratch/after-roots"
+			preview_snapshot "$arg" after "$scratch/after-preview" '' "$scratch/after-roots"
 			if ! parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots"; then
 				echo "${err_tag}tmpcleaner: --print-removable0 snapshot parent changed during the preview" >&2
 				exit "$errstatus"
