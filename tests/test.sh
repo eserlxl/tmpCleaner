@@ -2714,6 +2714,20 @@ if [ "$status" -ne 1 ] ||
 	echo "FAIL: JOURNAL_STREAM matching stderr should prefix errors with <3>"
 	fail=1
 fi
+for journal_sources_mode in clean --dry-run -h --help; do
+	case "$journal_sources_mode" in
+		clean) set -- ;;
+		*) set -- "$journal_sources_mode" ;;
+	esac
+	status=0
+	JOURNAL_STREAM=$journal_stream MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf \
+		sh "$here/tmpcleaner" "$@" --with-sources >"$cfg/journal.out" 2>"$cfg/journal.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/journal.out" ] ||
+		[ "$(cat "$cfg/journal.err")" != '<3>tmpcleaner: --with-sources requires --print-rules or --check' ]; then
+		echo "FAIL: JOURNAL_STREAM matching stderr should prefix --with-sources error with <3> ($journal_sources_mode)"
+		fail=1
+	fi
+done
 JOURNAL_STREAM=$journal_stream shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/journal.err"
 if [ "$(cat "$cfg/journal.err")" != '<4>tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT' ]; then
@@ -2728,13 +2742,27 @@ if [ "$status" -ne 1 ] ||
 	echo "FAIL: JOURNAL_STREAM naming another file should not prefix errors"
 	fail=1
 fi
+for journal_sources_mode in clean --help; do
+	case "$journal_sources_mode" in
+		clean) set -- ;;
+		*) set -- "$journal_sources_mode" ;;
+	esac
+	status=0
+	JOURNAL_STREAM=$journal_other MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf \
+		sh "$here/tmpcleaner" "$@" --with-sources >"$cfg/journal.out" 2>"$cfg/journal.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/journal.out" ] ||
+		[ "$(cat "$cfg/journal.err")" != 'tmpcleaner: --with-sources requires --print-rules or --check' ]; then
+		echo "FAIL: JOURNAL_STREAM naming another file should not prefix --with-sources error ($journal_sources_mode)"
+		fail=1
+	fi
+done
 JOURNAL_STREAM=$journal_other shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/journal.err"
 if [ "$(cat "$cfg/journal.err")" != 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT' ]; then
 	echo "FAIL: JOURNAL_STREAM naming another file should not prefix warnings"
 	fail=1
 fi
-rm -f "$cfg/journal.err" "$cfg/journal.other"
+rm -f "$cfg/journal.err" "$cfg/journal.other" "$cfg/journal.out"
 for partial_rules in "$percent_only" "$age_only"; do
 	[ "$(printf '%s\n' "$partial_rules" | grep '^d ')" = "$configured_age" ] || {
 		echo "FAIL: pressure mode needs both variables to change the age"

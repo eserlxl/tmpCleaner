@@ -59,12 +59,20 @@ trap 'failure=signal; exit 129' HUP
 trap 'failure=signal; exit 130' INT
 trap 'failure=signal; exit 143' TERM
 
+err_tag=
+warn_tag=
+if [ -n "${JOURNAL_STREAM:-}" ] &&
+	[ "$JOURNAL_STREAM" = "$(stat -L -c '%d:%i' "/proc/$$/fd/2" 2>/dev/null)" ]; then
+	err_tag='<3>'
+	warn_tag='<4>'
+fi
+
 with_sources=
 for arg do
 	[ "$arg" != --with-sources ] || with_sources=1
 done
 if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then
-	echo 'tmpcleaner: --with-sources requires --print-rules or --check' >&2
+	echo "${err_tag}tmpcleaner: --with-sources requires --print-rules or --check" >&2
 	exit 2
 fi
 
@@ -165,14 +173,6 @@ EOF
 		exit 0
 		;;
 esac
-
-err_tag=
-warn_tag=
-if [ -n "${JOURNAL_STREAM:-}" ] &&
-	[ "$JOURNAL_STREAM" = "$(stat -L -c '%d:%i' "/proc/$$/fd/2" 2>/dev/null)" ]; then
-	err_tag='<3>'
-	warn_tag='<4>'
-fi
 
 if [ "${1:-}" = --print-rules ]; then
 	shift
