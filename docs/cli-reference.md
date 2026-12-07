@@ -121,21 +121,24 @@ double-quoted. `%%` denotes a literal percent.
 Directory-root types `d`, `D`, `v`, `q`, `Q`, and `C` may contain literal glob
 characters, including braces. Recursive `x` exclusions retain their tmpfiles syntax.
 
-Uppercase `X` accepts `*`, `?` and bracket patterns, plus the `%T` and `%b`
-specifiers. Expansion, suggestions, previews and cleanup match filename bytes
-in the C locale. `?` matches one byte, so `job-??` matches `job-é` when
-`é` is encoded in UTF-8. Bracket ranges use byte order.
+Uppercase `X` and aged lowercase `x` accept `*`, `?` and bracket patterns,
+plus the `%T` and `%b` specifiers; both follow the same expansion and
+narrowing rules below. Expansion, suggestions, previews and cleanup match
+filename bytes in the C locale. `?` matches one byte, so `job-??` matches
+`job-é` when `é` is encoded in UTF-8. Bracket ranges use byte order.
 
 A final-component glob can stay in the printed rules when its
 matches are clear of protection and mount boundaries. When a wildcard selects
 parent directories or could select a protected root, `--print-rules` shows
-an unaged `x` for the pattern and an `X` for each eligible target. The `x`
-keeps newly appearing matches until the next scan. For example,
-`'--prefix=/tmp/job-*'` selects the configured `X /tmp/job-*` pattern before
-expansion. In-use paths, marker directories and explicit exclusions keep their
-protection inside each matching job, including when the rule is narrowed to
-individual directories. If narrowing would make the inherited age ambiguous,
-cleanup stops.
+an unaged `x` for the pattern and, for each eligible target, a line of the
+original type: an `X` for an `X` pattern, or an aged `x` with the same age for
+an aged `x` pattern. The unaged `x` keeps newly appearing matches until the
+next scan. For example, `'--prefix=/tmp/job-*'` selects the configured
+`X /tmp/job-*` pattern before expansion. In-use paths, marker directories and
+explicit exclusions keep their protection inside each matching job, including
+when the rule is narrowed to individual directories. If narrowing an `X` would
+make its inherited age ambiguous, cleanup stops; an aged `x` carries its own
+age, so this check applies only to `X`.
 
 Backslash-encoded cleanup roots, unsupported specifiers and ambiguous globs
 stop the run before cleaning (exit 1, or 2 with `--check`/`--check0`). This
@@ -165,7 +168,8 @@ of visible processes and paths, not a promise that they will remain in use.
 Scan, filtering or sorting failures exit nonzero with empty stdout.
 
 A failed in-use scan stops every mode before cleaning
-(`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, and `--print-removable0` print nothing to stdout; `--dry-run` and the real run exit
+(`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, and `--print-removable0` print nothing to stdout; `--suggest-exclusions` exits `1`
+and `--check`/`--check0` exit `2`, both with empty stdout; `--dry-run` and the real run exit
 non-zero and nothing is removed).
 
 ## Exit statuses
