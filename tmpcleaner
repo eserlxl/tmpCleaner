@@ -2357,6 +2357,8 @@ generate_rules() {
 filter_in_use() {
 	SCRATCH=$lexical_scratch CANONICAL_SCRATCH=$scratch LC_ALL=C gawk '
 		BEGIN { RS = "\0"; lexical = ENVIRON["SCRATCH"]; canonical = ENVIRON["CANONICAL_SCRATCH"] }
+		BEGINFILE { if (ERRNO != "") exit 1 }
+		RT != "\0" { exit 1 }
 		$0 != lexical && index($0, lexical "/") != 1 &&
 		$0 != canonical && index($0, canonical "/") != 1 { printf "%s%c", $0, 0 }
 	' "$scratch/inuse" > "$scratch/export" &&
@@ -2386,12 +2388,13 @@ fi
 if [ "${1:-}" = --print-holders0 ]; then
 	generate_rules
 	filter_in_use || exit 1
-	[ ! -f "$scratch/holders" ] ||
+	{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } ||
 		HOLDERS=$scratch/holders LC_ALL=C gawk '
 			BEGIN {
 				RS = "\0"
 				holders_file = ENVIRON["HOLDERS"]
-				while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
+				while ((got = (getline hpath < holders_file)) > 0) {
+					if (RT != "\0" || (getline hpids < holders_file) != 1 || RT != "\0") exit 1
 					n = split(hpids, pid_list, " ")
 					for (i = 1; i <= n; i++) {
 						pid = pid_list[i]
@@ -2400,8 +2403,10 @@ if [ "${1:-}" = --print-holders0 ]; then
 						pids[hpath] = (hpath in pids) ? pids[hpath] " " pid : pid
 					}
 				}
-				close(holders_file)
+				if (got < 0 || close(holders_file) != 0) exit 1
 			}
+			BEGINFILE { if (ERRNO != "") exit 1 }
+			RT != "\0" { exit 1 }
 			$0 in pids { printf "%s%c%s%c", $0, 0, pids[$0], 0 }
 		' "$scratch/export-sorted" > "$scratch/holders-sorted" || {
 		echo "${err_tag}tmpcleaner: cannot export in-use holders" >&2
@@ -3212,10 +3217,6 @@ function inventory(record, path, key) {
 		before_stable[key] = 1
 	}
 }
-function load_before(file, record) {
-	while ((getline record < file) > 0) inventory(record)
-	close(file)
-}
 function on_mount(path) {
 	if (!length(mounts)) return 0
 	do { if (path in mounts) return 1 } while (sub(/\/[^/]*$/, "", path))
@@ -3552,12 +3553,13 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		if (got < 0 || close(roots_file) != 0) { failed = 1; exit 1 }
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") {
-			while ((getline record < sizes_file) > 0) {
+			while ((got = (getline record < sizes_file)) > 0) {
+				if (RT != "\0") { failed = 1; exit 1 }
 				sep = index(record, " ")
 				if (sep > 1 && substr(record, sep + 1, 1) != "d")
 					sizes[stable_path(substr(record, sep + 3))] = substr(record, 1, sep - 1) + 0
 			}
-			close(sizes_file)
+			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
 		}
 	}
 	END {
@@ -3665,9 +3667,15 @@ for arg do
 		BEGIN {
 			RS = "\0"
 			load_roots(ENVIRON["ROOTS_MAP"])
-			load_before(ENVIRON["BEFORE"])
+			before_file = ENVIRON["BEFORE"]
+			while ((got = (getline record < before_file)) > 0) {
+				if (RT != "\0") { failed = 1; exit 1 }
+				inventory(record)
+			}
+			if (got < 0 || close(before_file) != 0) { failed = 1; exit 1 }
 			sizes_file = ENVIRON["SIZES"]
-			while ((getline record < sizes_file) > 0) {
+			while ((got = (getline record < sizes_file)) > 0) {
+				if (RT != "\0") { failed = 1; exit 1 }
 				sep = index(record, " ")
 				if (sep < 2) continue
 				if (substr(record, sep + 1, 1) != "d") {
@@ -3677,9 +3685,10 @@ for arg do
 					sizes[stable_path(path)] = size
 				}
 			}
-			close(sizes_file)
+			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
 			RS = "\n"
 		}
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
 		parse_removal($0, entry) {
 			path = entry["path"]
 			if (!entry["closed"]) {

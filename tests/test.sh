@@ -569,6 +569,24 @@ if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
 		set -- "\$@" "\$arg"
 	done
 fi
+if [ -n "\${AWK_SHIM_INUSE:-}" ] && [ -n "\${CANONICAL_SCRATCH:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */inuse) arg=\$AWK_SHIM_INUSE ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_HOLDERS:-}" ] && [ -n "\${HOLDERS:-}" ]; then
+	case "\$*" in
+		*/export-sorted) export HOLDERS="\$AWK_SHIM_HOLDERS" ;;
+	esac
+fi
+if [ -n "\${AWK_SHIM_BEFORE:-}" ] && [ -n "\${BEFORE:-}" ] && [ -n "\${ROOTS_MAP:-}" ]; then
+	export BEFORE="\$AWK_SHIM_BEFORE"
+fi
+if [ -n "\${AWK_SHIM_SIZES:-}" ] && [ -n "\${SIZES:-}" ] && [ -n "\${ROOTS_MAP:-}" ]; then
+	export SIZES="\$AWK_SHIM_SIZES"
+fi
 if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
 	case "\$1" in
 		*'getline line < "/proc/self/mountinfo"'*)
@@ -2127,6 +2145,64 @@ if grep -Fzxq -- "$raw_root/other-device" "$cfg/raw.out" "$cfg/holders.out"; the
 	echo 'FAIL: a matching inode on another device must not acquire the held path or PID'
 	fail=1
 fi
+mkdir "$cfg/export-sort-bin"
+cat > "$cfg/export-sort-bin/sort" <<SHIM
+#!/bin/sh
+for arg do
+	case "\$arg" in
+		*/export)
+			"$(command -v sort)" "\$@" || exit \$?
+			exit 2
+			;;
+	esac
+done
+exec "$(command -v sort)" "\$@"
+SHIM
+chmod +x "$cfg/export-sort-bin/sort"
+for export_opt in --print-in-use0 --print-holders0; do
+	status=0
+	PATH="$cfg/export-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_METRICS=$cfg/raw.prom \
+		CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" "$export_opt" > "$cfg/export-fail.out" 2> "$cfg/export-fail.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/export-fail.out" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
+		[ "$(cat "$cfg/export-fail.err")" != 'tmpcleaner: cannot export in-use paths' ]; then
+		echo "FAIL: $export_opt must stage sorting, keep stdout empty, and exit 1 on sort failure"
+		fail=1
+	fi
+done
+rm -rf "$cfg/export-sort-bin"
+printf '%s\0%s' "$raw_open" "$raw_cwd" > "$cfg/inuse-trunc"
+for inuse_kind in dir trunc; do
+	case "$inuse_kind" in
+		dir) inuse_src=$cfg ;;
+		trunc) inuse_src=$cfg/inuse-trunc ;;
+	esac
+	status=0
+	AWK_SHIM_INUSE=$inuse_src TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_METRICS=$cfg/raw.prom \
+		CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-in-use0 > "$cfg/export-fail.out" 2> "$cfg/export-fail.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/export-fail.out" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
+		[ "$(cat "$cfg/export-fail.err")" != 'tmpcleaner: cannot export in-use paths' ]; then
+		echo "FAIL: --print-in-use0 must withhold output and exit 1 on in-use read failure ($inuse_kind)"
+		fail=1
+	fi
+done
+printf '%s\0%s\0%s\0' "$raw_open" "$raw_pid" "$raw_cwd" > "$cfg/holders-odd"
+printf '%s\0%s\0%s\0%s' "$raw_open" "$raw_pid" "$raw_cwd" "$raw_pid" > "$cfg/holders-trunc"
+for holders_kind in dir odd trunc; do
+	case "$holders_kind" in
+		dir) holders_src=$cfg ;;
+		odd) holders_src=$cfg/holders-odd ;;
+		trunc) holders_src=$cfg/holders-trunc ;;
+	esac
+	status=0
+	AWK_SHIM_HOLDERS=$holders_src TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_METRICS=$cfg/raw.prom \
+		CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-holders0 > "$cfg/export-fail.out" 2> "$cfg/export-fail.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/export-fail.out" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
+		[ "$(cat "$cfg/export-fail.err")" != 'tmpcleaner: cannot export in-use holders' ]; then
+		echo "FAIL: --print-holders0 must withhold output and exit 1 on holders read failure ($holders_kind)"
+		fail=1
+	fi
+done
+rm -f "$cfg/inuse-trunc" "$cfg/holders-odd" "$cfg/holders-trunc" "$cfg/export-fail.out" "$cfg/export-fail.err"
 for raw_file in "$raw_open" "$raw_root/closed" "$raw_root/static"; do
 	[ "$(cat "$raw_file")" = unchanged ] || { echo 'FAIL: raw inventory changed a fixture file'; fail=1; }
 done
@@ -3166,7 +3242,39 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/dry-size.out" ] ||
 	echo 'FAIL: --dry-run must estimate apparent bytes without deleting files'
 	fail=1
 fi
-rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err"
+printf 'f %s\0%s' "$size_root/a" "f $size_root/fresh" > "$cfg/before-trunc"
+printf '1000 f %s\0%s' "$size_root/a" "2345 f $size_root/olddir/old file" > "$cfg/sizes-trunc"
+for dry_fail_kind in before-dir before-trunc sizes-dir sizes-trunc; do
+	status=0
+	case "$dry_fail_kind" in
+		before-dir) AWK_SHIM_BEFORE=$cfg TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
+		before-trunc) AWK_SHIM_BEFORE=$cfg/before-trunc TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
+		sizes-dir) AWK_SHIM_SIZES=$cfg TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
+		sizes-trunc) AWK_SHIM_SIZES=$cfg/sizes-trunc TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
+	esac
+	if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
+		grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
+		[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
+		echo "FAIL: --dry-run must fail closed without printing a summary on loader error ($dry_fail_kind)"
+		fail=1
+	fi
+done
+for dry_fail_kind in dir trunc; do
+	case "$dry_fail_kind" in
+		dir) dry_fail_src=$cfg ;;
+		trunc) dry_fail_src=$cfg/sizes-trunc ;;
+	esac
+	status=0
+	AWK_SHIM_SIZES=$dry_fail_src TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --suggest-exclusions \
+		> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
+		! grep -Fxq 'tmpcleaner: cannot generate exclusion suggestions' "$cfg/dry-size.err" ||
+		[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
+		echo "FAIL: --suggest-exclusions must fail closed on sizes loader error ($dry_fail_kind)"
+		fail=1
+	fi
+done
+rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err" "$cfg/before-trunc" "$cfg/sizes-trunc"
 # An old directory that keeps a fresh entry stays, so the summary leaves it out.
 size_root=$(mktemp -d "$dir/dry-blocked.XXXXXX")
 mkdir "$size_root/olddir"
