@@ -1850,8 +1850,6 @@ rules() {
 		WARN_TAG=$warn_tag LC_ALL=C gawk '
 			BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
 			{
-				depth = split($0, _, "/") - 2
-				if (depth != 1 && (depth < 4 || depth > 6)) next
 				if (++count <= 5) {
 					shown = $0
 					gsub(/[\001-\037\177]/, "?", shown)
