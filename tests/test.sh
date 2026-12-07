@@ -11132,6 +11132,127 @@ kill "$deep_pid"; wait "$deep_pid" 2>/dev/null || :
 forget_pid "$deep_pid"
 rm -rf "$deep_root"
 
+# Over-limit aliased exclusions under a symlinked parent shorten like direct
+# exclusions (without escaping braces), or suppress the symlinked root when no
+# strict descendant fits while unrelated cleanup roots still run.
+alias_deep_root=$dir/alias-deep
+alias_real_sub=$alias_deep_root/real/sub
+alias_other_root=$alias_deep_root/other
+mkdir -p "$alias_real_sub" "$alias_other_root"
+alias_long_link=$alias_deep_root/$deep_part
+ln -s "$alias_deep_root/real" "$alias_long_link"
+alias_link_sub=$alias_long_link/sub
+
+# Build a canonical file under PATH_MAX whose aliased parent containing literal
+# braces has exact length PATH_MAX-1 so escaping braces would over-trim it.
+alias_raw_ancestor_canon=$alias_real_sub/'{a,b}'
+alias_raw_ancestor_alias=$alias_link_sub/'{a,b}'
+while [ "$((deep_path_max - ${#alias_raw_ancestor_alias}))" -gt 255 ]; do
+	alias_raw_ancestor_canon=$alias_raw_ancestor_canon/$deep_part
+	alias_raw_ancestor_alias=$alias_raw_ancestor_alias/$deep_part
+done
+alias_raw_tail=$(printf '%0*d' "$((deep_path_max - 2 - ${#alias_raw_ancestor_alias}))" 0)
+alias_raw_ancestor_canon=$alias_raw_ancestor_canon/$alias_raw_tail
+alias_raw_ancestor_alias=$alias_raw_ancestor_alias/$alias_raw_tail
+mkdir -p "$alias_raw_ancestor_canon"
+alias_raw_held=$alias_raw_ancestor_canon/held
+touch "$alias_raw_held" "$alias_raw_ancestor_canon/old" "${alias_raw_ancestor_canon%/*}/old" "$alias_real_sub/old"
+old "$alias_raw_held" "$alias_raw_ancestor_canon/old" "${alias_raw_ancestor_canon%/*}/old" "$alias_real_sub/old"
+
+# A glob-triggered ] chain fits canonically but exceeds PATH_MAX through the
+# longer symlinked parent; dropping the trailing * makes its parent fit again.
+alias_esc_tree_canon=$alias_real_sub/esc
+alias_esc_tree_alias=$alias_link_sub/esc
+alias_level=0
+while [ "$alias_level" -lt 13 ]; do
+	alias_esc_tree_canon=$alias_esc_tree_canon/$escaped_part
+	alias_esc_tree_alias=$alias_esc_tree_alias/$escaped_part
+	alias_level=$((alias_level + 1))
+done
+alias_esc_parent_canon=$alias_esc_tree_canon/line${nl}break
+alias_esc_child_canon="$alias_esc_parent_canon/held*"
+mkdir -p "$alias_esc_child_canon"
+touch "$alias_esc_child_canon/kept" "$alias_esc_parent_canon/old" "$alias_esc_tree_canon/old"
+old "$alias_esc_child_canon/kept" "$alias_esc_parent_canon/old" "$alias_esc_tree_canon/old"
+alias_esc_rule_path=$(printf '%s' "$alias_esc_tree_alias" | sed 's/%/%%/g')'/line\x0abreak'
+
+# When trimming an aliased exclusion reaches the symlinked root itself, suppress
+# that root cleanly without leaking pending alias rules/warnings or aborting others.
+alias_sup_real=$alias_deep_root/sup-real
+mkdir -p "$alias_sup_real/sub/d"
+alias_sup_base=$alias_deep_root/sup-links
+while [ "$((deep_path_max - 150 - ${#alias_sup_base}))" -gt 255 ]; do
+	alias_sup_base=$alias_sup_base/$deep_part
+done
+mkdir -p "$alias_sup_base"
+alias_sup_link=$alias_sup_base/$(printf '%0*d' "$((deep_path_max - 150 - 5 - ${#alias_sup_base}))" 0)
+ln -s "$alias_sup_real" "$alias_sup_link"
+alias_sup_root=$alias_sup_link/sub
+alias_sup_held=$alias_sup_real/sub/$deep_part
+alias_sup_nested=$alias_sup_real/sub/d/$deep_part
+touch "$alias_sup_held" "$alias_sup_nested" "$alias_sup_real/sub/aged-sibling" "$alias_other_root/old"
+old "$alias_sup_held" "$alias_sup_nested" "$alias_sup_real/sub/aged-sibling" "$alias_other_root/old"
+
+# shellcheck disable=SC2217 # sleep holds the deep canonical files and glob directory open
+sleep infinity < "$alias_raw_held" 3< "$alias_esc_child_canon" 4< "$alias_sup_held" 5< "$alias_sup_nested" & alias_deep_pid=$!
+pids="$pids $alias_deep_pid"
+tries=0
+until [ "/proc/$alias_deep_pid/fd/0" -ef "$alias_raw_held" ] &&
+	[ "/proc/$alias_deep_pid/fd/3" -ef "$alias_esc_child_canon" ] &&
+	[ "/proc/$alias_deep_pid/fd/4" -ef "$alias_sup_held" ] &&
+	[ "/proc/$alias_deep_pid/fd/5" -ef "$alias_sup_nested" ]; do
+	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: aliased deep holder did not start'; exit 1; }
+	sleep 0.01
+done
+printf 'd %s - - - amM:12h\nd %s - - - amM:12h\nd %s - - - amM:12h\n' \
+	"$alias_link_sub" "$alias_sup_root" "$alias_other_root" > "$cfg/alias-deep.conf"
+status=0
+TMPCLEANER_CONF=$cfg/alias-deep.conf sh "$here/tmpcleaner" --print-rules > "$cfg/alias-deep.rules" 2> "$cfg/alias-deep.err" || status=$?
+if [ "$status" -ne 0 ] || [ "${#alias_raw_ancestor_alias}" -ne "$((deep_path_max - 1))" ] ||
+	! grep -Fxq "d $alias_link_sub - - - amM:12h" "$cfg/alias-deep.rules" ||
+	! grep -Fxq "d $alias_other_root - - - amM:12h" "$cfg/alias-deep.rules" ||
+	! grep -Fxq "x \"$alias_raw_held\"" "$cfg/alias-deep.rules" ||
+	[ "$(grep -Fxc "x \"$alias_raw_ancestor_alias\"" "$cfg/alias-deep.rules")" -ne 1 ] ||
+	! grep -Fxq "$ancestor_warning $alias_raw_ancestor_alias" "$cfg/alias-deep.err" ||
+	grep -Fq "$alias_raw_ancestor_canon" "$cfg/alias-deep.err"; then
+	echo 'FAIL: an over-limit aliased exclusion under a symlinked parent must use its deepest representable ancestor without escaping braces'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || ! grep -Fxq "x \"$alias_esc_rule_path\"" "$cfg/alias-deep.rules" ||
+	! grep -Fxq "$ancestor_warning $alias_esc_tree_alias/line?break" "$cfg/alias-deep.err" ||
+	grep -Fq "$alias_esc_tree_canon" "$cfg/alias-deep.err"; then
+	echo 'FAIL: a glob-over-limit aliased exclusion must match x_rule_paths escaping and warn safely'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || grep -Fq "$alias_sup_root" "$cfg/alias-deep.rules" ||
+	grep -Fq "$alias_sup_root" "$cfg/alias-deep.err"; then
+	echo 'FAIL: an aliased exclusion trimming to the symlinked root must suppress that root without leaking alias rules or warnings'
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$cfg/alias-deep.conf sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/alias-deep.err" || status=$?
+if [ "$status" -ne 0 ]; then
+	echo 'FAIL: --dry-run must succeed for over-limit aliased exclusions under symlinked parents'
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$cfg/alias-deep.conf sh "$here/tmpcleaner" > /dev/null 2> "$cfg/alias-deep.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -f "$alias_raw_held" ] || [ ! -f "$alias_raw_ancestor_canon/old" ] ||
+	[ -e "${alias_raw_ancestor_canon%/*}/old" ] || [ -e "$alias_real_sub/old" ] ||
+	[ ! -f "$alias_esc_child_canon/kept" ] || [ ! -f "$alias_esc_parent_canon/old" ] ||
+	[ -e "$alias_esc_tree_canon/old" ]; then
+	echo 'FAIL: symlinked-parent cleanup must protect shortened aliased ancestors and remove unrelated aged siblings'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || [ ! -f "$alias_sup_held" ] || [ ! -f "$alias_sup_nested" ] ||
+	[ ! -f "$alias_sup_real/sub/aged-sibling" ] || [ -e "$alias_other_root/old" ]; then
+	echo 'FAIL: suppressing an unrepresentable symlinked root must keep its files while cleaning unrelated roots'
+	fail=1
+fi
+kill "$alias_deep_pid"; wait "$alias_deep_pid" 2>/dev/null || :
+forget_pid "$alias_deep_pid"
+rm -rf "$alias_deep_root" "$cfg/alias-deep.conf" "$cfg/alias-deep.rules" "$cfg/alias-deep.err"
+
 # Omit directory birth time so only ctime can keep a newly extracted empty
 # directory, even on a test filesystem that reports birth time.
 dir2=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)

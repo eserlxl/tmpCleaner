@@ -1859,7 +1859,7 @@ rules() {
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
 	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function quote(s, parts, n, i, word) {
 			n = split(s, parts, "\047")
 			word = "\047" parts[1]
@@ -1904,6 +1904,34 @@ filter_rules() {
 				path = substr(path, 1, pos - 1) controls[substr(path, pos, 1)] substr(path, pos + 1)
 			}
 			return "\"" path "\""
+		}
+		function alias_exclusion(alias, root, out, path, pattern, pos) {
+			path = alias
+			if (length(path) >= 4096) {
+				# The terminating NUL needs one byte of Linux PATH_MAX.
+				path = substr(path, 1, 4096)
+				sub(/\/[^/]*$/, "", path)
+			}
+			for (;;) {
+				if (index(path, root "/") != 1) return 0
+				# tmpfiles has already decoded C escapes and %% when it checks PATH_MAX.
+				# fnmatch treats backslashes as escapes even without a glob introducer.
+				pattern = path
+				gsub(/\\/, "&&", pattern)
+				if (path ~ /[[*?]/) gsub(/[][*?]/, "\\\\&", pattern)
+				if (length(pattern) < 4096) break
+				sub(/\/[^/]*$/, "", path)
+			}
+			out["path"] = path
+			# Even four bytes per pattern byte keep the quoted rule within the 1 MiB line limit.
+			gsub(/["\\]/, "\\\\&", pattern)
+			gsub(/%/, "%%", pattern)
+			while (match(pattern, /[\001-\037\177]/)) {
+				pos = RSTART
+				pattern = substr(pattern, 1, pos - 1) controls[substr(pattern, pos, 1)] substr(pattern, pos + 1)
+			}
+			out["rule"] = "x \"" pattern "\""
+			return 1
 		}
 		function simplify(path) {
 			gsub(/\/+/, "/", path); gsub(/\/(\.\/)+/, "/", path); sub(/\/\.$/, "/", path)
@@ -1976,7 +2004,7 @@ filter_rules() {
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
 		}
-		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, alias, parent, canonical_parent, resolved_leaf, state) {
+		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, alias, parent, canonical_parent, resolved_leaf, state, pending_rules, pending_warns, formatted, warn_paths, rule, shown, n) {
 			if (known_canonical) lexical = canonical = path
 			else {
 				lexical = normalize(path, "-msz"); canonical = normalize(path, "-mz")
@@ -2013,10 +2041,27 @@ filter_rules() {
 			# tmpfiles matches exclusions against the spelling used for this walk.
 			# r/R on a canonical parent operates only on the leaf itself and never descends through a final symlink.
 			if (retain && lexical != canonical && (leaf_mode != "leaf" || canonical_parent != parent)) {
+				delete pending_rules
+				delete pending_warns
+				delete formatted
 				for (prefix in prefixes) {
 					if (!under(prefix, canonical)) continue
 					alias = lexical substr(prefix, length(canonical) + 1)
-					if (!(alias in prefixes)) alias_rules["x " quoted_target(alias, "aliased exclusion")] = 1
+					if (alias in prefixes) continue
+					if (!alias_exclusion(alias, lexical, formatted)) return 0
+					if (formatted["path"] != alias) pending_warns[formatted["path"]] = 1
+					if (!(formatted["path"] in prefixes)) pending_rules[formatted["rule"]] = 1
+				}
+				for (rule in pending_rules) alias_rules[rule] = 1
+				if (length(pending_warns)) {
+					n = asorti(pending_warns, warn_paths)
+					for (i = 1; i <= n; i++) {
+						shown = warn_paths[i]
+						if (!warned_alias[shown]++) {
+							gsub(/[\001-\037\177]/, "?", shown)
+							printf "%stmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor %s\n", ENVIRON["WARN_TAG"], shown > "/dev/stderr"
+						}
+					}
 				}
 			}
 			return 1
