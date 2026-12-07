@@ -1784,12 +1784,15 @@ preserves_atime() {
 	case ",${info#* }," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac
 }
 info=$(mount_info) || exit 125
-ready=${0%/*}/atime-ready
 if ! preserves_atime; then
 	if [ "$1" != --private ]; then
 		# Distinguish namespace setup failures from find's partial-walk status 1.
-		: > "$ready" || exit 125
-		unshare --mount --propagation private sh "$0" --private "$@"
+		# Scope the readiness marker per invocation so recursive glob walks
+		# never truncate a parent invocation's marker.
+		ready=${0%/*}/atime-ready.$$
+		trap 'rm -f -- "$ready"' EXIT
+		true > "$ready" || exit 125
+		unshare --mount --propagation private sh "$0" --private "$ready" "$@"
 		status=$?
 		[ -s "$ready" ] || exit 125
 		exit "$status"
@@ -1799,7 +1802,9 @@ if ! preserves_atime; then
 	info=$(mount_info) && preserves_atime || exit 125
 fi
 if [ "$1" = --private ]; then
-	shift
+	[ "$#" -ge 2 ] && [ -n "$2" ] || exit 125
+	ready=$2
+	shift 2
 	printf x > "$ready" || exit 125
 fi
 exec "$@"

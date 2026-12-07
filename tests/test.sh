@@ -1801,9 +1801,243 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
 	echo 'FAIL: unrelated unaged X and boot-only d! rule must not invoke unshare on systemd 261'
 	fail=1
 fi
-rm -rf "$atime_root" "$cfg/atime-bin" "$cfg/atime.relatime" "$cfg/atime.nodiratime" \
-	"$cfg/atime.conf" "$cfg/atime.cat" "$cfg/atime.out" "$cfg/atime.err" \
-	"$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.clean"
+# Recursive multi-level X and aged x globs under a directory-atime policy must
+# scope readiness markers per invocation so overlapping nested walks never
+# truncate a parent's marker, while genuine unshare or remount failures still
+# exit 125 and abort before protection walks or cleanup.
+mkdir -p "$cfg/atime-nested-bin" "$cfg/atime-state" \
+	"$atime_root/jobs/a/sub-1" "$atime_root/jobs/b/sub-2" \
+	"$atime_root/aged/a/sub-1" "$atime_root/aged/b/sub-2"
+cat > "$cfg/atime-nested-bin/mount" <<'SHIM'
+#!/bin/sh
+[ -z "${MOUNT_SHIM_LOG:-}" ] || printf '%s\n' "$*" >> "$MOUNT_SHIM_LOG"
+case "${MOUNT_SHIM_FAIL:-}" in
+	1) exit 1 ;;
+	noop) exit 0 ;;
+esac
+case "$*" in
+	*-in*"remount,bind,"*",nodiratime"*)
+		[ -n "${MOUNTINFO_SHIM_FILE:-}" ] && [ -n "${MOUNTINFO_NODIRATIME:-}" ] &&
+			cp -- "$MOUNTINFO_NODIRATIME" "$MOUNTINFO_SHIM_FILE" || exit 1
+		exit 0 ;;
+esac
+exit 1
+SHIM
+cat > "$cfg/atime-nested-bin/unshare" <<'SHIM'
+#!/bin/sh
+[ "$1" = --mount ] && [ "$2" = --propagation ] && [ "$3" = private ] || exit 1
+shift 3
+[ -z "${UNSHARE_SHIM_LOG:-}" ] || printf '%s\n' "$*" >> "$UNSHARE_SHIM_LOG"
+[ "${UNSHARE_SHIM_NOOP:-}" != 1 ] || exit 0
+case "${UNSHARE_SHIM_FAIL_MARKERS:-}:$*" in
+	1:*".tmpcleaner-keep"*) exit 1 ;;
+esac
+ns_mountinfo=$UNSHARE_SHIM_STATE/mountinfo.$$
+cp -- "$MOUNTINFO_SHIM_FILE" "$ns_mountinfo" || exit 1
+trap 'rm -f -- "$ns_mountinfo"' EXIT
+is_outer=0
+is_inner=0
+prev=
+for arg do
+	if [ "$prev" = -H ] && [ -n "${GLOB_OUTER_BASE:-}" ]; then
+		case "$arg" in
+			"$GLOB_OUTER_BASE") is_outer=1 ;;
+			"$GLOB_OUTER_BASE"/*) is_inner=1 ;;
+		esac
+		break
+	fi
+	prev=$arg
+done
+if [ -n "${ATIME_READY_COUNT:-}" ]; then
+	case " $* " in
+		*" systemd-tmpfiles --clean "*)
+			script_dir=${2%/*}
+			ready_count=0
+			for marker in "$script_dir"/atime-ready*; do
+				[ -e "$marker" ] || continue
+				ready_count=$((ready_count + 1))
+			done
+			printf '%s\n' "$ready_count" > "$ATIME_READY_COUNT" ;;
+	esac
+fi
+if [ "$is_outer" = 1 ]; then
+	printf '%s\n' "$PPID" > "$UNSHARE_SHIM_STATE/outer-pid"
+fi
+if [ "$is_inner" = 1 ]; then
+	if [ "${MOUNT_SHIM_FAIL_INNER:-}" = 1 ]; then
+		rc=0
+		MOUNT_SHIM_FAIL=1 MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
+		: > "$UNSHARE_SHIM_STATE/inner-started"
+		exit "$rc"
+	fi
+	: > "$UNSHARE_SHIM_STATE/inner-started"
+	# Delay entering --private until the outer atime-walk shell finishes its
+	# readiness check; a shared marker truncated by this nested invocation
+	# stays empty during that window and fails the outer walk with exit 125.
+	tries=0
+	while [ "$tries" -lt 200 ]; do
+		if [ -s "$UNSHARE_SHIM_STATE/outer-pid" ]; then
+			read -r outer_pid < "$UNSHARE_SHIM_STATE/outer-pid" || outer_pid=
+			if [ -n "$outer_pid" ] && { [ ! -e "/proc/$outer_pid/status" ] ||
+				grep -Eq '^State:[[:space:]]+[ZX] ' "/proc/$outer_pid/status" 2>/dev/null; }; then
+				break
+			fi
+		fi
+		tries=$((tries + 1))
+		sleep 0.01
+	done
+fi
+rc=0
+MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
+if [ "$is_outer" = 1 ]; then
+	tries=0
+	while [ ! -e "$UNSHARE_SHIM_STATE/inner-started" ] && [ "$tries" -lt 200 ]; do
+		tries=$((tries + 1))
+		sleep 0.01
+	done
+fi
+exit "$rc"
+SHIM
+chmod +x "$cfg/atime-nested-bin/mount" "$cfg/atime-nested-bin/unshare"
+for atime_glob_type in X x; do
+	if [ "$atime_glob_type" = X ]; then
+		atime_glob_dir=$atime_root/jobs
+	else
+		atime_glob_dir=$atime_root/aged
+	fi
+	touch "$atime_glob_dir/a/sub-1/fresh" "$atime_glob_dir/b/sub-2/fresh"
+	printf '%s %s/*/sub-* - - - A:1h\n' "$atime_glob_type" "$atime_glob_dir" > "$cfg/atime.conf"
+	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
+		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+		UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+		GLOB_OUTER_BASE=$atime_glob_dir CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root \
+		TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/atime.err" ] ||
+		[ ! -e "$cfg/atime-state/inner-started" ] || [ ! -s "$cfg/atime.mount" ] ||
+		! grep -Fxq "x $atime_glob_dir/*/sub-*" "$cfg/atime.out" ||
+		! grep -Fxq "$atime_glob_type \"$atime_glob_dir/a/sub-1\" - - - A:1h" "$cfg/atime.out" ||
+		! grep -Fxq "$atime_glob_type \"$atime_glob_dir/b/sub-2\" - - - A:1h" "$cfg/atime.out"; then
+		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for --print-rules"
+		fail=1
+	fi
+	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
+		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.ready-count" \
+		"$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+		UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+		ATIME_READY_COUNT=$cfg/atime.ready-count GLOB_OUTER_BASE=$atime_glob_dir \
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$status" -ne 0 ] ||
+		grep -Fq 'cannot enumerate' "$cfg/atime.err" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+		[ ! -e "$cfg/atime-state/inner-started" ] ||
+		! grep -Fq 'systemd-tmpfiles --clean' "$cfg/atime.unshare" ||
+		[ ! -s "$cfg/atime.ready-count" ] || [ "$(cat "$cfg/atime.ready-count")" != 1 ] ||
+		[ ! -f "$atime_glob_dir/a/sub-1/fresh" ] || [ ! -f "$atime_glob_dir/b/sub-2/fresh" ]; then
+		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for cleanup without leaking markers"
+		fail=1
+	fi
+	touch -d '2 hours ago' "$atime_glob_dir/a/sub-1/old" "$atime_glob_dir/b/sub-2/old"
+	printf '%s %s/*/sub-* - - - mA:1h\n' "$atime_glob_type" "$atime_glob_dir" > "$cfg/atime.conf"
+	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
+		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+		UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+		GLOB_OUTER_BASE=$atime_glob_dir CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root \
+		TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$status" -ne 0 ] ||
+		grep -Fq 'cannot enumerate' "$cfg/atime.err" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+		! grep -Fq 'tmpcleaner: 2 files and 0 directories disappeared during the run' "$cfg/atime.err" ||
+		[ ! -e "$cfg/atime-state/inner-started" ] ||
+		[ -e "$atime_glob_dir/a/sub-1/old" ] || [ -e "$atime_glob_dir/b/sub-2/old" ] ||
+		[ ! -f "$atime_glob_dir/a/sub-1/fresh" ] || [ ! -f "$atime_glob_dir/b/sub-2/fresh" ]; then
+		echo "FAIL: recursive multi-level $atime_glob_type glob under mA:1h must clean aged entries and keep fresh ones"
+		fail=1
+	fi
+done
+# Genuine remount or silent-exit-0 unshare failures must still exit 125 and abort before walks.
+printf 'd %s - - - A:1h\n' "$atime_root" > "$cfg/atime.conf"
+for atime_fail_case in mount-fail mount-noop unshare-noop; do
+	rm -f "$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.proc" "$cfg/atime.clean" \
+		"$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	case "$atime_fail_case" in
+		mount-fail)
+			PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+				MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+				UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+				MOUNT_SHIM_FAIL=1 FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$? ;;
+		mount-noop)
+			PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+				MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+				UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+				MOUNT_SHIM_FAIL=noop FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$? ;;
+		unshare-noop)
+			PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+				MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+				UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+				UNSHARE_SHIM_NOOP=1 FIND_SHIM_PROC_LOG=$cfg/atime.proc CLEAN_SHIM_MARKER=$cfg/atime.clean \
+				CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+				sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$? ;;
+	esac
+	if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] ||
+		! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
+		[ ! -s "$cfg/atime.unshare" ] || [ -e "$cfg/atime.proc" ] || [ -e "$cfg/atime.clean" ] ||
+		{ [ "$atime_fail_case" != unshare-noop ] && [ ! -s "$cfg/atime.mount" ]; }; then
+		echo "FAIL: genuine atime-walk failure ($atime_fail_case) must abort before protection walks"
+		fail=1
+	fi
+done
+# An unshare exit 1 during the marker walk must still map to exit 125 rather than a partial walk.
+rm -f "$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.clean" "$cfg/atime.out" "$cfg/atime.err"
+status=0
+PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+	MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+	UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+	UNSHARE_SHIM_FAIL_MARKERS=1 CLEAN_SHIM_MARKER=$cfg/atime.clean \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ "$status" -ne 1 ] || [ -e "$cfg/atime.clean" ] ||
+	! grep -Fq 'cannot generate cleanup rules; nothing was removed' "$cfg/atime.err"; then
+	echo 'FAIL: unshare failure during marker walk must exit 125 and abort before cleanup'
+	fail=1
+fi
+# A genuine remount failure in a nested glob walk must still fail even while the outer marker is ready.
+printf 'X %s/jobs/*/sub-* - - - A:1h\n' "$atime_root" > "$cfg/atime.conf"
+rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
+	"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.out" "$cfg/atime.err"
+status=0
+PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
+	MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
+	UNSHARE_SHIM_LOG=$cfg/atime.unshare MOUNT_SHIM_LOG=$cfg/atime.mount \
+	MOUNT_SHIM_FAIL_INNER=1 GLOB_OUTER_BASE=$atime_root/jobs \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -e "$cfg/atime-state/inner-started" ] ||
+	! grep -Fq 'cannot enumerate X glob' "$cfg/atime.err" ||
+	grep -Fq 'systemd-tmpfiles --clean' "$cfg/atime.unshare"; then
+	echo 'FAIL: genuine nested remount failure must still abort X glob enumeration before cleanup'
+	fail=1
+fi
+rm -rf "$atime_root" "$cfg/atime-bin" "$cfg/atime-nested-bin" "$cfg/atime-state" \
+	"$cfg/atime.relatime" "$cfg/atime.nodiratime" "$cfg/atime.conf" "$cfg/atime.cat" \
+	"$cfg/atime.out" "$cfg/atime.err" "$cfg/atime.unshare" "$cfg/atime.mount" \
+	"$cfg/atime.ready-count" "$cfg/atime.proc" "$cfg/atime.clean"
 # With TMPDIR elsewhere (as the service sets it) a full /tmp still gets cleaned.
 if [ "$bind_running" = 1 ]; then
 	status=0
