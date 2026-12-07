@@ -5621,14 +5621,17 @@ if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
 	fail=1
 fi
 rm -rf "$escape_root" "$escape_tools" "$cfg/escape-direct.conf" "$cfg/escape-direct.out" "$cfg/escape-direct.err"
-# tmpcleaner relies on GNU awk extensions and must invoke gawk explicitly even
-# when awk on PATH is not GNU awk, including inside the generated atime_walk helper.
+# tmpcleaner, staged make install, and tests/check-package.sh rely on GNU awk
+# behavior and must invoke gawk explicitly even when awk on PATH is not GNU awk,
+# including inside the generated atime_walk helper.
 gawk_root=$(mktemp -d "$dir/gawk-explicit.XXXXXX")
 gawk_tools=$cfg/gawk-tools
 mkdir "$gawk_tools"
 cat > "$gawk_tools/awk" <<'SHIM'
 #!/bin/sh
-: > "$GAWK_ONLY_MARKER"
+marker=${GAWK_ONLY_MARKER:-}
+[ -n "$marker" ] || marker=${0%/awk}/called
+: > "$marker"
 echo 'non-GNU awk should not be invoked' >&2
 exit 1
 SHIM
@@ -5733,9 +5736,37 @@ if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] ||
 	echo 'FAIL: cleanup must invoke gawk explicitly when awk on PATH fails'
 	fail=1
 fi
-rm -rf "$gawk_root" "$gawk_tools" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
+gawk_stage=$cfg/gawk-stage
+rm -f "$gawk_tools/called"
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called AWK_SHIM_MARKER=$cfg/gawk-explicit.make \
+	make -s -C "$here" install DESTDIR="$gawk_stage" PREFIX=/usr \
+	CONFDIR='/opt/gawk 50%conf' UNITDIR=/units \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-explicit.make" ] ||
+	[ -s "$cfg/gawk-explicit.err" ] ||
+	[ ! -x "$gawk_stage/usr/bin/tmpcleaner" ] ||
+	[ ! -f "$gawk_stage/units/tmpcleaner.service" ] ||
+	! grep -Fxq 'ExecStart="/usr/bin/tmpcleaner"' "$gawk_stage/units/tmpcleaner.service" ||
+	! grep -Fxq 'Environment="TMPCLEANER_CONF=/opt/gawk 50%%conf/tmpcleaner.conf"' "$gawk_stage/units/tmpcleaner.service" ||
+	[ ! -f "$gawk_stage/units/tmpcleaner.timer" ] ||
+	[ ! -f "$gawk_stage/opt/gawk 50%conf/tmpcleaner.conf" ]; then
+	echo 'FAIL: staged make install must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+rm -f "$gawk_tools/called"
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called AWK_SHIM_MARKER=$cfg/gawk-explicit.pkg \
+	sh "$here/tests/check-package.sh" > "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-explicit.pkg" ] ||
+	[ -s "$cfg/gawk-explicit.err" ] || [ "$(cat "$cfg/gawk-explicit.out")" != PASS ]; then
+	echo 'FAIL: tests/check-package.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
 	"$cfg/gawk-explicit.from0" "$cfg/gawk-explicit.out" "$cfg/gawk-explicit.err" \
-	"$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.gawk" "$cfg/gawk-explicit.prom"
+	"$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.gawk" "$cfg/gawk-explicit.prom" \
+	"$cfg/gawk-explicit.make" "$cfg/gawk-explicit.pkg"
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
@@ -11969,8 +12000,8 @@ if [ "$status" -eq 0 ] || [ -e "$staged/refused-conf/bin/tmpcleaner" ] ||
 fi
 previous_config=$staged/previous-config
 mkdir "$staged/failing-tools" "$previous_config"
-printf '#!/bin/sh\nexit 17\n' > "$staged/failing-tools/awk"
-chmod +x "$staged/failing-tools/awk"
+printf '#!/bin/sh\nexit 17\n' > "$staged/failing-tools/gawk"
+chmod +x "$staged/failing-tools/gawk"
 printf 'd /tmp - - - 12h\nx /tmp/previous-exclusion\n' > "$previous_config/tmpcleaner.conf"
 cp "$previous_config/tmpcleaner.conf" "$previous_config/tmpcleaner.conf.default"
 for extra_goal in '' install-conf; do

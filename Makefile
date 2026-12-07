@@ -47,7 +47,7 @@ install_file = install -D $(if $(DESTDIR),-T)
 # The wrapper reads /etc/tmpcleaner by default, so the unit names any other CONFDIR.
 install:
 	$(call check_install_paths,$(program_paths) $(local_config_paths))
-	@unit=$$(TMPCLEANER_EXEC=$(call shell_quote,$(BINDIR)/tmpcleaner) TMPCLEANER_CONFDIR=$(call shell_quote,$(CONFDIR)) LC_ALL=C awk '\
+	@unit=$$(TMPCLEANER_EXEC=$(call shell_quote,$(BINDIR)/tmpcleaner) TMPCLEANER_CONFDIR=$(call shell_quote,$(CONFDIR)) LC_ALL=C gawk '\
 		BEGIN { \
 			path = ENVIRON["TMPCLEANER_EXEC"]; \
 			if (substr(path, 1, 1) != "/" || path ~ /[[:cntrl:]\\\042\047]/) { \
