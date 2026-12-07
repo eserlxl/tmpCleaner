@@ -6863,19 +6863,19 @@ gawk_mut=$cfg/gawk-mut
 mkdir -p "$gawk_mut/tests"
 cp -- "$here/tests/test-mutations.sh" "$gawk_mut/tests/test-mutations.sh"
 cat > "$gawk_mut/tmpcleaner" <<'MUTSRC'
-escape_x_rules '\n' "$2" > "$3" || return 1
+x_rule_paths rule '\n' "$2" > "$3" || return 1
 MUTSRC
 cat > "$gawk_mut/tests/test.sh" <<'MUTTEST'
 #!/bin/sh
 set -eu
 if [ "${TMPCLEANER_MUTATING:-0}" = 1 ]; then
-	if grep -Fxq 'escape_x_rules '\''\n'\'' "$2" > "$3" || :' tmpcleaner; then
+	if grep -Fxq 'x_rule_paths rule '\''\n'\'' "$2" > "$3" || :' tmpcleaner; then
 		echo 'FAIL: a failed exclusion escape must stop'
 		exit 1
 	fi
 	exit 0
 fi
-grep -Fxq 'escape_x_rules '\''\n'\'' "$2" > "$3" || return 1' tmpcleaner
+grep -Fxq 'x_rule_paths rule '\''\n'\'' "$2" > "$3" || return 1' tmpcleaner
 MUTTEST
 cat > "$gawk_tools/git" <<'SHIM'
 #!/bin/sh

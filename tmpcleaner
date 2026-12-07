@@ -1563,15 +1563,11 @@ x_rule_paths() {
 		END { if (failed || fflush() != 0) exit 1 }' "$@"
 }
 
-escape_x_rules() {
-	x_rule_paths rule "$@"
-}
-
 build_excl() {
 	# Sort the effective paths so a shared ancestor produces just one rule.
 	x_rule_paths literal '\0' "$scratch/inuse" "$scratch/markers" "$scratch/scratch-paths" "$1" > "$scratch/ancestors" || return 1
 	LC_ALL=C sort -zu -T "$scratch" "$scratch/ancestors" > "$2" || return 1
-	escape_x_rules '\n' "$2" > "$3" || return 1
+	x_rule_paths rule '\n' "$2" > "$3" || return 1
 }
 
 # Resolve the same temporary-directory specifier for package selection, cleanup scope, and --check.
