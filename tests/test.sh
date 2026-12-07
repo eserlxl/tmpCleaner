@@ -4065,6 +4065,37 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	echo 'FAIL: --check should not treat a same-path X shadowed by x as an overriding cleanup root'
 	fail=1
 fi
+for override_type in X x; do
+	printf '%s %s/keep/nested - - - amM:12h\nx %s/keep/nested\n' \
+		"$override_type" "$override_root" "$override_root" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+		[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep/nested is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+		echo "FAIL: --check should advise when an earlier aged same-path $override_type rule overrides a literal x exclusion"
+		fail=1
+	fi
+done
+if [ "$override_backend_major" -ge 262 ]; then
+	for same_path_order in xX Xx; do
+		if [ "$same_path_order" = xX ]; then
+			printf 'd %s/keep - - - amM:12h\nx %s/keep/nested\nX %s/keep/nested\n' \
+				"$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+		else
+			printf 'd %s/keep - - - amM:12h\nX %s/keep/nested\nx %s/keep/nested\n' \
+				"$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+		fi
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+			2> "$cfg/check-override.err") || status=$?
+		if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+			[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep/nested is excluded, but the cleanup rule for $override_root/keep/nested still cleans it" ]; then
+			echo "FAIL: --check should advise when an unaged same-path X overrides a literal x exclusion ($same_path_order)"
+			fail=1
+		fi
+	done
+fi
 rm -rf "$override_root"
 
 # Retained root aliases cannot produce a reliable path check from backend text.

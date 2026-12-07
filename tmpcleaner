@@ -2706,9 +2706,8 @@ if [ -n "$check$check0" ]; then
 				}
 				function record_override(root, strict, i) {
 					if (root == "" || !under(ENVIRON["CHECK"], root) || (strict && ENVIRON["CHECK"] == root) || length(root) <= length(best_root)) return
-					if (strict && (root in keep_paths)) return
 					for (i = 1; i <= configured; i++) {
-						if (keeps[i] == "" || !under(root, keeps[i]) || (strict && root == keeps[i])) continue
+						if (keeps[i] == "" || !under(root, keeps[i])) continue
 						excluded = keeps[i]
 						best_root = root
 						break
@@ -2723,25 +2722,19 @@ if [ -n "$check$check0" ]; then
 					# Generated protections close keep-rules; only configured unaged x rules advise.
 					total++
 					action = decode_action($0)
-					if (action ~ /^[xX][-=~^+$]*$/) {
+					if (action ~ /^x[-=~^+$]*$/) {
 						split_rule_fields($0, f)
-						has_age = (6 in f) && rule_age(f[6]) != ""
-						path = literal_path(f[2])
-						if (path != "") {
-							if (has_age) aged_keep[path] = 1
-							else if (action ~ /^x/ && !(path in aged_keep)) keeps[total] = path
-						}
+						if (!(6 in f) || rule_age(f[6]) == "") keeps[total] = literal_path(f[2])
 					}
 					next
 				}
 				ENDFILE {
-					if (ARGIND == 1) {
-						configured = total - generated
-						for (i = 1; i <= configured; i++) if (keeps[i] != "") keep_paths[keeps[i]] = 1
-					}
+					if (ARGIND == 1) configured = total - generated
 				}
 				{
 					# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
+					# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
+					# and ignores any later x/X whose aged/unaged state differs from the first.
 					action = decode_action($0)
 					if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) next
 					split_rule_fields($0, f)
@@ -2749,12 +2742,19 @@ if [ -n "$check$check0" ]; then
 					if (root == "") next
 					has_age = (6 in f) && rule_age(f[6]) != ""
 					if (action ~ /^[dDvqQ]/ && !(root in owners)) owners[root] = has_age
-					if (action ~ /^X/ && !has_age) {
-						if (under(ENVIRON["CHECK"], root) && ENVIRON["CHECK"] != root) inherit_x[++inherit_n] = root
+					if (action ~ /^[xX]/) {
+						if (!(root in first_keep)) first_keep[root] = has_age
+						if (first_keep[root] != has_age) next
+						if (action ~ /^X/ && !has_age) {
+							if (under(ENVIRON["CHECK"], root) && ENVIRON["CHECK"] != root) inherit_x[++inherit_n] = root
+							next
+						}
+						if (!has_age) next
+						record_override(root, 1)
 						next
 					}
 					if (!has_age) next
-					record_override(root, action ~ /^[xX]/)
+					record_override(root, 0)
 				}
 				END {
 					for (i = 1; i <= inherit_n; i++) {
