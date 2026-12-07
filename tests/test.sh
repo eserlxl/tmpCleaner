@@ -4392,9 +4392,15 @@ ln -s "$blocked" "$check_tree/alias"
 printf 'd %s - - - amM:12h\n' "$check_tree" > "$cfg/check-denied.conf"
 printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.mounts"
 for mode in --check --check0; do
-	for check_case in exact ancestor descendant alias unsafe unexplained unrelated mounted mount-parent mount-sibling; do
+	for check_case in exact ancestor descendant alias unsafe unexplained unrelated \
+		mounted mount-parent mount-sibling missing mount-unrelated \
+		noncanon-dotdot noncanon-dot noncanon-slash noncanon-trailing \
+		prefixed-info prefixed-unsafe restore-time empty-fail empty-73; do
+		preview_stdout="Would remove file \"$readable/old\"."
 		diagnostic="Opening directory \"$blocked\" failed, ignoring: Permission denied"
+		preview_status=73
 		expected_status=2
+		expected_err=
 		mount_info=
 		case "$check_case" in
 			exact) target=$blocked; diagnostic="Failed to open directory $blocked: Permission denied" ;;
@@ -4417,6 +4423,67 @@ Detected unsafe path transition during canonicalization of $target."
 				diagnostic="$diagnostic
 Failed to open directory $readable: Permission denied"
 				;;
+			missing)
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked/missing/deep\" failed, ignoring: Permission denied"
+				;;
+			mount-unrelated)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked/missing/deep\" failed, ignoring: Permission denied"
+				expected_status=1
+				;;
+			# Mounted denials skip realpath, so non-canonical spellings must fail in awk.
+			noncanon-dotdot)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked/..\" failed, ignoring: Permission denied"
+				;;
+			noncanon-dot)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked/./sub\" failed, ignoring: Permission denied"
+				;;
+			noncanon-slash)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked//sub\" failed, ignoring: Permission denied"
+				;;
+			noncanon-trailing)
+				mount_info=$cfg/check-denied.mounts
+				target=$readable/fresh
+				diagnostic="Opening directory \"$blocked/\" failed, ignoring: Permission denied"
+				;;
+			prefixed-info)
+				target=$readable/fresh
+				preview_stdout="<30>Would remove file \"$readable/old\".${nl}<30>Would remove file \"$readable/multi${nl}<30>line\"."
+				diagnostic="<28>Opening directory \"$blocked\" failed, ignoring: Permission denied"
+				expected_status=1
+				;;
+			prefixed-unsafe)
+				target=$readable/fresh
+				preview_stdout="<30>Would remove file \"$readable/old\"."
+				diagnostic="$diagnostic${nl}<28>Detected unsafe path transition during canonicalization of $target."
+				expected_err="Would remove file \"$readable/old\".${nl}Opening directory \"$blocked\" failed, ignoring: Permission denied${nl}Detected unsafe path transition during canonicalization of $target."
+				;;
+			restore-time)
+				target=$readable/fresh
+				preview_stdout="Would remove file \"$readable/old\".${nl}Would restore access and modification time on \"$readable\": 2024-01-01 00:00:00, 2024-01-01 00:00:00"
+				expected_status=1
+				;;
+			empty-fail)
+				target=$readable/fresh
+				preview_stdout=
+				diagnostic=
+				preview_status=1
+				expected_err='tmpcleaner: systemd-tmpfiles preview exited with status 1'
+				;;
+			empty-73)
+				target=$readable/fresh
+				preview_stdout=
+				diagnostic=
+				expected_err='tmpcleaner: systemd-tmpfiles preview exited with status 73'
+				;;
 		esac
 		set -- "$mode"
 		[ "$mode" != --check ] || set -- "$mode" "$target"
@@ -4431,11 +4498,18 @@ Failed to open directory $readable: Permission denied"
 			fi
 		fi
 		status=0
-		CLEAN_SHIM_STDOUT="Would remove file \"$readable/old\"." CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=73 \
+		CLEAN_SHIM_STDOUT=$preview_stdout CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=$preview_status \
 			MOUNTINFO_SHIM_FILE=$mount_info TMPCLEANER_CONF=$cfg/check-denied.conf sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 			> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
-		if [ "$status" -ne "$expected_status" ] || ! cmp -s "$cfg/check-denied.expected" "$cfg/check-denied.out" ||
-			{ [ "$expected_status" = 2 ] && [ -n "$diagnostic" ] && ! grep -Fxq -- "${diagnostic##*"$nl"}" "$cfg/check-denied.err"; }; then
+		err_ok=1
+		if [ "$expected_status" = 2 ]; then
+			if [ -n "$expected_err" ]; then
+				[ "$(cat "$cfg/check-denied.err")" = "$expected_err" ] || err_ok=0
+			elif [ -n "$diagnostic" ]; then
+				grep -Fxq -- "${diagnostic##*"$nl"}" "$cfg/check-denied.err" || err_ok=0
+			fi
+		fi
+		if [ "$status" -ne "$expected_status" ] || ! cmp -s "$cfg/check-denied.expected" "$cfg/check-denied.out" || [ "$err_ok" -ne 1 ]; then
 			echo "FAIL: $mode must judge only paths unaffected by a partial preview ($check_case)"
 			fail=1
 		fi
