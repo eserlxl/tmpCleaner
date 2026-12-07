@@ -115,7 +115,7 @@ define install_config
 	mv -fT -- "$$default_tmp" "$$c.default" && \
 	trap - EXIT HUP INT TERM && \
 	if [ "$$dest" != "$$c" ]; then \
-		echo "Notice: $$c has local changes; new defaults installed as $$dest (please merge)" && \
+		printf '%s\n' "Notice: $$c has local changes; new defaults installed as $$dest (please merge)" && \
 		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$dest" || true; }; \
 	fi; \
 }
@@ -143,7 +143,7 @@ ifeq ($(DESTDIR),)
 		active_state=$$(systemctl show -p ActiveState --value "$$unit") || exit 1; \
 		case "$$active_state" in \
 			inactive|failed) ;; \
-			*) echo "make uninstall: $$unit is $$active_state after stop" >&2; exit 1 ;; \
+			*) printf '%s\n' "make uninstall: $$unit is $$active_state after stop" >&2; exit 1 ;; \
 		esac; \
 	done
 endif
@@ -177,7 +177,7 @@ preview:
 	mv -fT -- "$$tmp" preview.txt || exit 1; \
 	trap - EXIT; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 73 ]; then cat >&2; exit $$rc; fi; \
-	echo "$$(grep '^tmpcleaner: would remove'); see preview.txt"
+	printf '%s\n' "$$(grep '^tmpcleaner: would remove'); see preview.txt"
 
 # Warning level and above; notes and style hints stay advisory.
 lint:

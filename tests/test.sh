@@ -6157,15 +6157,146 @@ rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$cfg/gawk-explicit.nodiratime" 
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
+	xpg_bash=$(command -v bash)
+	xpg_val='\033[2J\n\cTAIL'
 	xpg_missing="$dir/missing-\\033[2Jx\\cTAIL"
+	printf '%s\n' "tmpcleaner: --check path does not exist: $xpg_missing" > "$cfg/check0.expected"
 	status=0
 	TMPCLEANER_CONF=$conf bash -O xpg_echo "$here/tmpcleaner" --check "$xpg_missing" \
 		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-	if [ "$status" -ne 2 ] ||
-		[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check path does not exist: $xpg_missing" ]; then
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
 		echo 'FAIL: --check diagnostics must print backslashes in the path literally under an XSI echo'
 		fail=1
 	fi
+	xpg_arg="--bogus-$xpg_val"
+	printf '%s\n' "tmpcleaner: unsupported argument: $xpg_arg" > "$cfg/check0.expected"
+	for xpg_mode in clean --print-rules --print-removable0 --suggest-exclusions --check --check0; do
+		case "$xpg_mode" in
+			clean) set -- "$xpg_arg" ;;
+			--check) set -- --check "$dir/old.txt" "$xpg_arg" ;;
+			*) set -- "$xpg_mode" "$xpg_arg" ;;
+		esac
+		status=0
+		TMPCLEANER_CONF=$conf bash -O xpg_echo "$here/tmpcleaner" "$@" \
+			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+			echo "FAIL: unsupported CLI argument diagnostic must print backslashes literally under an XSI echo ($xpg_mode)"
+			fail=1
+		fi
+	done
+	xpg_from0="$cfg/missing-from0-$xpg_val"
+	printf '%s\n' "tmpcleaner: --exclude-from0 requires a readable regular file: $xpg_from0" > "$cfg/check0.expected"
+	status=0
+	TMPCLEANER_CONF=$conf bash -O xpg_echo "$here/tmpcleaner" --print-rules "--exclude-from0=$xpg_from0" \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: --exclude-from0 diagnostics must print backslashes literally under an XSI echo'
+		fail=1
+	fi
+	xpg_conf="$cfg/missing-conf-$xpg_val.conf"
+	printf '%s\n' "tmpcleaner: cannot read $xpg_conf" > "$cfg/check0.expected"
+	status=0
+	TMPCLEANER_CONF=$xpg_conf bash -O xpg_echo "$here/tmpcleaner" --print-rules \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: TMPCLEANER_CONF diagnostics must print backslashes literally under an XSI echo'
+		fail=1
+	fi
+	: > "$cfg/check0.err"
+	xpg_journal=$(stat -L -c '%d:%i' "$cfg/check0.err")
+	printf '%s\n' "<3>tmpcleaner: cannot read $xpg_conf" > "$cfg/check0.expected"
+	status=0
+	JOURNAL_STREAM=$xpg_journal TMPCLEANER_CONF=$xpg_conf bash -O xpg_echo "$here/tmpcleaner" --print-rules \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: journal-tagged TMPCLEANER_CONF diagnostics must preserve <3> and backslashes under an XSI echo'
+		fail=1
+	fi
+	xpg_conf_d="$cfg/xpg-conf-d-$xpg_val.conf"
+	: > "$xpg_conf_d"
+	: > "$xpg_conf_d.d"
+	printf '%s\n' "tmpcleaner: cannot read $xpg_conf_d.d" > "$cfg/check0.expected"
+	status=0
+	TMPCLEANER_CONF=$xpg_conf_d bash -O xpg_echo "$here/tmpcleaner" --print-rules \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: drop-in directory diagnostics must print backslashes literally under an XSI echo'
+		fail=1
+	fi
+	rm -f "$xpg_conf_d" "$xpg_conf_d.d"
+	xpg_dropin_conf="$cfg/xpg-dropin.conf"
+	xpg_dropin="$xpg_dropin_conf.d/bad-$xpg_val.conf"
+	: > "$xpg_dropin_conf"
+	mkdir "$xpg_dropin_conf.d"
+	ln -s missing "$xpg_dropin"
+	printf '%s\n' "tmpcleaner: cannot read $xpg_dropin" > "$cfg/check0.expected"
+	status=0
+	TMPCLEANER_CONF=$xpg_dropin_conf bash -O xpg_echo "$here/tmpcleaner" --print-rules \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: drop-in file diagnostics must print backslashes literally under an XSI echo'
+		fail=1
+	fi
+	rm -rf "$xpg_dropin_conf" "$xpg_dropin_conf.d"
+	for xpg_var in TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE; do
+		printf '%s\n' "tmpcleaner: invalid $xpg_var: $xpg_val" > "$cfg/check0.expected"
+		status=0
+		env "TMPCLEANER_CONF=$conf" "$xpg_var=$xpg_val" bash -O xpg_echo "$here/tmpcleaner" --print-rules \
+			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+			echo "FAIL: invalid $xpg_var diagnostics must print backslashes literally under an XSI echo"
+			fail=1
+		fi
+	done
+	xpg_metrics="$cfg/missing-metrics-$xpg_val/metrics.prom"
+	printf '%s\n%s\n' \
+		'tmpcleaner: invalid TMPCLEANER_SUMMARY (expected json or empty)' \
+		"tmpcleaner: cannot write metrics to $xpg_metrics" > "$cfg/check0.expected"
+	status=0
+	TMPCLEANER_CONF=$conf TMPCLEANER_SUMMARY=bogus TMPCLEANER_METRICS=$xpg_metrics \
+		bash -O xpg_echo "$here/tmpcleaner" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: TMPCLEANER_METRICS diagnostics must print backslashes literally under an XSI echo'
+		fail=1
+	fi
+	: > "$cfg/check0.err"
+	xpg_journal=$(stat -L -c '%d:%i' "$cfg/check0.err")
+	printf '%s\n%s\n' \
+		'<3>tmpcleaner: invalid TMPCLEANER_SUMMARY (expected json or empty)' \
+		"<4>tmpcleaner: cannot write metrics to $xpg_metrics" > "$cfg/check0.expected"
+	status=0
+	JOURNAL_STREAM=$xpg_journal TMPCLEANER_CONF=$conf TMPCLEANER_SUMMARY=bogus TMPCLEANER_METRICS=$xpg_metrics \
+		bash -O xpg_echo "$here/tmpcleaner" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo 'FAIL: journal-tagged TMPCLEANER_METRICS diagnostics must preserve <4> and backslashes under an XSI echo'
+		fail=1
+	fi
+	xpg_stage=$cfg/xpg-stage
+	xpg_confdir="/etc/xpg-$xpg_val"
+	xpg_conf_live="$xpg_stage$xpg_confdir/tmpcleaner.conf"
+	status=0
+	make -s -C "$here" SHELL="$xpg_bash" .SHELLFLAGS='-O xpg_echo -c' install \
+		DESTDIR="$xpg_stage" PREFIX=/usr CONFDIR="$xpg_confdir" UNITDIR=/units \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/check0.err" ] || [ ! -f "$xpg_conf_live" ]; then
+		echo 'FAIL: initial staged make install must succeed with backslashes in CONFDIR under an XSI echo'
+		fail=1
+	else
+		printf 'x /tmp/local-xpg\n' >> "$xpg_conf_live"
+		printf '%s\n' "Notice: $xpg_conf_live has local changes; new defaults installed as $xpg_conf_live.new (please merge)" > "$cfg/check0.expected"
+		status=0
+		make -s -C "$here" SHELL="$xpg_bash" .SHELLFLAGS='-O xpg_echo -c' install \
+			DESTDIR="$xpg_stage" PREFIX=/usr CONFDIR="$xpg_confdir" UNITDIR=/units \
+			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+		head -n 1 "$cfg/check0.out" > "$cfg/check0.notice"
+		if [ "$status" -ne 0 ] || [ -s "$cfg/check0.err" ] ||
+			[ ! -f "$xpg_conf_live.new" ] ||
+			! cmp -s "$cfg/check0.expected" "$cfg/check0.notice"; then
+			echo 'FAIL: staged make install merge notice must print backslashes in CONFDIR literally under an XSI echo'
+			fail=1
+		fi
+	fi
+	rm -rf "$xpg_stage" "$cfg/check0.notice"
 fi
 rm -f "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
 for arg in --prefix=/tmp --dry-run --remove --help --exclude-prefix --exclude-prefix= --exclude-prefix=relative extra; do
