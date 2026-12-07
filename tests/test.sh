@@ -5741,7 +5741,7 @@ if [ "$status" -ne 1 ] || [ "$from0_err" != 'tmpcleaner: --exclude-from0 file en
 fi
 status=0
 from0_err=$(printf '%s\0' "$from0/gone" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check0 --exclude-from0=- 2>&1 >/dev/null) || status=$?
-if [ "$status" -ne 2 ] || [ -z "$from0_err" ]; then
+if [ "$status" -ne 2 ] || [ "$from0_err" != 'tmpcleaner: unsupported argument: --exclude-from0=-' ]; then
 	echo "FAIL: --check0 --exclude-from0=- should be rejected with exit 2"
 	fail=1
 fi

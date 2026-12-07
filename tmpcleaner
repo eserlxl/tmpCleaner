@@ -174,44 +174,6 @@ EOF
 		;;
 esac
 
-if [ "${1:-}" = --print-rules ]; then
-	shift
-	for arg do
-		case "$arg" in
-			--with-sources) ;;
-			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
-		esac
-	done
-	set -- --print-rules "$@"
-elif [ "${1:-}" = --print-removable0 ]; then
-	shift
-	for arg do
-		case "$arg" in
-			--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
-		esac
-	done
-	set -- --print-removable0 "$@"
-elif [ "${1:-}" = --suggest-exclusions ]; then
-	shift
-	for arg do
-		case "$arg" in
-			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
-		esac
-	done
-	set -- --suggest-exclusions "$@"
-elif [ "${1:-}" != --check ] && [ "${1:-}" != --check0 ]; then
-	for arg do
-		case "$arg" in
-			--dry-run|--prefix=?*|--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
-			--print-in-use0|--print-holders0|--print-markers0) [ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; } ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
-		esac
-	done
-fi
-
 nl='
 '
 errstatus=1
@@ -283,32 +245,45 @@ canonicalize_check() {
 		*) printf '%s\n' "${err_tag}tmpcleaner: --check path must be under /tmp: $shown" >&2; exit 2 ;;
 	esac
 }
-if [ "${1:-}" = --check ]; then
-	errstatus=2
-	cr=$(printf '\r')
-	[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
-	requested=$2
-	shift 2
-	for arg do
-		case "$arg" in
-			--with-sources) ;;
-			--exclude-prefix=/*|--exclude-from0=/*|--exclude-from0=-) ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
-		esac
-	done
-	canonicalize_check
-elif [ "${1:-}" = --check0 ]; then
-	errstatus=2
-	cr=$(printf '\r')
-	check0=1
+validate_mode_args() {
+	allowed=" $1 "
 	shift
 	for arg do
+		flag=
 		case "$arg" in
-			--exclude-prefix=/*|--exclude-from0=/*) ;;
-			*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2 ;;
+			--exclude-prefix=/*|--exclude-from0=/*) continue ;;
+			--prefix=?*) flag=--prefix ;;
+			--with-sources|--dry-run|--exclude-from0=-) flag=$arg ;;
+			--print-in-use0|--print-holders0|--print-markers0)
+				case "$allowed" in *" standalone "*)
+					[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; }
+					continue ;;
+				esac ;;
 		esac
+		case "$flag:$allowed" in ?*:*" $flag "*) continue ;; esac
+		printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2
 	done
-fi
+}
+case "${1:-}" in
+	--print-rules|--print-removable0|--suggest-exclusions)
+		mode=$1; shift
+		case "$mode" in
+			--print-rules) validate_mode_args '--with-sources --exclude-from0=-' "$@" ;;
+			--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
+			--suggest-exclusions) validate_mode_args '--exclude-from0=-' "$@" ;;
+		esac
+		set -- "$mode" "$@" ;;
+	--check)
+		errstatus=2 cr=$(printf '\r')
+		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
+		requested=$2; shift 2
+		validate_mode_args '--with-sources --exclude-from0=-' "$@"
+		canonicalize_check ;;
+	--check0)
+		errstatus=2 cr=$(printf '\r') check0=1; shift
+		validate_mode_args '' "$@" ;;
+	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
+esac
 # Standard input can be read only once.
 from0_stdin=
 for arg do
