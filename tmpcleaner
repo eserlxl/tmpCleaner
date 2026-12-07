@@ -2431,8 +2431,11 @@ nested_mount_root() {
 	[ -s "$scratch/nested-mounts" ] || return 0
 	CHECK_PATH=$1 LC_ALL=C gawk '
 		BEGIN { RS = "\0"; p = ENVIRON["CHECK_PATH"] }
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+		RT != "\0" { failed = 1; exit 2 }
 		$0 != "" { is_mount[$0] = 1 }
 		END {
+			if (failed) exit 2
 			best = ""
 			cur = p
 			while (cur != "" && cur != "/tmp") {
@@ -2440,6 +2443,7 @@ nested_mount_root() {
 				sub(/\/[^/]*$/, "", cur)
 			}
 			if (best != "") print best
+			if (fflush() != 0) exit 2
 		}
 	' "$scratch/nested-mounts"
 }
@@ -2523,6 +2527,7 @@ judge_check() {
 	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
 	CHECK0=$check0 CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
 		MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$preview_message_awk"'
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		FILENAME == ARGV[1] {
 			sub(/^<[0-9]+>/, "")
 			if (!parse_removal($0, entry) || !entry["closed"]) next
@@ -2535,9 +2540,10 @@ judge_check() {
 			next
 		}
 		{
+			if (RT != "\0") { failed = 1; exit 2 }
 			path = $0
 			checked_path = path
-			if ((getline requested) != 1 || (getline entries) != 1) { failed = 1; exit 2 }
+			if ((getline requested) != 1 || RT != "\0" || (getline entries) != 1 || RT != "\0") { failed = 1; exit 2 }
 			nested = (entries == "nested")
 			if (nested) checked_nested = 1
 			contains_mount = (entries == "contains-mount")
@@ -2548,17 +2554,29 @@ judge_check() {
 		END {
 			if (failed) exit 2
 			if (any_kept && !checked_nested && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
+				RS = "\0"
 				if (contains_mount) {
-					while ((getline path < ENVIRON["MOUNTS"]) > 0) mounts[path] = 1
-					close(ENVIRON["MOUNTS"])
+					mounts_file = ENVIRON["MOUNTS"]
+					while ((got = (getline path < mounts_file)) > 0) {
+						if (RT != "\0") exit 2
+						mounts[path] = 1
+					}
+					if (got < 0 || close(mounts_file) != 0) exit 2
 				}
 				# An announced directory stays only for an entry below it, which
 				# sorts after it. A mount stays even when the preview names it.
-				while ((getline path < ENVIRON["DESCENDANTS"]) > 0) {
+				desc_file = ENVIRON["DESCENDANTS"]
+				kept_desc = ""
+				while ((got = (getline path < desc_file)) > 0) {
+					if (RT != "\0") exit 2
+					if (kept_desc != "") continue
 					if (!(path in mounts) && ((path in files) || (path in directories))) continue
-					gsub(/[\001-\037\177]/, "?", path)
-					print "tmpcleaner: kept because it still holds an entry that stays: " path
-					break
+					kept_desc = path
+				}
+				if (got < 0 || close(desc_file) != 0) exit 2
+				if (kept_desc != "") {
+					gsub(/[\001-\037\177]/, "?", kept_desc)
+					print "tmpcleaner: kept because it still holds an entry that stays: " kept_desc
 				}
 			}
 			# Record the result only after the verdict scratch writes have succeeded.
@@ -2577,9 +2595,11 @@ unrelated_check_denials() {
 			RS = "\0"
 			if (ENVIRON["MOUNT_PATTERN"] != "") mount = "^(" ENVIRON["MOUNT_PATTERN"] ")(/|$)"
 		}
+		BEGINFILE { if (ERRNO != "") { uncertain = 1; exit 1 } }
 		FILENAME == ARGV[1] {
+			if (RT != "\0") { uncertain = 1; exit 1 }
 			path = $0
-			if ((getline requested) != 1 || (getline entries) != 1) { uncertain = 1; exit }
+			if ((getline requested) != 1 || RT != "\0" || (getline entries) != 1 || RT != "\0") { uncertain = 1; exit 1 }
 			# These verdicts follow from the mount boundary alone.
 			if (entries == "nested" || entries == "contains-mount") next
 			targets[path] = 1
@@ -2614,6 +2634,7 @@ unrelated_check_denials() {
 		END {
 			if (uncertain || (length(targets) && !explained)) exit 1
 			for (path in denied) print path
+			if (fflush() != 0) exit 1
 		}
 	' "$scratch/check-entries" 'RS=\n' "$scratch/preview" > "$scratch/check-denied" || return 1
 	# A symlinked parent in a diagnostic could point back into a requested tree.
@@ -2649,14 +2670,15 @@ omit_keep_rules() {
 			keep_file = ENVIRON["KEEP_FILE"]
 			if (keep_file != "") {
 				while ((got = (getline k < keep_file)) > 0) if (k != "") retained[k + 0] = 1
-				if (got < 0 || close(keep_file) != 0) exit 1
+				if (got < 0 || close(keep_file) != 0) { failed = 1; exit 1 }
 			}
 			ancestor_x_file = ENVIRON["ANCESTOR_X"]
 			if (ancestor_x_file != "") {
 				while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
-				if (got < 0 || close(ancestor_x_file) != 0) exit 1
+				if (got < 0 || close(ancestor_x_file) != 0) { failed = 1; exit 1 }
 			}
 		}
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
 		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
 		keep_action($0) {
 			n = original[++i]
@@ -2665,6 +2687,7 @@ omit_keep_rules() {
 			}
 		}
 		{ print }
+		END { if (failed || fflush() != 0) exit 1 }
 	' "$check_index" "$check_rules" > "$scratch/rules-without"
 }
 
@@ -2677,11 +2700,12 @@ active_cleanup_keep_rules() {
 				sub(/ .*/, "", line)
 				if (line != "") cand[line + 0] = 1
 			}
-			if (got < 0 || close(cand_file) != 0) exit 1
+			if (got < 0 || close(cand_file) != 0) { failed = 1; exit 1 }
 			ancestor_x_file = ENVIRON["ANCESTOR_X"]
 			while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
-			if (got < 0 || close(ancestor_x_file) != 0) exit 1
+			if (got < 0 || close(ancestor_x_file) != 0) { failed = 1; exit 1 }
 		}
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
 		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
 		keep_action($0) {
 			n = original[++i]
@@ -2697,6 +2721,7 @@ active_cleanup_keep_rules() {
 			seen[n] = 1
 			print n
 		}
+		END { if (failed || fflush() != 0) exit 1 }
 	' "$check_index" "$check_rules" > "$scratch/keep-drivers"
 }
 
@@ -2711,15 +2736,17 @@ if [ -n "$check$check0" ]; then
 				BEGIN {
 					RS = "\0"
 					mounts_file = ENVIRON["MOUNTS"]
-					while ((getline m < mounts_file) > 0) {
+					while ((got = (getline m < mounts_file)) > 0) {
+						if (RT != "\0") { failed = 1; exit 2 }
 						if (m != "") is_mount[m] = 1
 					}
-					if (close(mounts_file) != 0) { failed = 1; exit 2 }
+					if (got < 0 || close(mounts_file) != 0) { failed = 1; exit 2 }
 					RS = "\n"
 				}
+				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				{
 					target = $0
-					if ((getline req) != 1 || (getline disp) != 1) { failed = 1; exit 2 }
+					if (RT != "\n" || (getline req) != 1 || RT != "\n" || (getline disp) != 1 || RT != "\n") { failed = 1; exit 2 }
 					best = ""
 					cur = target
 					while (cur != "" && cur != "/tmp") {
@@ -2728,7 +2755,7 @@ if [ -n "$check$check0" ]; then
 					}
 					printf "%s\n%s\n%s\n%s\n", target, req, disp, best
 				}
-				END { if (failed) exit 2 }
+				END { if (failed || fflush() != 0) exit 2 }
 			' "$scratch/check0-resolved" > "$scratch/check0-nested" || exit 2
 			while IFS= read -r check && IFS= read -r requested && IFS= read -r shown && IFS= read -r nested_root; do
 				check_entries
@@ -2751,8 +2778,7 @@ if [ -n "$check$check0" ]; then
 	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			printf 'would be removed: %s\n' "$shown" || exit 2
-			CHECK=$check SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+			override_note=$(CHECK=$check SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 				function literal_path(field, path) {
 					if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) path = substr(field, 2, length(field) - 2)
@@ -2784,9 +2810,15 @@ if [ -n "$check$check0" ]; then
 				}
 				BEGIN {
 					RS = "\0"
-					while ((getline line < ENVIRON["SORTED"]) > 0) generated++
-					close(ENVIRON["SORTED"]); RS = "\n"
+					sorted_file = ENVIRON["SORTED"]
+					while ((got = (getline line < sorted_file)) > 0) {
+						if (RT != "\0") { failed = 1; exit 2 }
+						generated++
+					}
+					if (got < 0 || close(sorted_file) != 0) { failed = 1; exit 2 }
+					RS = "\n"
 				}
+				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				ARGIND == 1 {
 					# Generated protections close keep-rules; only configured unaged x rules advise.
 					total++
@@ -2826,6 +2858,7 @@ if [ -n "$check$check0" ]; then
 					record_override(root, 0)
 				}
 				END {
+					if (failed) exit 2
 					for (i = 1; i <= inherit_n; i++) {
 						if (has_owner(inherit_x[i])) record_override(inherit_x[i], 1)
 					}
@@ -2833,8 +2866,10 @@ if [ -n "$check$check0" ]; then
 					gsub(/[\001-\037\177]/, "?", excluded)
 					gsub(/[\001-\037\177]/, "?", best_root)
 					print "tmpcleaner: note: " excluded " is excluded, but the cleanup rule for " best_root " still cleans it"
+					if (fflush() != 0) exit 2
 				}
-				' "$scratch/keep-rules" "$scratch/rules" >&2 || :
+				' "$scratch/keep-rules" "$scratch/rules") || exit 2
+			[ -z "$override_note" ] || printf '%s\n' "$override_note" >&2 || exit 2
 			if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 				rest=${check#/tmp/}
 				d2=/tmp/${rest%%/*}
@@ -2856,14 +2891,19 @@ if [ -n "$check$check0" ]; then
 					fi
 				done
 			fi
+			printf 'would be removed: %s\n' "$shown" || exit 2
 			exit 0
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
-			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
-				function holders(target, holders_file, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
+			holders_arg=
+			{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } || holders_arg=$scratch/holders
+			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$holders_arg KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+				function holders(target, holders_file, got, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
-					while ((getline hpath < holders_file) > 0 && (getline hpids < holders_file) > 0) {
+					if (holders_file == "") return ""
+					while ((got = (getline hpath < holders_file)) > 0) {
+						if (RT != "\0" || (getline hpids < holders_file) != 1 || RT != "\0") exit 2
 						if (hpath == target) {
 							n = split(hpids, pid_list, " ")
 							for (i = 1; i <= n && shown_pids < 3; i++) {
@@ -2880,7 +2920,7 @@ if [ -n "$check$check0" ]; then
 							}
 						}
 					}
-					close(holders_file)
+					if (got < 0 || close(holders_file) != 0) exit 2
 					return who
 				}
 				# tmpfiles matches globs with fnmatch(FNM_PATHNAME | FNM_PERIOD): * ? and
@@ -2916,14 +2956,20 @@ if [ -n "$check$check0" ]; then
 				# x also keeps everything under a matched directory, X only the path.
 				# Writes every matched configured candidate to CANDIDATES and returns the
 				# first candidate, configured count, and text for the caller to verify.
-				function keep_rule(target, line, lines, total, generated, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
+				function keep_rule(target, sorted_file, keep_file, got, line, lines, total, generated, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
 					for (i = 1; i < 32; i++) ctrl[sprintf("x%02x", i)] = sprintf("%c", i)
 					ctrl["x7f"] = sprintf("%c", 127)
-					while ((getline line < ENVIRON["SORTED"]) > 0) generated++
-					close(ENVIRON["SORTED"])
+					sorted_file = ENVIRON["SORTED"]
+					while ((got = (getline line < sorted_file)) > 0) {
+						if (RT != "\0") exit 2
+						generated++
+					}
+					if (got < 0 || close(sorted_file) != 0) exit 2
 					RS = "\n"
-					while ((getline line < ENVIRON["KEEP_RULES"]) > 0) lines[++total] = line
-					close(ENVIRON["KEEP_RULES"]); RS = "\0"
+					keep_file = ENVIRON["KEEP_RULES"]
+					while ((got = (getline line < keep_file)) > 0) lines[++total] = line
+					if (got < 0 || close(keep_file) != 0) exit 2
+					RS = "\0"
 					configured = total - generated
 					printf "" > ENVIRON["ANCESTOR_X"]
 					for (i = 1; i <= configured; i++) {
@@ -3000,9 +3046,9 @@ if [ -n "$check$check0" ]; then
 							}
 						}
 					}
-					if (close(ENVIRON["ANCESTOR_X"]) != 0) exit 1
+					if (close(ENVIRON["ANCESTOR_X"]) != 0) exit 2
 					if (first != "") {
-						if (close(ENVIRON["CANDIDATES"]) != 0) exit 1
+						if (close(ENVIRON["CANDIDATES"]) != 0) exit 2
 						return first
 					}
 				}
@@ -3011,6 +3057,8 @@ if [ -n "$check$check0" ]; then
 					path = ENVIRON["CHECK"]
 					prefix = path "/"
 				}
+				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+				RT != "\0" { failed = 1; exit 2 }
 				FILENAME == ARGV[2] {
 					if ($0 == path || $0 == "/" || index(path, $0 "/") == 1) excluded = 1
 					else if (index($0, prefix) == 1) desc_excluded = 1
@@ -3023,11 +3071,12 @@ if [ -n "$check$check0" ]; then
 					}
 					next
 				}
-				$0 == path { exact = 1; exit }
+				$0 == path { exact = 1; next }
 				# A file name is untrusted: no control bytes reach the terminal.
 				index($0, prefix) == 1 && held == "" { held_raw = held = $0; gsub(/[\001-\037\177]/, "?", held) }
 				index(path, $0 "/") == 1 && ancestor == "" { ancestor_raw = ancestor = $0; gsub(/[\001-\037\177]/, "?", ancestor) }
 				END {
+					if (failed) exit 2
 					if (exact) {
 						who = holders(path)
 						print "tmpcleaner: in use by a running process" (who != "" ? ": " who : "")
@@ -3044,6 +3093,7 @@ if [ -n "$check$check0" ]; then
 						print "desc-excluded" (rule != "" ? " " rule : "")
 					} else if ((rule = keep_rule(path)) != "") print rule
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
+					if (fflush() != 0) exit 2
 				}
 				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers") || exit 2
 			if [ -n "$nested_root" ]; then
@@ -3058,7 +3108,10 @@ if [ -n "$check$check0" ]; then
 				desc-excluded*)
 					CHECK=$check LC_ALL=C gawk '
 						BEGIN { RS = "\0"; prefix = ENVIRON["CHECK"] "/" }
+						BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+						RT != "\0" { failed = 1; exit 2 }
 						index($0, prefix) != 1 { printf "%s%c", $0, 0 }
+						END { if (failed || fflush() != 0) exit 2 }
 					' "$scratch/excludes" > "$scratch/excludes-without" || exit 2
 					build_excl "$scratch/excludes-without" "$scratch/sorted-without" "$scratch/excl-without" || exit 2
 					filter_rules "$scratch/sorted-without" "$scratch/excl-without" "$scratch/rules-without" || exit 2
@@ -3178,8 +3231,11 @@ if [ -n "$check$check0" ]; then
 			fi
 			printf '%s\n' "$reason" >&2 || exit 2
 			if [ -n "$keep_sources" ] && [ -n "$named_rule" ]; then
-				LC_ALL=C gawk -v n="$named_rule" 'NR == n && $0 != "" { print "tmpcleaner: rule source: " $0; exit }' \
-					"$keep_sources" >&2 || exit 2
+				LC_ALL=C gawk -v n="$named_rule" '
+					BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+					NR == n && $0 != "" { print "tmpcleaner: rule source: " $0; exit }
+					END { if (failed || fflush() != 0) exit 2 }
+				' "$keep_sources" >&2 || exit 2
 			fi
 			printf 'kept: %s\n' "$shown" || exit 2
 			exit 1
@@ -3325,15 +3381,19 @@ function print_top(output, i, best, g, shown, by_bytes) {
 snapshot_roots() {
 	LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
+	BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+	RT != "\0" { failed = 1; exit 1 }
 	{
 		root = $0
-		if ((getline rule) != 1 || RT != "\0") exit 1
+		if ((getline rule) != 1 || RT != "\0") { failed = 1; exit 1 }
 		if (seen[root]++) next
 		# The shell reads one line per root. Escape backslashes and embedded newlines for printf %b.
 		gsub(/\\/, "\\\\&", root)
 		gsub(/\n/, "\\n", root)
 		print root
-	}' < "$scratch/walk-roots" > "$scratch/roots"
+	}
+	END { if (failed || fflush() != 0) exit 1 }
+	' "$scratch/walk-roots" > "$scratch/roots"
 }
 snapshot_root_missing() {
 	# A failed test -e can mean EACCES. Like find, stat checks the final
@@ -3841,10 +3901,11 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") {
 			while ((got = (getline record < sizes_file)) > 0) {
+				if (RT != "\0") { failed = 1; exit 1 }
 				sep = index(record, " ")
 				if (sep > 1) sizes[substr(record, sep + 1)] = substr(record, 1, sep - 1) + 0
 			}
-			if (got < 0 || close(sizes_file) != 0) exit 1
+			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
 		}
 		for (i = 1; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\x%02x", i)
 		escapes[sprintf("%c", 127)] = "\\x7f"
@@ -3857,11 +3918,13 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		}
 		return result
 	}
+	BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+	RT != "\0" { failed = 1; exit 1 }
 	{
 		path = $0
 		# Disappearances follow pathname order, so read the before records only once.
 		do {
-			if ((getline record < before) != 1) exit 1
+			if ((getline record < before) != 1 || RT != "\0") { failed = 1; exit 1 }
 		} while (substr(record, 3) != path)
 		directory = (substr(record, 1, 1) == "d")
 		size = directory ? 0 : sizes[record]
@@ -3875,6 +3938,11 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		if (list == "nul") printf "%s%c", path, 0
 	}
 	END {
+		if (failed || fflush() != 0) exit 1
+		while ((got = (getline record < before)) > 0) {
+			if (RT != "\0") exit 1
+		}
+		if (got < 0 || close(before) != 0) exit 1
 		if (ENVIRON["SUMMARY"] != "json")
 			printf "tmpcleaner: %d files and %d directories disappeared during the run%s\n", files, directories, ENVIRON["COUNTS_NOTE"] > report
 		if (list == "top") print_top(report)
@@ -3882,7 +3950,7 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		printf "%d %d %.0f\n", files, directories, bytes > ENVIRON["COUNTS"]
 		if (close(ENVIRON["COUNTS"]) != 0 || close(report) != 0) exit 1
 	}
-	' < "$scratch/disappeared" > "$scratch/list" || accounting_failed 'the removal report failed'
+	' "$scratch/disappeared" > "$scratch/list" || accounting_failed 'the removal report failed'
 read -r files directories bytes < "$scratch/counts" || accounting_failed 'cannot read the removal counts'
 if [ "$list_mode" = nul ]; then
 	cat "$scratch/list" || accounting_failed 'cannot write the removal list'

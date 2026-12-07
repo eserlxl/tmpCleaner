@@ -557,6 +557,10 @@ if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
 fi
+if [ "\${ACCOUNTING_SHIM_FAIL:-}" = list ] && [ -n "\${COUNTS:-}" ]; then
+	# Fail stdout writes from the real-run accounting formatter.
+	exec > /dev/full
+fi
 if [ "\${AWK_SHIM_FULL_VERDICTS:-}" = 1 ] && [ "\${CHECK0:-}" = 1 ]; then
 	# Send only the verdict scratch writes to the full device.
 	exec > /dev/full
@@ -569,7 +573,7 @@ if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
 		set -- "\$@" "\$arg"
 	done
 fi
-if [ -n "\${AWK_SHIM_INUSE:-}" ] && [ -n "\${CANONICAL_SCRATCH:-}" ]; then
+if [ -n "\${AWK_SHIM_INUSE:-}" ] && { [ -n "\${CANONICAL_SCRATCH:-}" ] || { [ -n "\${CHECK:-}" ] && [ -n "\${KEEP_RULES:-}" ]; }; }; then
 	for arg do
 		shift
 		case "\$arg" in */inuse) arg=\$AWK_SHIM_INUSE ;; esac
@@ -577,15 +581,65 @@ if [ -n "\${AWK_SHIM_INUSE:-}" ] && [ -n "\${CANONICAL_SCRATCH:-}" ]; then
 	done
 fi
 if [ -n "\${AWK_SHIM_HOLDERS:-}" ] && [ -n "\${HOLDERS:-}" ]; then
-	case "\$*" in
-		*/export-sorted) export HOLDERS="\$AWK_SHIM_HOLDERS" ;;
-	esac
+	if [ -n "\${CHECK:-}" ] && [ -n "\${KEEP_RULES:-}" ]; then
+		export HOLDERS="\$AWK_SHIM_HOLDERS"
+	else
+		case "\$*" in
+			*/export-sorted) export HOLDERS="\$AWK_SHIM_HOLDERS" ;;
+		esac
+	fi
 fi
-if [ -n "\${AWK_SHIM_BEFORE:-}" ] && [ -n "\${BEFORE:-}" ] && [ -n "\${ROOTS_MAP:-}" ]; then
+if [ -n "\${AWK_SHIM_BEFORE:-}" ] && [ -n "\${BEFORE:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
 	export BEFORE="\$AWK_SHIM_BEFORE"
 fi
-if [ -n "\${AWK_SHIM_SIZES:-}" ] && [ -n "\${SIZES:-}" ] && [ -n "\${ROOTS_MAP:-}" ]; then
+if [ -n "\${AWK_SHIM_SIZES:-}" ] && [ -n "\${SIZES:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
 	export SIZES="\$AWK_SHIM_SIZES"
+fi
+if [ -n "\${AWK_SHIM_DISAPPEARED:-}" ] && [ -n "\${COUNTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */disappeared) arg=\$AWK_SHIM_DISAPPEARED ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_WALK_ROOTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */walk-roots) arg=\$AWK_SHIM_WALK_ROOTS ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_SORTED:-}" ] && [ -n "\${SORTED:-}" ] && [ -n "\${CHECK:-}" ]; then
+	export SORTED="\$AWK_SHIM_SORTED"
+fi
+if [ -n "\${AWK_SHIM_KEEP_RULES:-}" ] && [ -n "\${KEEP_RULES:-}" ] && [ -n "\${CHECK:-}" ]; then
+	export KEEP_RULES="\$AWK_SHIM_KEEP_RULES"
+fi
+if [ -n "\${AWK_SHIM_MOUNTS:-}" ]; then
+	if [ -n "\${CHECK_PATH:-}" ]; then
+		for arg do
+			shift
+			case "\$arg" in */nested-mounts) arg=\$AWK_SHIM_MOUNTS ;; esac
+			set -- "\$@" "\$arg"
+		done
+	elif [ -n "\${MOUNTS:-}" ]; then
+		case "\$*" in
+			*/check0-resolved) export MOUNTS="\$AWK_SHIM_MOUNTS" ;;
+		esac
+	fi
+fi
+if [ -n "\${AWK_SHIM_JUDGE_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ] && [ -n "\${CHECK_RESULT:-}" ]; then
+	export MOUNTS="\$AWK_SHIM_JUDGE_MOUNTS"
+fi
+if [ -n "\${AWK_SHIM_CHECK_ENTRIES:-}" ] && [ -n "\${CHECK_RESULT:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */check-entries) arg=\$AWK_SHIM_CHECK_ENTRIES ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_DESCENDANTS:-}" ] && [ -n "\${DESCENDANTS:-}" ]; then
+	export DESCENDANTS="\$AWK_SHIM_DESCENDANTS"
 fi
 if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
 	case "\$1" in
@@ -5227,6 +5281,110 @@ for early_case in full-scratch-paths full-excludes-prefix full-excludes-from0; d
 	done
 done
 rm -f "$cfg/check-excl.from0"
+cat /proc/self/mountinfo > "$cfg/check-mountinfo"
+printf '999999 1 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/fake-mnt" >> "$cfg/check-mountinfo"
+mkdir "$dir/check-desc-dir"
+touch "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir/zzz_fresh"
+old "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir"
+cat /proc/self/mountinfo > "$cfg/check-mountinfo-sub"
+printf '999999 1 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/check-desc-dir/zzz_fresh" >> "$cfg/check-mountinfo-sub"
+printf '%s' "$dir/fake-mnt" > "$cfg/check-mounts-trunc"
+printf '%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 > "$cfg/check-entries-trunc"
+printf '%s\0%s\0%s\0%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 "$dir/new.txt" "$dir/new.txt" 0 > "$cfg/check0-entries-trunc"
+printf '%s\0%s' "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir/zzz_fresh" > "$cfg/check-desc-trunc"
+printf '%s' "$dir/open a%b.txt" > "$cfg/check-sorted-trunc"
+printf '%s' "$dir/open a%b.txt" > "$cfg/check-inuse-trunc"
+printf '%s\0' "$dir/open a%b.txt" > "$cfg/check-holders-odd"
+printf '%s\0%s' "$dir/open a%b.txt" 1 > "$cfg/check-holders-trunc"
+for check_fail_case in \
+	nested-dir nested-trunc check0-nested-dir check0-nested-trunc \
+	entries-dir entries-trunc check0-entries-dir check0-entries-trunc \
+	desc-dir desc-trunc judge-mounts-dir judge-mounts-trunc \
+	v0-sorted-dir v0-sorted-trunc \
+	holders-dir holders-odd holders-trunc \
+	v1-sorted-dir v1-sorted-trunc keep-rules-dir inuse-dir inuse-trunc; do
+	status=0
+	case "$check_fail_case" in
+		nested-dir)
+			MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo AWK_SHIM_MOUNTS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		nested-trunc)
+			MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo AWK_SHIM_MOUNTS=$cfg/check-mounts-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-nested-dir)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo AWK_SHIM_MOUNTS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-nested-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo AWK_SHIM_MOUNTS=$cfg/check-mounts-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		entries-dir)
+			AWK_SHIM_CHECK_ENTRIES=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		entries-trunc)
+			AWK_SHIM_CHECK_ENTRIES=$cfg/check-entries-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-entries-dir)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_CHECK_ENTRIES=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-entries-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_CHECK_ENTRIES=$cfg/check0-entries-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		desc-dir)
+			AWK_SHIM_DESCENDANTS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/check-desc-dir" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		desc-trunc)
+			AWK_SHIM_DESCENDANTS=$cfg/check-desc-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/check-desc-dir" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		judge-mounts-dir)
+			MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo-sub AWK_SHIM_JUDGE_MOUNTS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/check-desc-dir" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		judge-mounts-trunc)
+			MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo-sub AWK_SHIM_JUDGE_MOUNTS=$cfg/check-mounts-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/check-desc-dir" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		v0-sorted-dir)
+			AWK_SHIM_SORTED=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		v0-sorted-trunc)
+			AWK_SHIM_SORTED=$cfg/check-sorted-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		holders-dir)
+			AWK_SHIM_HOLDERS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/open a%b.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		holders-odd)
+			AWK_SHIM_HOLDERS=$cfg/check-holders-odd TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/open a%b.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		holders-trunc)
+			AWK_SHIM_HOLDERS=$cfg/check-holders-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/open a%b.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		v1-sorted-dir)
+			AWK_SHIM_SORTED=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		v1-sorted-trunc)
+			AWK_SHIM_SORTED=$cfg/check-sorted-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		keep-rules-dir)
+			AWK_SHIM_KEEP_RULES=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		inuse-dir)
+			AWK_SHIM_INUSE=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		inuse-trunc)
+			AWK_SHIM_INUSE=$cfg/check-inuse-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+	esac
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
+		echo "FAIL: --check/--check0 must exit 2 without printing a verdict on scratch loader error ($check_fail_case)"
+		fail=1
+	fi
+done
+rm -rf "$dir/check-desc-dir" "$cfg/check-mountinfo" "$cfg/check-mountinfo-sub" \
+	"$cfg/check-mounts-trunc" "$cfg/check-entries-trunc" "$cfg/check0-entries-trunc" \
+	"$cfg/check-desc-trunc" "$cfg/check-sorted-trunc" "$cfg/check-inuse-trunc" \
+	"$cfg/check-holders-odd" "$cfg/check-holders-trunc"
 # Broken and live leaf symlinks are judged by their own timestamps without disturbing atime.
 ln -s "$dir/missing-target" "$dir/broken-old.lnk"
 ln -s "$dir/old.txt" "$dir/live-old.lnk"
@@ -8979,7 +9137,7 @@ cat > "$cfg/accounting-bin/comm" <<SHIM
 [ "\$ACCOUNTING_SHIM_FAIL" != comm ] || exit 28
 SHIM
 chmod +x "$cfg/accounting-bin/cat" "$cfg/accounting-bin/sort" "$cfg/accounting-bin/comm"
-for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul comm:nul report:nul report:1 report:top; do
+for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul comm:nul report:nul report:1 report:top list:nul; do
 	accounting_step=${accounting_case%:*} list_setting=${accounting_case#*:}
 	summary_setting=json
 	[ "$list_setting" != top ] || summary_setting=''
@@ -9008,6 +9166,61 @@ for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul c
 		fi
 	done
 done
+printf '13 f %s\0%s' "$summary_root/seen" "13 f $summary_root/other" > "$cfg/acct-sizes-trunc"
+printf 'f %s' "$summary_root/seen" > "$cfg/acct-before-trunc"
+printf 'f %s\0f %s' "$summary_root/seen" "$summary_root/other" > "$cfg/acct-before-tail-trunc"
+printf '%s' "$summary_root/seen" > "$cfg/acct-disappeared-trunc"
+printf '%s\0%s' "$summary_root" "d $summary_root - - - amM:12h" > "$cfg/acct-walk-roots-trunc"
+for acct_loader_case in \
+	sizes-dir:nul sizes-trunc:nul sizes-trunc:1 \
+	before-dir:nul before-trunc:nul before-tail-trunc:nul before-trunc:1 \
+	before-dir-empty:nul before-trunc-empty:nul \
+	disappeared-dir:nul disappeared-trunc:nul \
+	walk-roots-dir:nul walk-roots-trunc:nul; do
+	acct_loader=${acct_loader_case%:*} list_setting=${acct_loader_case#*:}
+	for backend_status in 0 42; do
+		expected_failure=null
+		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
+		case "$acct_loader" in
+			*-empty) rm -f "$summary_root/seen" ;;
+			*)
+				printf 'visible bytes' > "$summary_root/seen"
+				old "$summary_root/seen"
+				;;
+		esac
+		: > "$cfg/summary.prom"
+		status=0
+		case "$acct_loader" in
+			sizes-dir) set -- "AWK_SHIM_SIZES=$cfg" ;;
+			sizes-trunc) set -- "AWK_SHIM_SIZES=$cfg/acct-sizes-trunc" ;;
+			before-dir|before-dir-empty) set -- "AWK_SHIM_BEFORE=$cfg" ;;
+			before-trunc|before-trunc-empty) set -- "AWK_SHIM_BEFORE=$cfg/acct-before-trunc" ;;
+			before-tail-trunc) set -- "AWK_SHIM_BEFORE=$cfg/acct-before-tail-trunc" ;;
+			disappeared-dir) set -- "AWK_SHIM_DISAPPEARED=$cfg" ;;
+			disappeared-trunc) set -- "AWK_SHIM_DISAPPEARED=$cfg/acct-disappeared-trunc" ;;
+			walk-roots-dir) set -- "AWK_SHIM_WALK_ROOTS=$cfg" ;;
+			walk-roots-trunc) set -- "AWK_SHIM_WALK_ROOTS=$cfg/acct-walk-roots-trunc" ;;
+		esac
+		env "$@" CLEAN_SHIM_POST_STATUS=$backend_status \
+			TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+			TMPCLEANER_LIST=$list_setting TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		if [ "$status" -ne "$backend_status" ] || [ -e "$summary_root/seen" ] ||
+			! grep -Fxq "tmpcleaner_last_exit_status $backend_status" "$cfg/summary.prom" ||
+			! summary_metrics_ok 0 0 0 0; then
+			echo "FAIL: accounting loader failure must preserve cleanup and backend status with unavailable metrics ($acct_loader_case, $backend_status)"
+			fail=1
+		fi
+		if [ -s "$cfg/summary.out" ] || grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/summary.err" ||
+			! grep -Fq 'tmpcleaner: removal counts unavailable' "$cfg/summary.err" ||
+			! summary_ok "$backend_status" "$expected_failure" 0 0 0 false; then
+			echo "FAIL: accounting loader failure must withhold listings and report unavailable counts ($acct_loader_case, $backend_status)"
+			fail=1
+		fi
+	done
+done
+rm -f "$cfg/acct-sizes-trunc" "$cfg/acct-before-trunc" "$cfg/acct-before-tail-trunc" \
+	"$cfg/acct-disappeared-trunc" "$cfg/acct-walk-roots-trunc"
 # The partial before-walk sees kept but misses its contents. The partial
 # after-walk sees only the root, so even kept itself appears to disappear.
 mkdir "$summary_root/kept"
