@@ -1640,13 +1640,16 @@ configured_rules() {
 				if ($0 ~ /[\013\014\015]/) { print ENVIRON["ERR_TAG"] "tmpcleaner: raw CR, FF or VT in rule" > "/dev/stderr"; exit 1 }
 			}
 			action !~ /^[dD][-!=~^+$?]*$/ { print; next }
-			$2 ~ /[ \t]/ || unclosed($2) || unclosed($6) { print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"; print; next }
+			unclosed($2) || unclosed($6) { print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"; print; next }
 			{
 				age = rule_age($6)
 				if (age != "") {
-					# Keep "~" (spares the immediate entries of a directory) and age-by letters.
-					match(age, /^~?([abcmABCM]+:)?/)
-					$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]
+					if ($2 ~ /[ \t]/) print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"
+					else {
+						# Keep "~" (spares the immediate entries of a directory) and age-by letters.
+						match(age, /^~?([abcmABCM]+:)?/)
+						$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]
+					}
 				}
 				print
 			}' < "$cfgfile" || return 1

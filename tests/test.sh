@@ -2332,9 +2332,11 @@ if ! { [ "$(printf '%s\n' "$ws_rules" | grep -c '^d')" = 1 ] &&
 	fail=1
 fi
 rm -f "$cfg/ws.conf"
-# Quoted paths with spaces and unclosed quotes (including mid-field) warn and stay untouched.
+# Aged rules with spaces in quoted paths and unclosed quotes (including mid-field) warn and stay untouched.
 for quote_line in \
 	"D \"$dir/a' b\" - - root amM:1h" \
+	"d \"$dir/my dir\" - - - amM:1h" \
+	"d \"$dir/my dir\" - - - \"-" \
 	"d $dir - - - mM:\"1h 30m" \
 	"d $dir - - - mM:'1h 30m" \
 	"d $dir - - - mM:\"1h 30m\"\"" \
@@ -2350,13 +2352,30 @@ for quote_line in \
 done
 for quote_line in \
 	"d $dir/a\" \"b - - - mM:1h" \
-	"d $dir/a\"b - - - mM:1h"; do
+	"d $dir/a\"b - - - mM:1h" \
+	"d \"$dir/my dir - - - -"; do
 	printf '%s\n' "$quote_line" > "$cfg/quote.conf"
 	status=0
 	TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/quote.err" || status=$?
 	if [ "$status" -ne 1 ] || ! { grep -Fxq -- "tmpcleaner: age override skipped for: $quote_line" "$cfg/quote.err" &&
 		grep -Fxq -- "tmpcleaner: cannot safely interpret rule with in-use protection: $quote_line" "$cfg/quote.err"; }; then
-		echo "FAIL: age override should skip mid-quoted path rule before scope refusal: $quote_line"
+		echo "FAIL: age override should skip mid-quoted or unclosed path rule before scope refusal: $quote_line"
+		fail=1
+	fi
+done
+# Unaged d and D rules with spaces in quoted paths pass through unchanged with no warning.
+for quote_line in \
+	"d \"$dir/my dir\" - - - -" \
+	"d \"$dir/my dir\" 0755 root root" \
+	"D \"$dir/my dir\" - - - -" \
+	"D \"$dir/my dir\" 0755 root root" \
+	"d '$dir/my dir' - - - '-'" \
+	"d \"$dir/my dir\" - - - \\x2d"; do
+	printf '%s\n' "$quote_line" > "$cfg/quote.conf"
+	status=0
+	quote_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/quote.err") || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/quote.err" ] || ! printf '%s\n' "$quote_rules" | grep -Fxq -- "$quote_line"; then
+		echo "FAIL: age override should leave unaged quoted-space rule unchanged without warning: $quote_line"
 		fail=1
 	fi
 done
