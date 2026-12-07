@@ -2303,19 +2303,20 @@ generate_rules() {
 	}
 	set --
 	[ "$tmpfiles_version" -lt 256 ] || set -- --dry-run
-	# Keep the original x/X lines for --check and probe their full fields without
-	# --prefix; blank lines preserve line numbers, and live --create uses x for X (0x58).
+	# Keep the original configured x/X lines for --check and probe all x/X fields
+	# without --prefix; blank lines preserve line numbers, and live --create uses x for X (0x58).
 	KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk -v dry_run="$#" "$tmpfiles_fields_awk"'
 		BEGIN { keep_rules = ENVIRON["KEEP_RULES"]; printf "" > keep_rules }
+		BEGINFILE { if (ERRNO != "") exit 1 }
 		{
 			sub(/\015$/, "")
 			if (!keep_action($0)) { print ""; next }
-			print > keep_rules
+			if (ARGIND == 1) print > keep_rules
 			if (!dry_run && match($0, /^([ \t]*["\047]*)(X|\\(130|x58|u0058|U00000058))/, head))
 				print head[1] "x" substr($0, RLENGTH + 1)
 			else print
 		}
-		END { if (close(keep_rules) != 0) exit 1 }
+		END { if (close(keep_rules) != 0 || fflush() != 0) exit 1 }
 	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
@@ -2764,7 +2765,7 @@ if [ -n "$check$check0" ]; then
 	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+			override_note=$(CHECK=$check LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 				function literal_path(field, path) {
 					if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) path = substr(field, 2, length(field) - 2)
@@ -2794,29 +2795,15 @@ if [ -n "$check$check0" ]; then
 						break
 					}
 				}
-				BEGIN {
-					RS = "\0"
-					sorted_file = ENVIRON["SORTED"]
-					while ((got = (getline line < sorted_file)) > 0) {
-						if (RT != "\0") { failed = 1; exit 2 }
-						generated++
-					}
-					if (got < 0 || close(sorted_file) != 0) { failed = 1; exit 2 }
-					RS = "\n"
-				}
 				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				ARGIND == 1 {
-					# Generated protections close keep-rules; only configured unaged x rules advise.
-					total++
+					# keep-rules holds only configured exclusions; only unaged x rules advise.
 					action = decode_action($0)
 					if (action ~ /^x[-=~^+$]*$/) {
 						split_rule_fields($0, f)
-						if (!(6 in f) || rule_age(f[6]) == "") keeps[total] = literal_path(f[2])
+						if (!(6 in f) || rule_age(f[6]) == "") keeps[++configured] = literal_path(f[2])
 					}
 					next
-				}
-				ENDFILE {
-					if (ARGIND == 1) configured = total - generated
 				}
 				{
 					# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
@@ -2884,7 +2871,7 @@ if [ -n "$check$check0" ]; then
 			descendant_reason=$(cat "$scratch/verdicts") || exit 2
 			holders_arg=
 			{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } || holders_arg=$scratch/holders
-			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$holders_arg KEEP_RULES=$scratch/keep-rules SORTED=$scratch/sorted LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
+			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$holders_arg KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function holders(target, holders_file, got, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
 					holders_file = ENVIRON["HOLDERS"]
 					if (holders_file == "") return ""
@@ -2937,26 +2924,19 @@ if [ -n "$check$check0" ]; then
 					for (i = 1; i <= n; i++) if (substr(t[i], 1, 1) == "." && substr(g[i], 1, 1) != ".") return 0
 					return 1
 				}
-				# The configured x/X rules open keep-rules; the generated ones, one per
-				# in-use, marker or --exclude-prefix path, close it and are reported above.
+				# keep-rules holds only configured and imported x/X rules; generated
+				# protections for in-use, marker, or --exclude-prefix paths are reported above.
 				# x also keeps everything under a matched directory, X only the path.
 				# Writes every matched configured candidate to CANDIDATES and returns the
 				# first candidate, configured count, and text for the caller to verify.
-				function keep_rule(target, sorted_file, keep_file, got, line, lines, total, generated, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
+				function keep_rule(target, keep_file, got, line, lines, configured, i, f, type, quoted, rule, p, s, first, ctrl, escaped, decoded, n, j, c) {
 					for (i = 1; i < 32; i++) ctrl[sprintf("x%02x", i)] = sprintf("%c", i)
 					ctrl["x7f"] = sprintf("%c", 127)
-					sorted_file = ENVIRON["SORTED"]
-					while ((got = (getline line < sorted_file)) > 0) {
-						if (RT != "\0") exit 2
-						generated++
-					}
-					if (got < 0 || close(sorted_file) != 0) exit 2
 					RS = "\n"
 					keep_file = ENVIRON["KEEP_RULES"]
-					while ((got = (getline line < keep_file)) > 0) lines[++total] = line
+					while ((got = (getline line < keep_file)) > 0) lines[++configured] = line
 					if (got < 0 || close(keep_file) != 0) exit 2
 					RS = "\0"
-					configured = total - generated
 					printf "" > ENVIRON["ANCESTOR_X"]
 					for (i = 1; i <= configured; i++) {
 						type = decode_action(lines[i])

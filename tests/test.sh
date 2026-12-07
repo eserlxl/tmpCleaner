@@ -626,11 +626,35 @@ if [ -n "\${AWK_SHIM_WALK_ROOTS:-}" ]; then
 		set -- "\$@" "\$arg"
 	done
 fi
-if [ -n "\${AWK_SHIM_SORTED:-}" ] && [ -n "\${SORTED:-}" ] && [ -n "\${CHECK:-}" ]; then
-	export SORTED="\$AWK_SHIM_SORTED"
+if [ -n "\${AWK_SHIM_KEEP_RULES:-}" ] && [ -n "\${CHECK:-}" ]; then
+	if [ -n "\${KEEP_RULES:-}" ]; then
+		export KEEP_RULES="\$AWK_SHIM_KEEP_RULES"
+	else
+		for arg do
+			shift
+			case "\$arg" in */keep-rules) arg=\$AWK_SHIM_KEEP_RULES ;; esac
+			set -- "\$@" "\$arg"
+		done
+	fi
 fi
-if [ -n "\${AWK_SHIM_KEEP_RULES:-}" ] && [ -n "\${KEEP_RULES:-}" ] && [ -n "\${CHECK:-}" ]; then
-	export KEEP_RULES="\$AWK_SHIM_KEEP_RULES"
+if [ -n "\${AWK_SHIM_CHECK_KEEP_LOG:-}" ] && [ -n "\${CHECK:-}" ]; then
+	keep_seen=
+	if [ -n "\${KEEP_RULES:-}" ]; then
+		keep_seen=\$KEEP_RULES
+	else
+		for arg do
+			case "\$arg" in */keep-rules) keep_seen=\$arg ;; esac
+		done
+	fi
+	if [ -n "\$keep_seen" ]; then
+		sorted_seen=
+		[ -z "\${SORTED:-}" ] || sorted_seen=env
+		for arg do
+			case "\$arg" in */sorted) sorted_seen=\${sorted_seen:+\$sorted_seen,}arg ;; esac
+		done
+		printf 'sorted=%s\n' "\$sorted_seen" >> "\$AWK_SHIM_CHECK_KEEP_LOG"
+		cat -- "\$keep_seen" >> "\$AWK_SHIM_CHECK_KEEP_LOG"
+	fi
 fi
 if [ -n "\${AWK_SHIM_MOUNTS:-}" ]; then
 	if [ -n "\${CHECK_PATH:-}" ]; then
@@ -708,6 +732,20 @@ if [ -n "\${AWK_SHIM_EXCL:-}" ] && [ -n "\${PROTECTED:-}" ]; then
 	for arg do
 		shift
 		case "\$arg" in */excl|*/excl-without) arg=\$AWK_SHIM_EXCL ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_KEEP_PROBE_RULES_RAW:-}" ] && [ -n "\${KEEP_RULES:-}" ] && [ -z "\${CHECK:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */rules-raw) arg=\$AWK_SHIM_KEEP_PROBE_RULES_RAW ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_KEEP_PROBE_EXCL:-}" ] && [ -n "\${KEEP_RULES:-}" ] && [ -z "\${CHECK:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */excl) arg=\$AWK_SHIM_KEEP_PROBE_EXCL ;; esac
 		set -- "\$@" "\$arg"
 	done
 fi
@@ -5412,7 +5450,6 @@ printf '%s' "$dir/fake-mnt" > "$cfg/check-mounts-trunc"
 printf '%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 > "$cfg/check-entries-trunc"
 printf '%s\0%s\0%s\0%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 "$dir/new.txt" "$dir/new.txt" 0 > "$cfg/check0-entries-trunc"
 printf '%s\0%s' "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir/zzz_fresh" > "$cfg/check-desc-trunc"
-printf '%s' "$dir/open a%b.txt" > "$cfg/check-sorted-trunc"
 printf '%s' "$dir/open a%b.txt" > "$cfg/check-inuse-trunc"
 printf '%s\0' "$dir/open a%b.txt" > "$cfg/check-holders-odd"
 printf '%s\0%s' "$dir/open a%b.txt" 1 > "$cfg/check-holders-trunc"
@@ -5420,9 +5457,9 @@ for check_fail_case in \
 	nested-dir nested-trunc check0-nested-dir check0-nested-trunc \
 	entries-dir entries-trunc check0-entries-dir check0-entries-trunc \
 	desc-dir desc-trunc judge-mounts-dir judge-mounts-trunc \
-	v0-sorted-dir v0-sorted-trunc \
+	v0-keep-rules-dir \
 	holders-dir holders-odd holders-trunc \
-	v1-sorted-dir v1-sorted-trunc keep-rules-dir inuse-dir inuse-trunc; do
+	keep-rules-dir inuse-dir inuse-trunc; do
 	status=0
 	case "$check_fail_case" in
 		nested-dir)
@@ -5465,11 +5502,8 @@ for check_fail_case in \
 		judge-mounts-trunc)
 			MOUNTINFO_SHIM_FILE=$cfg/check-mountinfo-sub AWK_SHIM_JUDGE_MOUNTS=$cfg/check-mounts-trunc TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/check-desc-dir" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
-		v0-sorted-dir)
-			AWK_SHIM_SORTED=$cfg TMPCLEANER_CONF=$conf \
-				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
-		v0-sorted-trunc)
-			AWK_SHIM_SORTED=$cfg/check-sorted-trunc TMPCLEANER_CONF=$conf \
+		v0-keep-rules-dir)
+			AWK_SHIM_KEEP_RULES=$cfg TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
 		holders-dir)
 			AWK_SHIM_HOLDERS=$cfg TMPCLEANER_CONF=$conf \
@@ -5480,12 +5514,6 @@ for check_fail_case in \
 		holders-trunc)
 			AWK_SHIM_HOLDERS=$cfg/check-holders-trunc TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/open a%b.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
-		v1-sorted-dir)
-			AWK_SHIM_SORTED=$cfg TMPCLEANER_CONF=$conf \
-				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
-		v1-sorted-trunc)
-			AWK_SHIM_SORTED=$cfg/check-sorted-trunc TMPCLEANER_CONF=$conf \
-				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
 		keep-rules-dir)
 			AWK_SHIM_KEEP_RULES=$cfg TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
@@ -5503,8 +5531,59 @@ for check_fail_case in \
 done
 rm -rf "$dir/check-desc-dir" "$cfg/check-mountinfo" "$cfg/check-mountinfo-sub" \
 	"$cfg/check-mounts-trunc" "$cfg/check-entries-trunc" "$cfg/check0-entries-trunc" \
-	"$cfg/check-desc-trunc" "$cfg/check-sorted-trunc" "$cfg/check-inuse-trunc" \
+	"$cfg/check-desc-trunc" "$cfg/check-inuse-trunc" \
 	"$cfg/check-holders-odd" "$cfg/check-holders-trunc"
+# keep-rules must hold only configured and imported exclusions, and neither
+# --check verdict awk pass may read $scratch/sorted.
+keep_only_root=$(mktemp -d "$dir/check-keep-only.XXXXXX")
+mkdir -p "$keep_only_root/overridden" "$keep_only_root/cfg-kept" "$keep_only_root/imp-kept" "$keep_only_root/gen-excl"
+touch "$keep_only_root/overridden/old" "$keep_only_root/cfg-kept/old" "$keep_only_root/imp-kept/old" "$keep_only_root/gen-excl/old"
+old "$keep_only_root/overridden/old" "$keep_only_root/cfg-kept/old" "$keep_only_root/imp-kept/old" "$keep_only_root/gen-excl/old"
+printf 'd %s - - - amM:12h\nx %s/overridden\nd %s/overridden - - - amM:12h\nx %s/cfg-kept\n' \
+	"$keep_only_root" "$keep_only_root" "$keep_only_root" "$keep_only_root" > "$cfg/keep-only.conf"
+printf '# /usr/lib/tmpfiles.d/keep-only.conf\nx %s/imp-kept\n' "$keep_only_root" > "$cfg/keep-only.cat"
+printf 'sorted=\nx %s/overridden\nx %s/cfg-kept\nx %s/imp-kept\n' \
+	"$keep_only_root" "$keep_only_root" "$keep_only_root" > "$cfg/keep-only.expected"
+for keep_only_case in v0-override v1-cfg v1-imp; do
+	rm -f "$cfg/keep-only.log" "$cfg/check.err"
+	status=0
+	case "$keep_only_case" in
+		v0-override)
+			target=$keep_only_root/overridden/old
+			expected_status=0
+			expected_out="would be removed: $target"
+			expected_err="tmpcleaner: note: $keep_only_root/overridden is excluded, but the cleanup rule for $keep_only_root/overridden still cleans it"
+			check_out=$(AWK_SHIM_CHECK_KEEP_LOG=$cfg/keep-only.log CAT_SHIM_OUT=$cfg/keep-only.cat \
+				TMPCLEANER_CONF=$cfg/keep-only.conf sh "$here/tmpcleaner" --check "$target" \
+				"--exclude-prefix=$keep_only_root/gen-excl" 2>"$cfg/check.err") || status=$?
+			;;
+		v1-cfg)
+			target=$keep_only_root/cfg-kept/old
+			expected_status=1
+			expected_out="kept: $target"
+			expected_err="tmpcleaner: kept by configuration rule: x $keep_only_root/cfg-kept"
+			check_out=$(AWK_SHIM_CHECK_KEEP_LOG=$cfg/keep-only.log CAT_SHIM_OUT=$cfg/keep-only.cat \
+				TMPCLEANER_CONF=$cfg/keep-only.conf sh "$here/tmpcleaner" --check "$target" \
+				"--exclude-prefix=$keep_only_root/gen-excl" 2>"$cfg/check.err") || status=$?
+			;;
+		v1-imp)
+			target=$keep_only_root/imp-kept/old
+			expected_status=1
+			expected_out="kept: $target"
+			expected_err=$(printf 'tmpcleaner: kept by configuration rule: x %s/imp-kept\ntmpcleaner: rule source: /usr/lib/tmpfiles.d/keep-only.conf' "$keep_only_root")
+			check_out=$(AWK_SHIM_CHECK_KEEP_LOG=$cfg/keep-only.log CAT_SHIM_OUT=$cfg/keep-only.cat \
+				TMPCLEANER_CONF=$cfg/keep-only.conf sh "$here/tmpcleaner" --check "$target" --with-sources \
+				"--exclude-prefix=$keep_only_root/gen-excl" 2>"$cfg/check.err") || status=$?
+			;;
+	esac
+	if [ "$status" -ne "$expected_status" ] || [ "$check_out" != "$expected_out" ] ||
+		[ "$(cat "$cfg/check.err")" != "$expected_err" ] ||
+		! cmp -s "$cfg/keep-only.expected" "$cfg/keep-only.log"; then
+		echo "FAIL: --check must read only configured/imported rules from keep-rules without SORTED ($keep_only_case)"
+		fail=1
+	fi
+done
+rm -rf "$keep_only_root" "$cfg/keep-only.conf" "$cfg/keep-only.cat" "$cfg/keep-only.expected" "$cfg/keep-only.log"
 # Broken and live leaf symlinks are judged by their own timestamps without disturbing atime.
 ln -s "$dir/missing-target" "$dir/broken-old.lnk"
 ln -s "$dir/old.txt" "$dir/live-old.lnk"
@@ -6228,7 +6307,8 @@ for prot_case in \
 	filter-mounts-dir filter-mounts-trunc \
 	filter-symlinks-dir filter-symlinks-trunc \
 	filter-include-dir filter-include-trunc \
-	filter-rules-raw-dir filter-excl-dir; do
+	filter-rules-raw-dir filter-excl-dir \
+	keep-probe-rules-raw-dir keep-probe-excl-dir; do
 	for prot_mode in real rules check dry; do
 		case "$prot_case:$prot_mode" in
 			filter-include-*:rules|filter-include-*:check) continue ;;
@@ -6252,6 +6332,8 @@ for prot_case in \
 			filter-include-trunc) set -- "AWK_SHIM_INCLUDE_PREFIXES=$cfg/prot-include-trunc" ;;
 			filter-rules-raw-dir) set -- "AWK_SHIM_RULES_RAW=$cfg" ;;
 			filter-excl-dir) set -- "AWK_SHIM_EXCL=$cfg" ;;
+			keep-probe-rules-raw-dir) set -- "AWK_SHIM_KEEP_PROBE_RULES_RAW=$cfg" ;;
+			keep-probe-excl-dir) set -- "AWK_SHIM_KEEP_PROBE_EXCL=$cfg" ;;
 		esac
 		rm -rf "$cfg/prot.clean" "$cfg/prot.out" "$cfg/prot.err" "$cfg/failure.prom" "$cfg/failure.lck"
 		status=0
