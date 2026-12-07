@@ -5433,6 +5433,23 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
 	fail=1
 fi
 status=0
+AWK_SHIM_MARKER=$cfg/check0-dir.awk TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 < /tmp \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || [ -e "$cfg/check0-dir.awk" ] ||
+	[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 cannot read stdin' ]; then
+	echo "FAIL: --check0 should exit 2 with empty stdout on directory stdin without invoking gawk"
+	fail=1
+fi
+rm -f "$cfg/check0-dir.awk"
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 0>/dev/null \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+	[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 cannot read stdin' ]; then
+	echo "FAIL: --check0 should exit 2 with empty stdout on unreadable stdin"
+	fail=1
+fi
+status=0
 printf '%s/unterminated' "$dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||

@@ -607,20 +607,32 @@ if [ "$#" -gt 0 ]; then
 	done
 fi
 if [ -n "$check0" ]; then
+	if [ -d /proc/self/fd/0 ]; then
+		echo "${err_tag}tmpcleaner: --check0 cannot read stdin" >&2
+		exit 2
+	fi
 	# Reject unterminated records and line breaks while the original NUL record boundaries are intact.
 	ERR_TAG=$err_tag LC_ALL=C gawk '
-		BEGIN { RS = "\0" }
-		RT != "\0" {
-			print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 stdin ends with an unterminated record" > "/dev/stderr"
-			exit 1
+		BEGIN {
+			RS = "\0"
+			while ((got = (getline record)) > 0) {
+				if (RT != "\0") {
+					print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 stdin ends with an unterminated record" > "/dev/stderr"
+					exit 1
+				}
+				if (record ~ /[\n\r]/) {
+					shown = record
+					gsub(/[\001-\037\177]/, "?", shown)
+					print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
+					exit 1
+				}
+				print record
+			}
+			if (got < 0 || ERRNO != "") {
+				print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 cannot read stdin" > "/dev/stderr"
+				exit 1
+			}
 		}
-		/[\n\r]/ {
-			shown = $0
-			gsub(/[\001-\037\177]/, "?", shown)
-			print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
-			exit 1
-		}
-		{ print }
 	' > "$scratch/check0-paths" || exit 2
 	check0_read=0
 	cached_parent=''
