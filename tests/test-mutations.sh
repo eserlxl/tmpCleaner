@@ -85,7 +85,7 @@ while IFS=$tab read -r name old new expect; do
 	total=$((total + 1))
 	cp -- "$workdir/tmpcleaner.orig" "$workdir/tmpcleaner"
 	replace_status=0
-	OLD=$old NEW=$new LC_ALL=C awk '
+	OLD=$old NEW=$new LC_ALL=C gawk '
 		BEGIN {
 			old = ENVIRON["OLD"]
 			rep = ENVIRON["NEW"]

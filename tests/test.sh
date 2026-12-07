@@ -50,7 +50,18 @@ done
 [ -n "$cfg" ] || { echo 'FAIL: cannot create executable temporary files for fixture tools'; exit 1; }
 conf=$cfg/conf
 shimdir=$cfg/bin
-mkdir "$shimdir"
+noawkdir=$cfg/no-awk
+mkdir "$shimdir" "$noawkdir"
+# Fail immediately if anything in the suite invokes bare awk instead of gawk.
+cat > "$noawkdir/awk" <<'SHIM'
+#!/bin/sh
+: > "${0%/awk}/called"
+echo 'non-GNU awk should not be invoked' >&2
+exit 1
+SHIM
+chmod +x "$noawkdir/awk"
+PATH=$noawkdir:$PATH
+export PATH
 
 # Run the package smoke test before installing the developer suite's PATH shims.
 if ! pkg_check_out=$(sh "$here/tests/check-package.sh" 2>&1) || [ "$pkg_check_out" != PASS ]; then
@@ -63,7 +74,7 @@ mkdir -p "$pkg_check_dir/tests"
 cp -- "$here/tests/check-package.sh" "$pkg_check_dir/tests/check-package.sh"
 cp -- "$here/tmpcleaner.conf" "$pkg_check_dir/tmpcleaner.conf"
 for pkg_case in exclude-in-options exclude-moved-to-options exclude-from0-missing exclude-in-top-options prefix-in-filters prefix-missing-from-options; do
-	if ! PKG_CASE=$pkg_case LC_ALL=C awk '
+	if ! PKG_CASE=$pkg_case LC_ALL=C gawk '
 		BEGIN { mode = ENVIRON["PKG_CASE"] }
 		mode == "exclude-in-options" && /^  --prefix=PATH / {
 			print
@@ -135,7 +146,7 @@ forget_pid() {
 	pids=$remaining_pids
 }
 
-awk '$1 == "d" { gsub(/[bcBC]/, "", $6) } { print }' "$here/tmpcleaner.conf" |
+gawk '$1 == "d" { gsub(/[bcBC]/, "", $6) } { print }' "$here/tmpcleaner.conf" |
 	sed "s#/tmp#$dir#" > "$conf"
 printf '%s' "$(cat "$conf")" > "$conf"
 
@@ -1099,7 +1110,7 @@ signal.pause()
 PY
 elif [ -n "$exe_pid" ]; then
 	# Keep the library mapping case on executable mounts without Python.
-	map_source=$(ldconfig -p 2>/dev/null | awk '/libm\.so\.6/ { print $NF; exit }')
+	map_source=$(ldconfig -p 2>/dev/null | gawk '/libm\.so\.6/ { print $NF; exit }')
 	cat > "$cfg/hold-map" <<'SH'
 #!/bin/sh
 LD_PRELOAD=$1 exec sleep infinity
@@ -1140,7 +1151,7 @@ if [ -n "$exe_pid" ] && unshare -rm true 2>/dev/null; then
 	mkdir -p "$dir/rootfs/bin" "$dir/rootfs/data"
 	cp /usr/bin/sleep /usr/bin/env "$dir/rootfs/bin"
 	ldd /usr/bin/sleep /usr/bin/env |
-		awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' |
+		gawk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' |
 		sort -u | while IFS= read -r lib; do
 			mkdir -p "$dir/rootfs$(dirname "$lib")"
 			cp "$lib" "$dir/rootfs$lib"
@@ -1309,7 +1320,7 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
 	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_value LC_ALL=C awk '
+	until TMPDIR_TEST_VALUE=$tmpdir_value LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
@@ -1368,14 +1379,14 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 	fi
 done
 # An unresolvable TMPDIR must not exceed the shell argument limit when quoted.
-tmpdir_overlong=$(awk 'BEGIN { printf "/tmp/"; for (i = 0; i < 40000; i++) printf "%c", 39 }')
+tmpdir_overlong=$(gawk 'BEGIN { printf "/tmp/"; for (i = 0; i < 40000; i++) printf "%c", 39 }')
 touch "$tmpdir_root/job/f"
 old "$tmpdir_root/job/f"
 (cd / && TMPDIR=$tmpdir_overlong exec sleep infinity) </dev/null >/dev/null 2>&1 &
 tmpdir_pid=$!
 pids="$pids $tmpdir_pid"
 waited=0
-until TMPDIR_TEST_VALUE=$tmpdir_overlong LC_ALL=C awk '
+until TMPDIR_TEST_VALUE=$tmpdir_overlong LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 	END { exit !found }
@@ -1414,7 +1425,7 @@ while [ "$tmpdir_count" -lt 50 ]; do
 	pids="$pids $tmpdir_pid"
 	tmpdir_long_pids="$tmpdir_long_pids $tmpdir_pid"
 	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_long LC_ALL=C awk '
+	until TMPDIR_TEST_VALUE=$tmpdir_long LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
@@ -1460,7 +1471,7 @@ if [ -n "$tmpdir_foreign" ]; then
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
 	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C awk '
+	until TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
@@ -1474,7 +1485,7 @@ if [ -n "$tmpdir_foreign" ]; then
 	done
 	if ! TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-default" ||
 		! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
-		! TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C awk '
+		! TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C gawk '
 			BEGIN { RS = "\0" }
 			$0 == ENVIRON["TMPDIR_TEST_VALUE"] {
 				if (FILENAME == ARGV[1]) baseline = 1
@@ -1493,7 +1504,7 @@ fi
 tmpdir_pid=$!
 pids="$pids $tmpdir_pid"
 waited=0
-until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C awk '
+until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 	END { exit !found }
@@ -1509,7 +1520,7 @@ if ! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid 
 	TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-default" ||
 	! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid + 1)) \
 		TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
-	! TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C awk '
+	! TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == ENVIRON["TMPDIR_TEST_VALUE"] {
 			if (FILENAME == ARGV[1]) baseline = 1
@@ -1637,7 +1648,7 @@ cat > "$cfg/atime-bin/unshare" <<'SHIM'
 exit 1
 SHIM
 chmod +x "$cfg/atime-bin/unshare"
-atime_mnt_id=$(LC_ALL=C awk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
+atime_mnt_id=$(LC_ALL=C gawk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
 if [ -z "$atime_mnt_id" ]; then
 	echo 'FAIL: cannot read /tmp mount ID from /proc/self/fdinfo/0'
 	fail=1
@@ -2163,7 +2174,7 @@ for mkfail in primary readonly; do
 	# Overlapping roots feed the snapshot sort duplicate records across spills.
 	mkdir "$fbdir/batch"
 	printf 'd %s - - - amM:12h\n' "$fbdir" "$fbdir/batch" > "$cfg/fb.conf"
-	awk -v dir="$fbdir/batch" 'BEGIN { for (i = 1; i <= 128; i++) printf "%s/%03d%c", dir, i, 0 }' > "$cfg/fb.expected"
+	gawk -v dir="$fbdir/batch" 'BEGIN { for (i = 1; i <= 128; i++) printf "%s/%03d%c", dir, i, 0 }' > "$cfg/fb.expected"
 	xargs -0 touch -d '13 hours ago' -- < "$cfg/fb.expected"
 	rm -f "$cfg/partial"
 	if ! (
@@ -2410,7 +2421,7 @@ status=0
 FIND_SHIM_FOREIGN_PATH=$raw_root/other-device TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
 	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-in-use0 > "$cfg/raw.out" 2> "$cfg/raw.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/raw.err" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
-	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root LC_ALL=C awk '
+	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == ENVIRON["RAW_OPEN"] { opened++ }
 		$0 == ENVIRON["RAW_CWD"] { cwd++ }
@@ -2426,7 +2437,7 @@ status=0
 FIND_SHIM_FOREIGN_PATH=$raw_root/other-device TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
 	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-holders0 > "$cfg/holders.out" 2> "$cfg/holders.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/holders.err" ] || [ -e "$cfg/raw.prom" ] || [ -e "$cfg/raw.clean" ] ||
-	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root RAW_PID=$raw_pid LC_ALL=C awk '
+	! RAW_OPEN=$raw_open RAW_CWD=$raw_cwd RAW_ROOT=$raw_root RAW_PID=$raw_pid LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		NR % 2 == 1 {
 			path = $0
@@ -2639,7 +2650,7 @@ C
 		if [ "$leader" = live ] || [ -n "$visible" ]; then
 			TMPCLEANER_CONF=$cfg/thread.conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/thread.holders" || fail=1
 			for entry in fd cwd shared; do
-				if ! LC_ALL=C awk -v target="$worker_root/$entry" -v pid="$group_pid" '
+				if ! LC_ALL=C gawk -v target="$worker_root/$entry" -v pid="$group_pid" '
 					BEGIN { RS = "\0" }
 					NR % 2 { path = $0; next }
 					path == target { count++; if ($0 != pid) bad = 1 }
@@ -2751,7 +2762,7 @@ rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
 # Service runs keep scratch under RUNTIME_DIRECTORY without changing %T exclusions,
 # while manual callers retain their explicit TMPDIR behavior.
 has_scratch_under() {
-	SCRATCH_PREFIX=$1 LC_ALL=C awk '
+	SCRATCH_PREFIX=$1 LC_ALL=C gawk '
 		BEGIN { prefix = "x \"" ENVIRON["SCRATCH_PREFIX"] "/" }
 		index($0, prefix) == 1 && substr($0, length($0)) == "\"" {
 			tail = substr($0, length(prefix) + 1, length($0) - length(prefix) - 1)
@@ -2777,7 +2788,7 @@ printf '%s\n' "$rt_rule" > "$cfg/rt.cat"
 rt_preview=$(env -u TMPDIR -u TEMP -u TMP -u RUNTIME_DIRECTORY CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
 	sh "$here/tmpcleaner" --dry-run 2>&1) || fail=1
 if printf '%s\n' "$rt_preview" | grep -Fq "\"$rt_root/job\"" ||
-	! printf '%s\n' "$rt_preview" | TARGET="$rt_root/sibling" LC_ALL=C awk '
+	! printf '%s\n' "$rt_preview" | TARGET="$rt_root/sibling" LC_ALL=C gawk '
 		$0 == "Would remove \"" ENVIRON["TARGET"] "\"" || $0 == "Would remove file \"" ENVIRON["TARGET"] "\"" { found = 1; exit }
 		END { exit !found }
 	'; then
@@ -3372,7 +3383,7 @@ TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf sh "$here/tmpcleane
 	> "$cfg/removable.out" 2> "$cfg/removable.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$cfg/removable.prom" ] ||
 	[ ! -e "$dir/old.txt" ] || [ ! -d "$dir/olddir" ] ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		$0 == d "/olddir" { old_dir++ }
@@ -3389,7 +3400,7 @@ status=0
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 "--exclude-prefix=$dir/olddir" \
 	> "$cfg/removable-excl.out" 2> "$cfg/removable-excl.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		$0 == d "/olddir" || index($0, d "/olddir/") == 1 { excluded++ }
@@ -3405,7 +3416,7 @@ FIND_SHIM_CHECK_LOG=$cfg/removable-prefix.walks TMPCLEANER_CONF=$cfg/removable-p
 	> "$cfg/removable-prefix.out" 2> "$cfg/removable-prefix.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -e "$dir/olddir/f" ] ||
 	! grep -Fxq "$dir/olddir" "$cfg/removable-prefix.walks" || grep -Fxq "$dir" "$cfg/removable-prefix.walks" ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/olddir/f" { old_dir_file++ }
 		$0 != d "/olddir" && index($0, d "/olddir/") != 1 { outside++ }
@@ -3419,7 +3430,7 @@ status=0
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 "--exclude-from0=$cfg/removable.from0" \
 	> "$cfg/removable-from0.out" 2> "$cfg/removable-from0.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ ! -d "$dir/olddir" ] || [ ! -e "$dir/olddir/f" ] ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { excluded++ }
 		$0 == d "/olddir" { old_dir++ }
@@ -3450,7 +3461,7 @@ done
 status=0
 CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-73.out" 2> "$cfg/removable-73.err" || status=$?
 if [ "$status" -ne 73 ] || ! grep -Fq 'tmpcleaner: warning: --print-removable0 is advisory' "$cfg/removable-73.err" ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		END { exit !(old_file == 1) }
@@ -3488,7 +3499,7 @@ status=0
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-forge.out" 2> "$cfg/removable-forge.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/new.txt" ] ||
 	! grep -Fq 'skipped' "$cfg/removable-forge.err" ||
-	! DIR=$dir LC_ALL=C awk '
+	! DIR=$dir LC_ALL=C gawk '
 		BEGIN { RS = "\0"; d = ENVIRON["DIR"] }
 		$0 == d "/old.txt" { old_file++ }
 		$0 == d "/new.txt" { forged++ }
@@ -3708,7 +3719,7 @@ ctrl_top=
 # The breakdown config keeps no x rules, so count its own closed preview lines under $dir.
 # Announced directories that keep an entry are left out, as the summary counts them.
 summary_dirs=$(printf '%s\n' "$breakdown_out" | sed -n 's/^tmpcleaner: would remove [0-9]* files and \([0-9]*\) directories .*/\1/p')
-dir_count=$(printf '%s\n' "$breakdown_out" | awk -v p="$dir/" -v dirs="${summary_dirs:-0}" '
+dir_count=$(printf '%s\n' "$breakdown_out" | gawk -v p="$dir/" -v dirs="${summary_dirs:-0}" '
 	/"$/ && index($0, "Would remove \"" p) == 1 { n++ }
 	END { print n + dirs }')
 if [ "$(printf '%s\n' "$breakdown_out" | grep -c '^tmpcleaner: would remove')" -ne 1 ] || [ "$dir_count" -le 2 ] ||
@@ -3727,7 +3738,7 @@ status=0
 suggest_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_awkward_escaped=$(printf '%s' "$suggest_awkward" | sed -e 's/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
 # ENVIRON, not -v: -v would decode the backslashes the escaped rule must keep.
-suggest_filtered=$(printf '%s\n' "$suggest_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped K=$suggest_kept awk '
+suggest_filtered=$(printf '%s\n' "$suggest_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped K=$suggest_kept gawk '
 	BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"]; k = ENVIRON["K"] }
 	index($0, k) ||
 	$0 == "# 3 entries would be removed under " p || $0 == "x \"" p "\"" ||
@@ -3745,7 +3756,7 @@ printf '%s\0' "$suggest_plain" > "$cfg/suggest.from0"
 for suggest_filter in "--exclude-prefix=$suggest_plain" "--exclude-from0=$cfg/suggest.from0"; do
 	status=0
 	suggest_filter_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions "$suggest_filter" 2>"$cfg/suggest.err") || status=$?
-	suggest_filtered=$(printf '%s\n' "$suggest_filter_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped awk '
+	suggest_filtered=$(printf '%s\n' "$suggest_filter_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped gawk '
 		BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"] }
 		index($0, p) || $0 == "# 2 entries would be removed under " a || $0 == "x \"" ae "\"" { print }')
 	if [ "$status" -ne 0 ] || [ -s "$cfg/suggest.err" ] || [ -e "$cfg/suggest.prom" ] ||
@@ -4425,7 +4436,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	echo 'FAIL: --check should treat dash-aged x as an unaged exclusion in override notes'
 	fail=1
 fi
-override_backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+override_backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
 if [ "$override_backend_major" -ge 262 ]; then
 	for owner_type in d D v q Q; do
 		printf '%s %s - - - amM:12h\nx %s/keep\nX %s/keep/nested\n' \
@@ -4653,7 +4664,7 @@ ln -s "$scope_outside/sentinel" "$check_root/out-link"
 ln -s "$check_root/mnt/sub" "$check_root/mnt-link"
 touch -h -d '13 hours ago' "$check_root/job-link" "$check_root/job-dangling" "$check_root/keep/sublink"
 {
-	LC_ALL=C awk '
+	LC_ALL=C gawk '
 		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
 		$1 == id { print; exit }
 	' /proc/self/mountinfo < /tmp
@@ -5046,7 +5057,7 @@ ln -s "$check_root/box" "$check_root/r-link"
 ln -s "$check_root/missing" "$check_root/r-dangling"
 ln -s "$check_root/box" "$check_root/r-fresh"
 touch -h -d '13 hours ago' "$check_root/r-link" "$check_root/r-dangling"
-check_backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+check_backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
 if [ "$check_backend_major" -ge 262 ]; then
 	r_sym_probe_status=0
 	printf 'r %s/r-link - - - mM:1h\n' "$check_root" |
@@ -5682,7 +5693,7 @@ for stdin_mode in --print-rules --print-removable0 --suggest-exclusions --check 
 			printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --print-removable0 --exclude-from0=- \
 				> "$cfg/from0-removable.out" 2> "$cfg/from0-removable.err" || status=$?
 			if [ "$status" -ne 0 ] || [ ! -e "$from0/plain" ] || [ ! -e "$from0/gone" ] ||
-				! FROM0=$from0 LC_ALL=C awk '
+				! FROM0=$from0 LC_ALL=C gawk '
 					BEGIN { RS = "\0"; d = ENVIRON["FROM0"] }
 					$0 == d "/plain" { excluded++ }
 					$0 == d "/gone" { gone++ }
@@ -6185,9 +6196,10 @@ if [ "$status" -ne 0 ] || [ -e "$escape_tools/called" ] ||
 	fail=1
 fi
 rm -rf "$escape_root" "$escape_tools" "$cfg/escape-direct.conf" "$cfg/escape-direct.out" "$cfg/escape-direct.err"
-# tmpcleaner, staged make install, and tests/check-package.sh rely on GNU awk
-# behavior and must invoke gawk explicitly even when awk on PATH is not GNU awk,
-# including inside the generated atime_walk helper.
+# tmpcleaner, staged make install, tests/check-package.sh, and
+# tests/test-mutations.sh rely on GNU awk behavior and must invoke gawk
+# explicitly even when awk on PATH is not GNU awk, including inside the
+# generated atime_walk helper.
 gawk_root=$(mktemp -d "$dir/gawk-explicit.XXXXXX")
 gawk_tools=$cfg/gawk-tools
 mkdir "$gawk_tools"
@@ -6327,10 +6339,46 @@ if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-expli
 	echo 'FAIL: tests/check-package.sh must invoke gawk explicitly when awk on PATH fails'
 	fail=1
 fi
-rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
+gawk_mut=$cfg/gawk-mut
+mkdir -p "$gawk_mut/tests"
+cp -- "$here/tests/test-mutations.sh" "$gawk_mut/tests/test-mutations.sh"
+cat > "$gawk_mut/tmpcleaner" <<'MUTSRC'
+escape_x_rules '\n' "$2" > "$3" || return 1
+MUTSRC
+cat > "$gawk_mut/tests/test.sh" <<'MUTTEST'
+#!/bin/sh
+set -eu
+if [ "${TMPCLEANER_MUTATING:-0}" = 1 ]; then
+	if grep -Fxq 'escape_x_rules '\''\n'\'' "$2" > "$3" || :' tmpcleaner; then
+		echo 'FAIL: a failed exclusion escape must stop'
+		exit 1
+	fi
+	exit 0
+fi
+grep -Fxq 'escape_x_rules '\''\n'\'' "$2" > "$3" || return 1' tmpcleaner
+MUTTEST
+cat > "$gawk_tools/git" <<'SHIM'
+#!/bin/sh
+[ "$*" = 'ls-files -z' ] || exit 2
+printf 'tmpcleaner\0tests/test.sh\0'
+SHIM
+chmod +x "$gawk_tools/git"
+rm -f "$gawk_tools/called"
+status=0
+PATH="$gawk_tools:$PATH" GAWK_ONLY_MARKER=$gawk_tools/called AWK_SHIM_MARKER=$cfg/gawk-explicit.mut \
+	sh "$gawk_mut/tests/test-mutations.sh" escape-fail-closed \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-explicit.mut" ] ||
+	[ -s "$cfg/gawk-explicit.err" ] ||
+	! grep -Fxq 'KILLED escape-fail-closed: FAIL: a failed exclusion escape must stop' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'summary: 1/1 killed, 0 survived, 0 errors' "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: tests/test-mutations.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$gawk_mut" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
 	"$cfg/gawk-explicit.from0" "$cfg/gawk-explicit.out" "$cfg/gawk-explicit.err" \
 	"$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.gawk" "$cfg/gawk-explicit.prom" \
-	"$cfg/gawk-explicit.make" "$cfg/gawk-explicit.pkg"
+	"$cfg/gawk-explicit.make" "$cfg/gawk-explicit.pkg" "$cfg/gawk-explicit.mut"
 # An XSI echo (dash, busybox ash) expands backslash escapes, which would undo
 # that masking: bash with xpg_echo behaves the same way.
 if command -v bash > /dev/null 2>&1; then
@@ -6872,10 +6920,10 @@ literal_dir=$marker_top/job-free/literal
 mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$special_job/cache" \
 	"$marker_top/job-kept/literal" "$literal_dir"
 touch "$marker_top/job-kept/.tmpcleaner-keep"
-backend_major=$(systemd-tmpfiles --version | awk 'NR == 1 { print $2 + 0 }')
+backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
 # Use the documented one-hour owner and seven-day X on the fixture paths.
-owner_age=$(awk '$1 == "d" && $2 == "/tmp/jobs" { print $6 }' "$here/docs/configuration.md")
-x_age=$(awk '$1 == "X" && $2 == "/tmp/jobs/cache" { print $6 }' "$here/docs/configuration.md")
+owner_age=$(gawk '$1 == "d" && $2 == "/tmp/jobs" { print $6 }' "$here/docs/configuration.md")
+x_age=$(gawk '$1 == "X" && $2 == "/tmp/jobs/cache" { print $6 }' "$here/docs/configuration.md")
 for rule in 'x mM:0' 'X -' "X $x_age"; do
 	rule_type=${rule%% *}
 	age=${rule#* }
@@ -7501,7 +7549,7 @@ fi
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.walks TMPCLEANER_CONF=$cfg/mount.conf \
 	sh "$here/tmpcleaner" --print-markers0 > "$cfg/mount.out" 2> "$cfg/mount.err" ||
 	! grep -Fzxq "$marker_sibling" "$cfg/mount.out" || grep -Fzxq "$marker_mount" "$cfg/mount.out" ||
-	! ESCAPED=$escaped_mount LC_ALL=C awk 'BEGIN { RS = "\0" } $0 == ENVIRON["ESCAPED"] { exit 1 }' "$cfg/mount.out" ||
+	! ESCAPED=$escaped_mount LC_ALL=C gawk 'BEGIN { RS = "\0" } $0 == ENVIRON["ESCAPED"] { exit 1 }' "$cfg/mount.out" ||
 	grep -Fq "$marker_mount/deep/.tmpcleaner-keep" "$cfg/mount.err"; then
 	echo 'FAIL: marker walks must skip literal nested directories and file mountpoints'
 	fail=1
@@ -7552,7 +7600,7 @@ old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_si
 chmod 111 "$nested_sim/submount/priv"
 chmod 000 "$nested_sim/submount/locked"
 printf 'd %s - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
-awk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; next } { print }' \
+gawk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; next } { print }' \
 	/proc/self/mountinfo > "$cfg/mount.nested"
 touch "$nested_tree/.tmpcleaner-keep"
 printf '999 1 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$nested_tree" >> "$cfg/mount.nested"
@@ -8523,7 +8571,7 @@ start_tmpdir_verify_worker() {
 	pids="$pids $verify_worker"
 	verify_task=/proc/$verify_worker/task/$verify_worker
 	tries=0
-	until TMPDIR_TEST_VALUE=$1 LC_ALL=C awk '
+	until TMPDIR_TEST_VALUE=$1 LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
@@ -9017,7 +9065,7 @@ rm -rf "$scan_root" "$cfg/scan-age.prom"
 # JSON completion records are exact single-line objects, with no prose summary.
 summary_ok() {
 	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}' "$@")
-	LC_ALL=C awk -v expected="$expected" '
+	LC_ALL=C gawk -v expected="$expected" '
 		/^[{]/ { records++; if ($0 != expected) bad = 1 }
 		/^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run/ { bad = 1 }
 		END { exit (records != 1 || bad) }
@@ -9888,7 +9936,7 @@ for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 		TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
 		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 	if [ "${duration_case#*:}" = 0 ]; then
-		success_ts=$(LC_ALL=C awk '$1 == "tmpcleaner_last_success_timestamp_seconds" { print $2 }' "$cfg/duration.prom")
+		success_ts=$(LC_ALL=C gawk '$1 == "tmpcleaner_last_success_timestamp_seconds" { print $2 }' "$cfg/duration.prom")
 		expected_success=${duration_case%:*}
 	else
 		expected_success=$success_ts
@@ -9897,7 +9945,7 @@ for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 		! grep -Fxq "tmpcleaner_last_run_timestamp_seconds ${duration_case%:*}" "$cfg/duration.prom" ||
 		! grep -Fxq "tmpcleaner_last_success_timestamp_seconds $expected_success" "$cfg/duration.prom" ||
 		! grep -Fxq "tmpcleaner_last_exit_status ${duration_case#*:}" "$cfg/duration.prom" ||
-		! LC_ALL=C awk '$1 == "tmpcleaner_last_run_duration_seconds" { found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/ || $2 + 0 < 0.20) exit 1 } END { if (found != 1) exit 1 }' "$cfg/duration.prom"; then
+		! LC_ALL=C gawk '$1 == "tmpcleaner_last_run_duration_seconds" { found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/ || $2 + 0 < 0.20) exit 1 } END { if (found != 1) exit 1 }' "$cfg/duration.prom"; then
 		echo 'FAIL: run duration must cover backend delay independently of wall-clock changes'
 		fail=1
 	fi
@@ -10077,13 +10125,17 @@ if [ "$status" -ne 0 ] || [ -e "$size_root/olddir/f" ] || [ -e "$cfg/find.fprint
 	fail=1
 fi
 rm -rf "$size_root" "$cfg/size.conf" "$cfg/find.fprintf"
+if [ -e "$noawkdir/called" ]; then
+	echo 'FAIL: tests/test.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
 [ "$fail" = 0 ] || exit 1
 
 run_log=$(env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_LIST=1 TMPCLEANER_METRICS="$cfg/metrics.prom" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
 
 fail=0
 expected_files=$((6 + bind_running + sock_running))
-run_ts=$(LC_ALL=C awk '$1 == "tmpcleaner_last_run_timestamp_seconds" { print $2 }' "$cfg/metrics.prom" 2>/dev/null || :)
+run_ts=$(LC_ALL=C gawk '$1 == "tmpcleaner_last_run_timestamp_seconds" { print $2 }' "$cfg/metrics.prom" 2>/dev/null || :)
 if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_files Number of files removed in the last run.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_removed_files gauge' "$cfg/metrics.prom" &&
@@ -10200,7 +10252,7 @@ done
 rm -f "$cfg/summary.err"
 top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
 top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
-ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C awk '
+ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C gawk '
 	BEGIN { for (i = 1; i < 32; i++) esc[sprintf("%c", i)] = sprintf("\\x%02x", i); esc[sprintf("%c", 127)] = "\\x7f" }
 	{
 		for (i = 1; i <= length($0); i++) {
@@ -10469,7 +10521,7 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/marker.inuse"
-if JOB=$dir/job TOP=$marker_top LC_ALL=C awk '
+if JOB=$dir/job TOP=$marker_top LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	$0 == ENVIRON["JOB"] || index($0, ENVIRON["JOB"] "/") == 1 ||
 	$0 == ENVIRON["TOP"] || index($0, ENVIRON["TOP"] "/") == 1 { found = 1 }
@@ -10483,7 +10535,7 @@ TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-export.prom \
 	sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] || [ -e "$cfg/marker-export.prom" ] ||
 	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$ctrl_job/old" ] || [ ! -e "$dir/symlink-job/old" ] ||
-	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C awk '
+	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		prev != "" && $0 <= prev { bad = 1 }
 		{ prev = $0 }
@@ -10548,7 +10600,7 @@ rm -rf "$cfg/marker-sort-bin"
 status=0
 TMPCLEANER_CONF=$cfg/marker-sort.conf TMPCLEANER_METRICS=$cfg/marker-sort-ok.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
-marked_sort_ok=$(LC_ALL=C awk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-sort-ok.prom" 2>/dev/null || :)
+marked_sort_ok=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-sort-ok.prom" 2>/dev/null || :)
 case "$marked_sort_ok" in ''|*[!0-9]*) marked_sort_ok=-1 ;; esac
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$marked_sort_ok" -lt 3 ] ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-ok.prom" ||
@@ -10645,7 +10697,7 @@ TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] ||
 	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ] ||
-	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C awk '
+	! JOB=$dir/job TOP=$marker_top CTRL=$ctrl_job SYM=$dir/symlink-job LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == ENVIRON["TOP"] { top++ }
 		$0 == ENVIRON["JOB"] || $0 == ENVIRON["CTRL"] || $0 == ENVIRON["SYM"] { bad = 1 }
@@ -11125,7 +11177,7 @@ touch "$suggest_awkward/old"
 old "$suggest_awkward/old" "$suggest_awkward"
 printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\n' > "$cfg/rulekeep-suggest.conf"
 suggest_rule=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --suggest-exclusions |
-	A=$suggest_awkward LC_ALL=C awk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
+	A=$suggest_awkward LC_ALL=C gawk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
 printf '%s\n' "$suggest_rule" >> "$cfg/rulekeep-suggest.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --check "$suggest_awkward/old" 2>"$cfg/check.err") || status=$?
@@ -11165,7 +11217,7 @@ printf 'x %%T/%s/temp-dir\nx %s/rulekeep/spec/boot-%%b-*\n' \
 	"$spec_rel" "$dir" > "$spec_pkg_source"
 bracket_suggest=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_ROOT="$spec_pkg_root" TMPCLEANER_CONF="$cfg/rulekeep-spec.conf" \
 	sh "$here/tmpcleaner" --suggest-exclusions |
-	A="$dir/rulekeep/spec/right]bracket" LC_ALL=C awk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
+	A="$dir/rulekeep/spec/right]bracket" LC_ALL=C gawk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
 if [ "$bracket_suggest" != "x \"$dir/rulekeep/spec/right]bracket\"" ]; then
 	echo 'FAIL: --suggest-exclusions must emit an unescaped lone ] exclusion rule'
 	fail=1
@@ -11247,8 +11299,8 @@ if [ "$status" -ne 0 ] || [ -e "$dir/job/old" ] || [ -e "$marker_top/old" ] || [
 	echo 'FAIL: removing .tmpcleaner-keep must let the next run remove the aged files'
 	fail=1
 fi
-marked_with=$(LC_ALL=C awk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-with.prom" 2>/dev/null || :)
-marked_without=$(LC_ALL=C awk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-without.prom" 2>/dev/null || :)
+marked_with=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-with.prom" 2>/dev/null || :)
+marked_without=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-without.prom" 2>/dev/null || :)
 case "$marked_with" in ''|*[!0-9]*) marked_with=-1 ;; esac
 case "$marked_without" in ''|*[!0-9]*) marked_without=-1 ;; esac
 if [ "$((marked_with - marked_without))" -ne 3 ]; then
@@ -11857,7 +11909,7 @@ for rel_case in dot subdir symlink symlink-removed; do
 	if [ "$status" -ne 0 ] || [ -s "$cfg/scratch.err" ] ||
 		! has_scratch_under "$expected_lexical" < "$cfg/scratch.rules" ||
 		! has_scratch_under "$scratch_dir" < "$cfg/scratch.rules" ||
-		! LC_ALL=C awk '
+		! LC_ALL=C gawk '
 			/^[[:space:]]*[xX][[:space:]]/ {
 				line = $0
 				sub(/^[[:space:]]*[xX][[:space:]]+/, "", line)
@@ -11876,7 +11928,7 @@ for rel_case in dot subdir symlink symlink-removed; do
 		if [ "$status" -ne 0 ] ||
 			{ [ "$inv_opt" != --print-removable0 ] && [ -s "$cfg/scratch.err" ]; } ||
 			{ [ "$inv_opt" = --print-removable0 ] && { grep -Fq "$scratch_dir/" "$cfg/scratch.err" || grep -Fq "$expected_lexical/" "$cfg/scratch.err"; }; } ||
-			! INV_OPT=$inv_opt REL_CASE=$rel_case PHYS=$scratch_dir LEX=$expected_lexical SIBLING=$dir3/f LC_ALL=C awk '
+			! INV_OPT=$inv_opt REL_CASE=$rel_case PHYS=$scratch_dir LEX=$expected_lexical SIBLING=$dir3/f LC_ALL=C gawk '
 				BEGIN {
 					RS = "\0"
 					opt = ENVIRON["INV_OPT"]
@@ -12303,7 +12355,7 @@ rm -rf "$alias_deep_root" "$cfg/alias-deep.conf" "$cfg/alias-deep.rules" "$cfg/a
 dir2=$(mktemp -d /tmp/tmpcleaner-test.XXXXXX)
 conf2=$cfg/conf2
 
-awk '$1 == "d" { sub(/B/, "", $6) } { print }' "$here/tmpcleaner.conf" |
+gawk '$1 == "d" { sub(/B/, "", $6) } { print }' "$here/tmpcleaner.conf" |
 	sed "s#/tmp#$dir2#" > "$conf2"
 mkdir "$dir2/extracted-dir"
 touch "$dir2/extracted.txt"
@@ -13278,7 +13330,7 @@ fi
 # post_install text lives in aur/linux-tmpcleaner.install and is printed verbatim.
 # Its commands should match the AUR installation example.
 timer_unit=$(basename "$here/tmpcleaner.timer")
-install_steps=$(awk '
+install_steps=$(gawk '
 	/^```sh$/ { block = ""; in_sh = 1; next }
 	in_sh && /^```$/ {
 		if (block ~ /--suggest-exclusions/) { printf "%s", block; exit }
@@ -13287,7 +13339,7 @@ install_steps=$(awk '
 	in_sh { block = block $0 "\n" }
 ' "$here/docs/installation.md")
 install_status=0
-install_out=$(awk '
+install_out=$(gawk '
 	/^post_install\(\)/ { post = 1; next }
 	post && /cat <<\047AURGEN_MESSAGES\047/ { msgs = 1; next }
 	msgs && /^AURGEN_MESSAGES$/ { exit }
@@ -13463,13 +13515,13 @@ install_hook_root="$cfg/aur install=hook"
 		packaged-exec-quoted packaged-exec-unquoted custom-exec; do
 		case "$hook_bad_svc" in
 			crlf-all)
-				awk '{ printf "%s\r\n", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+				gawk '{ printf "%s\r\n", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
 			crlf-exec-quoted)
-				awk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+				gawk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
 			crlf-exec-legacy)
-				awk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-legacy.service" > "$src_service" ;;
+				gawk '/^ExecStart=/ { printf "%s\r\n", $0; next } { print }' "$hook_fixtures/src-legacy.service" > "$src_service" ;;
 			no-trailing-nl)
-				awk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
+				gawk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/src-quoted.service" > "$src_service" ;;
 			extra-blank-line)
 				{ cat -- "$hook_fixtures/src-quoted.service"; printf '\n'; } > "$src_service" ;;
 			extra-override-lines)
@@ -13497,7 +13549,7 @@ install_hook_root="$cfg/aur install=hook"
 	done
 
 	# Symmetric RT != eol check: packaged service without final newline vs installed with final newline.
-	awk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/pkg-quoted.service" > "$pkg_service"
+	gawk 'NR > 1 { printf "\n" } { printf "%s", $0 }' "$hook_fixtures/pkg-quoted.service" > "$pkg_service"
 	cp -- "$hook_fixtures/src-quoted.service" "$src_service"
 	if run_hook_match /etc/systemd/system/tmpcleaner.service 2> "$hook_err" || [ -s "$hook_err" ]; then
 		echo 'FAIL: matches_source_install must reject service when packaged unit lacks final newline and installed has one'
@@ -13628,7 +13680,7 @@ rm -rf -- "$install_hook_root"
 # pre_remove text should match the systemctl commands in the AUR uninstall snippet.
 service_unit=$(basename "$here/tmpcleaner.service")
 uninstall_status=0
-uninstall_steps=$(LC_ALL=C awk '
+uninstall_steps=$(LC_ALL=C gawk '
 	!in_sh && /^## / { in_uninstall = ($0 == "## Uninstall"); in_aur = 0; next }
 	!in_sh && in_uninstall && /^### / { in_aur = ($0 == "### Arch Linux (AUR)"); next }
 	!in_sh && in_aur && /^```sh$/ { in_sh = 1; found = 1; next }
@@ -13654,7 +13706,7 @@ uninstall_cmds_expected=$(printf '%s\n' \
 	"sudo systemctl stop $timer_unit" \
 	"sudo systemctl stop $service_unit")
 pre_remove_status=0
-pre_remove_out=$(LC_ALL=C awk '
+pre_remove_out=$(LC_ALL=C gawk '
 	/^pre_remove\(\)/ { pre = 1; next }
 	pre && !msgs && /^}/ { exit }
 	pre && !msgs && /cat <<\047AURGEN_MESSAGES\047/ { msgs = 1; next }
@@ -13724,7 +13776,7 @@ grep -Fxq "    - 'systemd>=256'" "$here/aur/aurgen.install.yaml" || {
 	fail=1
 }
 
-timer_triggers=$(awk '
+timer_triggers=$(gawk '
 	/^\[Timer\]$/ { timer = 1; next }
 	timer && (/^```$/ || /^\[/) { exit }
 	timer && /^On/ { print }
@@ -13739,7 +13791,7 @@ fi
 # resolve relative to the containing file's directory, and no doc carries a
 # local-environment path prefix.
 check_doc_links() {
-	LC_ALL=C awk '
+	LC_ALL=C gawk '
 function slug(s,    out) {
 	out = tolower(s)
 	gsub(/[^a-z0-9_ -]/, "", out)
@@ -13821,7 +13873,7 @@ check_doc_links "$doc_readme" || fail=1
 # Every mutation anchor in tests/test-mutations.sh must match tmpcleaner
 # exactly once so refactoring tmpcleaner cannot silently break the driver.
 check_mutation_anchors() {
-	MUTATIONS=$1 TARGET=$2 LC_ALL=C awk '
+	MUTATIONS=$1 TARGET=$2 LC_ALL=C gawk '
 BEGIN {
 	mutations = ENVIRON["MUTATIONS"]
 	target = ENVIRON["TARGET"]
@@ -13927,5 +13979,9 @@ if mut_out=$(check_mutation_anchors "$mut_dir/empty.sh" "$mut_dir/target") ||
 	fail=1
 fi
 
+if [ -e "$noawkdir/called" ]; then
+	echo 'FAIL: tests/test.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"
