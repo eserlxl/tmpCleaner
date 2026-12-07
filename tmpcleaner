@@ -3254,6 +3254,16 @@ function fragments(path, lines, n, i, prefix) {
 	forged[lines[n] "\""] = 1
 	forged[lines[n] "\"."] = 1
 }
+function record_refused(line, m, path) {
+	if (!match(line, /^Detected unsafe path transition (.*\(owned by [^)]+\) )?during canonicalization of (.+)\.$/, m) &&
+		!match(line, /^Detected unsafe path transition .* during canonicalization of (.+)\.$/, m)) return 0
+	path = (2 in m) ? m[2] : m[1]
+	if (substr(path, 1, 1) != "/") path = "/" path
+	gsub(/\/+/, "/", path)
+	if (path != "/") sub(/\/$/, "", path)
+	if ((path == "/tmp" || index(path, "/tmp/") == 1) && path !~ /\/\.\.?($|\/)/) refused[path] = 1
+	return 1
+}
 BEGIN {
 	RS = "\0"
 	suggesting = (mode == "--suggest-exclusions")
@@ -3268,9 +3278,16 @@ FILENAME == ARGV[1] || FILENAME == ARGV[2] {
 	next
 }
 # Each line of a removal message has info priority, including lines inside a name.
-suggesting && match($0, /^<([0-9]+)>/, priority) {
-	if (priority[1] % 8 != 6) next
-	$0 = substr($0, RLENGTH + 1)
+suggesting {
+	if (match($0, /^<([0-9]+)>/, priority)) {
+		$0 = substr($0, RLENGTH + 1)
+		if (priority[1] % 8 != 6) {
+			if (!($0 in forged)) record_refused($0)
+			next
+		}
+	} else if (!($0 in forged) && record_refused($0)) {
+		next
+	}
 }
 $0 in forged {
 	if (!suggesting || parse_removal($0, entry)) skipped++
@@ -3521,7 +3538,15 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 		return ""
 	}
-	function suggest(key, size, paths, n, i, ordered, path, rule, valid, nvalid, parent, child, tail, tlen, lex, added) {
+	function refused_root(path, cur) {
+		if (!length(refused)) return 0
+		cur = path
+		do {
+			if (cur in refused) return 1
+		} while (sub(/\/[^/]*$/, "", cur) && cur != "")
+		return 0
+	}
+	function suggest(key, size, paths, n, i, ordered, path, rule, warned, valid, nvalid, parent, child, tail, tlen, lex, added) {
 		if (index(key, "/tmp/") != 1 || key ~ /\/\/|\/$|\/\.\.?($|\/)/ || on_mount(key)) return
 		n = asorti(paths, ordered)
 		nvalid = 0
@@ -3533,12 +3558,15 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		if (!nvalid) return
 		if (key in direct) {
 			n = asorti(direct[key], ordered)
+			warned = 0
 			for (i = 1; i <= n; i++) {
+				if (refused_root(ordered[i])) continue
 				rule = direct[key][ordered[i]]
 				gsub(/[\001-\037\177]/, "?", rule)
 				print ENVIRON["WARN_TAG"] "tmpcleaner: an x rule cannot protect this entry. Edit its cleanup rule (" rule ")." > "/dev/stderr"
+				warned = 1
 			}
-			return
+			if (warned) return
 		}
 		# The first ancestor that cleans its children determines which x rule will keep them.
 		# Keep counts deduplicated by stable pathname while collecting every lexical spelling
