@@ -4210,7 +4210,7 @@ old "$argdir/old.txt" "$argdir/held.txt"
 sleep infinity 3<"$argdir/held.txt" & arg_held_pid=$!
 pids="$pids $arg_held_pid"
 cp "$conf" "$cfg/other.conf"
-for arg in --remove --create --purge --boot --root=/ --prefix --prefix= --exclude-prefix --exclude-prefix= --exclude-prefix=old.txt --exclude-from0 --exclude-from0=list "$cfg/other.conf"; do
+for arg in --remove --create --purge --boot --root=/ --prefix --prefix= --prefix=tmp --prefix=relative/x --prefix=/tmp/a/../b --prefix=/tmp/./a --prefix=/tmp/a/. --exclude-prefix --exclude-prefix= --exclude-prefix=old.txt --exclude-from0 --exclude-from0=list "$cfg/other.conf"; do
 	status=0
 	arg_err=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$arg" 2>&1 >/dev/null) || status=$?
 	if [ "$status" -ne 2 ] || [ ! -e "$argdir/old.txt" ] || ! printf '%s\n' "$arg_err" | grep -Fq 'unsupported argument'; then
@@ -4218,6 +4218,29 @@ for arg in --remove --create --purge --boot --root=/ --prefix --prefix= --exclud
 		fail=1
 	fi
 done
+for arg in --prefix=tmp --prefix=/tmp/a/../b; do
+	status=0
+	arg_err=$(MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" --print-removable0 "$arg" 2>&1 >/dev/null) || status=$?
+	if [ "$status" -ne 2 ] || [ "$arg_err" != "tmpcleaner: unsupported argument: $arg" ]; then
+		echo "FAIL: --print-removable0 should reject $arg with exit 2 before config or scratch setup"
+		fail=1
+	fi
+done
+# A prefix that selects no rule warns once and keeps the exit status.
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--prefix=$argdir/no-such-rule" > /dev/null 2> "$cfg/prefix-none.err" || status=$?
+warned=$(grep -Fxc 'tmpcleaner: --prefix selected no configured rule' "$cfg/prefix-none.err") || :
+if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/old.txt" ]; then
+	echo 'FAIL: --dry-run --prefix selecting no configured rule should warn once and keep exit 0'
+	fail=1
+fi
+# A prefix that selects the configured root must not warn.
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--prefix=$dir" > /dev/null 2> "$cfg/prefix-none.err" || :
+if grep -Fq 'tmpcleaner: --prefix selected no configured rule' "$cfg/prefix-none.err" || [ ! -e "$argdir/old.txt" ]; then
+	echo 'FAIL: --dry-run --prefix selecting a configured rule should not warn'
+	fail=1
+fi
+rm -f "$cfg/prefix-none.err"
 for arg in --dry-run --prefix=/tmp --print-rules --remove --help --exclude-prefix --exclude-prefix= --exclude-prefix=relative --exclude-from0 --exclude-from0=relative extra ''; do
 	for with_excl in 0 1; do
 		if [ "$with_excl" = 1 ]; then
@@ -4818,7 +4841,8 @@ for alias_root in "$check_root/keep/." "$check_root/fake/../keep" "$check_root//
 				real) set -- ;;
 				preview) set -- ; alias_preview=1 ;;
 				--check0) set -- --check0; expected_status=2 ;;
-				--dry-run) set -- --dry-run "--prefix=$alias_root" ;;
+				# --prefix rejects . and .. components, so select the root through its parent.
+				--dry-run) set -- --dry-run "--prefix=$check_root" ;;
 				*) set -- "$alias_mode" ;;
 			esac
 			status=0
@@ -7061,7 +7085,8 @@ for bad_rule in "e $filter_root/encoded\\x20root" "e $filter_root/%T" "e $filter
 			check) set -- --check "$dir/old.txt" ;;
 			rules|unfiltered) set -- --print-rules ;;
 			export) set -- --print-in-use0 ;;
-			prefix) set -- "--prefix=$bad_root" ;;
+			# --prefix rejects . and .. components, so select such a root through /tmp.
+			prefix) case "$bad_root" in */..*) set -- --prefix=/tmp ;; *) set -- "--prefix=$bad_root" ;; esac ;;
 		esac
 		case "$filter_mode" in unfiltered|export) ;; *) set -- "$@" "--exclude-prefix=$filter_root/keep" ;; esac
 		status=0
@@ -9782,7 +9807,7 @@ fi
 status=0
 FIND_SHIM_CHECK_LOG=$cfg/prefix.walks CLEAN_SHIM_POST_UNLINK=$prefix_root/ab/unlinked \
 	TMPCLEANER_CONF=$cfg/prefix.conf TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
-	sh "$here/tmpcleaner" "--prefix=$prefix_root/a" "--prefix=$prefix_root//b %/./" \
+	sh "$here/tmpcleaner" "--prefix=$prefix_root/a" "--prefix=$prefix_root//b %/" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 LC_ALL=C sort -z "$cfg/summary.out" > "$cfg/prefix.sorted"
 if [ "$status" -ne 0 ] || [ -e "$prefix_root/ab/unlinked" ] ||

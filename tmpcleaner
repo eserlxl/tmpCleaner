@@ -130,7 +130,7 @@ Cleanup filters (also accepted after --print-rules, --print-removable0, --sugges
 
 Cleanup options (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting
-  --prefix=PATH            Select configured rule paths by literal prefix before glob expansion
+  --prefix=PATH            Select configured rule paths by absolute literal prefix before glob expansion
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory.
 When the in-use scan fails, nothing is removed and every mode exits non-zero.
@@ -252,7 +252,10 @@ validate_mode_args() {
 		flag=
 		case "$arg" in
 			--exclude-prefix=/*|--exclude-from0=/*) continue ;;
-			--prefix=?*) flag=--prefix ;;
+			# Rule roots are absolute and included() compares them literally, so a
+			# relative prefix or a .. component could never select one; . goes too.
+			--prefix=/*)
+				case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;
 			--with-sources|--dry-run|--exclude-from0=-) flag=$arg ;;
 			--print-in-use0|--print-holders0|--print-markers0)
 				case "$allowed" in *" standalone "*)
@@ -2191,6 +2194,7 @@ filter_rules() {
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
 			# Select the original path. All cleanup roots still need scope checks.
 			selected = included(path)
+			if (selected) selected_rules++
 			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && action !~ /!/
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
@@ -2245,6 +2249,8 @@ filter_rules() {
 		}
 		END {
 			if (refused) exit 1
+			if (length(includes) && !selected_rules)
+				print ENVIRON["WARN_TAG"] "tmpcleaner: --prefix selected no configured rule" > "/dev/stderr"
 			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root, owners[root], narrowed_unaged[pattern])) {
 				$0 = narrowed[pattern]
 				refuse("cannot narrow X glob across a directory age rule")
