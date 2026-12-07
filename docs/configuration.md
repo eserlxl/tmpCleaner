@@ -63,6 +63,8 @@ Separately configured roots at or below nested `/tmp` mounts are also refused,
 including bind mounts and missing descendants. Keep cleanup on the parent
 tree, whose traversal skips nested mounts; a mount at `/tmp` itself is supported.
 Unreadable or malformed mount information stops the run before cleaning.
+Raw control bytes that the kernel leaves unescaped in mount points, sources or
+types are accepted, so such a mount elsewhere on the host does not stop cleanup.
 
 Cleanup rules take absolute paths, plain or simply quoted, without `.` or `..`
 components. `%%` represents a literal percent. Aged `x` rules and uppercase `X`

@@ -8473,6 +8473,32 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	fail=1
 fi
 rm -f "$cfg/mount.none" "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
+# The kernel leaves control bytes other than tab and newline unescaped in mountinfo.
+raw_tree=$(mktemp -d "$dir/raw-mount.XXXXXX")
+raw_mnt=$raw_tree/raw$(printf '\001')mount
+mkdir "$raw_mnt"
+touch "$raw_mnt/file"
+old "$raw_mnt/file" "$raw_mnt" "$raw_tree"
+printf 'd %s - - - amM:12h\n' "$raw_tree" > "$cfg/mount.raw.conf"
+cat /proc/self/mountinfo > "$cfg/mount.rawout"
+printf '996 1 0:96 / /media/raw\001label rw,nosuid - fuse.raw\001type raw\001source rw\n' >> "$cfg/mount.rawout"
+if ! MOUNTINFO_SHIM_FILE=$cfg/mount.rawout TMPCLEANER_CONF=$cfg/mount.raw.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" ||
+	! grep -Fq "d $raw_tree - - - amM:12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
+	echo 'FAIL: a raw control byte in a mount outside /tmp must not stop the run'
+	fail=1
+fi
+cp -- "$cfg/mount.rawout" "$cfg/mount.rawnest"
+printf '995 1 0:95 / %s rw - tmpfs raw\001tmpfs rw\n' "$raw_mnt" >> "$cfg/mount.rawnest"
+status=0
+check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.rawnest TMPCLEANER_CONF=$cfg/mount.raw.conf \
+	sh "$here/tmpcleaner" --check "$raw_mnt/file" 2> "$cfg/mount.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $raw_tree/raw?mount/file" ] ||
+	[ "$(cat "$cfg/mount.err")" != 'tmpcleaner: kept because it is on a nested /tmp mount' ]; then
+	echo 'FAIL: a nested /tmp mount whose name holds a raw control byte must still be pruned'
+	fail=1
+fi
+rm -rf "$raw_tree" "$cfg/mount.raw.conf" "$cfg/mount.rawout" "$cfg/mount.rawnest" "$cfg/mount.out" "$cfg/mount.err"
 # Mountinfo read errors, empty files and partial malformed records fail closed.
 printf 'd %s - - - amM:12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
@@ -8518,6 +8544,16 @@ for tail in 'tmpfs rw' 'tmpfs   rw'; do
 		fail=1
 	fi
 done
+# The kernel escapes tab, so a raw one would shift the field split instead.
+printf '1 2 0:1 / /tmp/raw\ttab rw - tmpfs tmpfs rw\n' > "$cfg/mount.rawtab"
+status=0
+MOUNTINFO_SHIM_FILE=$cfg/mount.rawtab TMPCLEANER_CONF=$cfg/mount.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/mount.out" ] || ! grep -Fq 'invalid mountinfo:' "$cfg/mount.err"; then
+	echo 'FAIL: a raw tab in mountinfo must fail closed'
+	fail=1
+fi
+rm -f "$cfg/mount.rawtab"
 # nsfs and other namespace files report a root like net:[N], not a path.
 printf '%s\n' '1 2 0:1 / / rw - tmpfs tmpfs rw' \
 	'812 25 0:4 net:[4026532401] /run/netns/test rw,nosuid,nodev,noexec - nsfs nsfs rw' \
