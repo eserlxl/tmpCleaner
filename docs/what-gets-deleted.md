@@ -220,7 +220,10 @@ Run it as root: without root, directories that only root can open are not
 listed (and `--dry-run` exits `73`), and files or directories held by other
 users' processes in `/proc` cannot be inspected so unprivileged previews or
 `--check` cannot see them as in use. From a source checkout, `sudo make preview`
-saves the same preview to `preview.txt`.
+saves a preview to `preview.txt`, but of the checkout's shipped
+`tmpcleaner.conf` (and a `./tmpcleaner.conf.d` beside it, if any), not of the
+installed `/etc/tmpcleaner` policy and its drop-ins; after installing, use
+`sudo tmpcleaner --dry-run` to preview the policy that will actually run.
 
 In previews, `systemd-tmpfiles` still prints `Would remove directory` for old
 directories that hold a kept entry, even though they stay; `tmpcleaner`'s

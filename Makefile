@@ -166,6 +166,7 @@ test:
 check-package:
 	sh tests/check-package.sh
 
+# Previews the checkout's tmpcleaner.conf (and ./tmpcleaner.conf.d), never /etc/tmpcleaner.
 # 73 is systemd-tmpfiles' status when an unprivileged preview cannot open root-only dirs.
 # Keep the report open across the rename so concurrent previews print their own output.
 preview:
