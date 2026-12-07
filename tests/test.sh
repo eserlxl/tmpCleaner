@@ -4138,7 +4138,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/
 	echo 'FAIL: a canonical configured root must retain the positive check verdict without deletion'
 	fail=1
 fi
-# Every directory-type rule continues to reject symlink aliases under --check.
+# Every directory-type rule continues to reject symlink aliases under --check and --check0.
 for rule_type in d D e v q Q C; do
 	printf '%s %s/alias - - - amM:12h\n' "$rule_type" "$check_root" > "$cfg/check-roots.conf"
 	status=0
@@ -4147,6 +4147,15 @@ for rule_type in d D e v q Q C; do
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
 		! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
 		echo "FAIL: --check must reject $rule_type symlink aliases without a verdict or cleanup"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$check_root/keep/old" |
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+		sh "$here/tmpcleaner" --check0 > "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+		! grep -Fq 'noncanonical cleanup root in --check' "$cfg/check-roots.err"; then
+		echo "FAIL: --check0 must reject $rule_type symlink aliases without a verdict or cleanup"
 		fail=1
 	fi
 done
@@ -4294,6 +4303,116 @@ if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-root
 	echo 'FAIL: --check must still reject a symlinked parent in an X literal suffix even when its leaf is a symlink'
 	fail=1
 fi
+# Literal X (unaged or aged) and aged x rules naming an in-/tmp final symlink
+# under a canonical parent must pass --check and --check0 without emitting dead
+# alias exclusions, while still protecting the symlink itself and rejecting
+# noncanonical parents, slashes, dots, outside-/tmp targets and nested mounts.
+for lit_case in X-unaged X-aged x-aged; do
+	case "$lit_case" in
+		X-unaged) rule_type=X; rule_tail=; parent_type=e ;;
+		X-aged) rule_type=X; rule_tail=' - - - mM:1h'; parent_type=d ;;
+		x-aged) rule_type=x; rule_tail=' - - - mM:1h'; parent_type=d ;;
+	esac
+	printf 'd %s/keep - - - amM:12h\n%s %s/job-link%s\n%s %s/job-dangling%s\n' \
+		"$check_root" "$rule_type" "$check_root" "$rule_tail" "$rule_type" "$check_root" "$rule_tail" > "$cfg/check-roots.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+		2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check_root/keep/old" ] || [ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check must succeed when literal $lit_case names an in-/tmp final symlink"
+		fail=1
+	fi
+	status=0
+	printf '%s\0%s\0%s\0%s\0' "$check_root/keep/old" "$check_root/box/old" "$check_root/job-link" "$check_root/job-dangling" |
+		TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check-roots.err" ] ||
+		! printf 'removed\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0' \
+			"$check_root/keep/old" "$check_root/box/old" "$check_root/job-link" "$check_root/job-dangling" |
+			cmp -s - "$cfg/check-roots.out"; then
+		echo "FAIL: --check0 must judge files accurately when literal $lit_case names an in-/tmp final symlink"
+		fail=1
+	fi
+	printf '%s %s - - - mM:1h\n%s %s/job-link%s\n%s %s/job-dangling%s\n' \
+		"$parent_type" "$check_root" "$rule_type" "$check_root" "$rule_tail" "$rule_type" "$check_root" "$rule_tail" > "$cfg/check-roots.conf"
+	for lit_link in "$check_root/job-link" "$check_root/job-dangling"; do
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$lit_link" \
+			2> "$cfg/check-roots.err") || status=$?
+		if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $lit_link" ] ||
+			[ "$(cat "$cfg/check-roots.err")" != "tmpcleaner: kept by configuration rule: $rule_type $lit_link$rule_tail" ]; then
+			echo "FAIL: --check must report a final symlink kept by literal $lit_case ($lit_link)"
+			fail=1
+		fi
+	done
+	status=0
+	printf '%s\0%s\0%s\0' "$check_root/keep/old" "$check_root/job-link" "$check_root/job-dangling" |
+		TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/check-roots.err" ] ||
+		! printf 'removed\0%s\0kept\0%s\0kept\0%s\0' \
+			"$check_root/keep/old" "$check_root/job-link" "$check_root/job-dangling" |
+			cmp -s - "$cfg/check-roots.out"; then
+		echo "FAIL: --check0 must keep final symlinks protected by literal $lit_case under parent cleanup"
+		fail=1
+	fi
+	status=0
+	TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$check_root/box/held" \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/check-roots.err" ] ||
+		! grep -Fxq "$rule_type $check_root/job-link$rule_tail" "$cfg/check-roots.out" ||
+		grep -Fq "$check_root/job-link/held" "$cfg/check-roots.out"; then
+		echo "FAIL: literal $lit_case final symlink must emit its exclusion without dead alias rules"
+		fail=1
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/job-link" \
+		"--exclude-prefix=$check_root/box/held" 2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_root/job-link" ] ||
+		[ "$(cat "$cfg/check-roots.err")" != "tmpcleaner: kept by configuration rule: $rule_type $check_root/job-link$rule_tail" ]; then
+		echo "FAIL: excluding a child under a symlink target must preserve literal $lit_case attribution"
+		fail=1
+	fi
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/box/held" \
+		"--exclude-prefix=$check_root/box/held" 2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_root/box/held" ] ||
+		[ "$(cat "$cfg/check-roots.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+		echo "FAIL: --check must keep exact exclusion attribution alongside literal $lit_case final symlinks"
+		fail=1
+	fi
+	for bad_lit in "$check_root/alias/old" "$check_root/alias/sublink" "$check_root//job-link" \
+		"$check_root/job-link/" "$check_root/./job-link" "$check_root/fake/../job-link" \
+		"$check_root/out-link" "$check_root/out-parent/back-link" "$check_root/mnt-link"; do
+		printf 'd %s/keep - - - amM:12h\n%s %s%s\n' "$check_root" "$rule_type" "$bad_lit" "$rule_tail" > "$cfg/check-roots.conf"
+		bad_lit_err='noncanonical cleanup root in --check'
+		bad_lit_mounts=
+		case "$bad_lit" in
+			*/.|*/..|*/./*|*/../*) bad_lit_err='cleanup root has a . or .. component' ;;
+			*/out-link|*/out-parent/back-link) bad_lit_err='cleanup root is outside /tmp' ;;
+			*/mnt-link) bad_lit_err='cleanup root crosses a nested /tmp mount'; bad_lit_mounts=$cfg/check-roots.mounts ;;
+		esac
+		status=0
+		MOUNTINFO_SHIM_FILE=$bad_lit_mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+			TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq "$bad_lit_err" "$cfg/check-roots.err" || [ "$(cat "$scope_outside/sentinel")" != untouched ]; then
+			echo "FAIL: --check must reject unsafe or noncanonical literal $lit_case root ($bad_lit)"
+			fail=1
+		fi
+		status=0
+		printf '%s\0' "$check_root/keep/old" |
+			MOUNTINFO_SHIM_FILE=$bad_lit_mounts CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+			TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check0 \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq "$bad_lit_err" "$cfg/check-roots.err"; then
+			echo "FAIL: --check0 must reject unsafe or noncanonical literal $lit_case root ($bad_lit)"
+			fail=1
+		fi
+	done
+done
 # Retained glob X and aged x rules with duplicate or trailing slashes must exit 2
 # under --check and --check0, while suppressed ones, unaged x exclusions, and
 # ordinary previews remain allowed.

@@ -2001,7 +2001,7 @@ filter_rules() {
 			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			state = ""
 			if (leaf_mode == "x-link") state = "symlink"
-			else if (must_exist) state = path_kind(path, 0)
+			else if (must_exist || (leaf_mode == "x-final" && lexical != canonical)) state = path_kind(path, 0)
 			if (ENVIRON["CHECKING"] != "") {
 				if (leaf_mode == "leaf" || ((leaf_mode == "x-final" || leaf_mode == "x-link") && state == "symlink")) {
 					if (path != lexical || canonical_parent != parent) refuse("noncanonical cleanup root in --check")
@@ -2177,7 +2177,7 @@ filter_rules() {
 				next
 			}
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?{}]/) refuse()
-			allowed = allowed_root(path, selected, 0, 0, (type ~ /^[rR]$/) ? "leaf" : "")
+			allowed = allowed_root(path, selected, 0, 0, (type ~ /^[rR]$/) ? "leaf" : ((type ~ /^[xX]$/) ? "x-final" : ""))
 			if (!selected) next
 			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
@@ -2187,7 +2187,7 @@ filter_rules() {
 			# The narrowing check includes possible owners with a quoted or escaped dash.
 			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && (6 in f) && f[6] != "-")
 				owners[lexical] = has_age || owners[lexical]
-			if (collect_x) record_x_root(lexical, lexical)
+			if (collect_x && allowed > 0) record_x_root(lexical, lexical)
 			if (walk_roots != "" && type ~ /^[dDevqQCrR]$/)
 				record_root(lexical, (action !~ /!/ && has_age) ? $0 : "")
 			emit($0)

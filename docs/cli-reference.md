@@ -89,10 +89,12 @@ Retained cleanup roots with `.` or `..` components stop every mode before cleanu
 cleanup root uses duplicate or trailing slashes or a symlink alias, including
 retained `X` and aged `x` globs. Use canonical configured roots for reliable
 preview matching. Under canonical parents, in-`/tmp` final symlinks matched by
-`x`/`X` globs (skipped once scope and mount checks pass because `systemd-tmpfiles`
-never walks them) or named by `r`/`R` rules (which act on the link itself) remain
-permitted in checks; symlinked parents, outside-`/tmp` or nested-mount targets,
-and other symlink aliases are still refused. Roots removed by in-use protection,
+`x`/`X` globs or named by literal `X` or aged `x` rules (permitted once scope
+and mount checks pass because `systemd-tmpfiles` never walks them, while still
+protecting the symlink itself from parent cleanup) or named by `r`/`R` rules
+(which act on the link itself) remain permitted in checks; symlinked parents,
+outside-`/tmp` or nested-mount targets, and other symlink aliases are still
+refused. Roots removed by in-use protection,
 `--exclude-prefix`/`--exclude-from0`, or `.tmpcleaner-keep` markers do not block
 checks; other modes continue to accept duplicate/trailing slashes and symlink
 aliases under the usual safety rules.
