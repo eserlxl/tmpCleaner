@@ -929,6 +929,17 @@ proc_batch() {
 }
 
 # Match targets by device and inode: link texts can outlive their bind mounts.
+# Shell-quote a path and test path prefixes the same way in every gawk program.
+path_helpers_awk='
+	function quote(s, parts, n, i, word) {
+		n = split(s, parts, "\047")
+		word = "\047" parts[1]
+		for (i = 2; i <= n; i++) word = word "\047\\\047\047" parts[i]
+		return word "\047"
+	}
+	function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
+'
+
 in_use() {
 	tmpdev=$(stat -c %d /tmp) || return 1
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
@@ -957,7 +968,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" '
+		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" "$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -1311,12 +1322,6 @@ in_use() {
 			return 1
 		}
 		# A shell word for s: single quotes, with each quote as '\''.
-		function quote(s, parts, n, i, word) {
-			n = split(s, parts, "\047")
-			word = "\047" parts[1]
-			for (i = 2; i <= n; i++) word = word "\047\\\047\047" parts[i]
-			return word "\047"
-		}
 		# Keep matching entries on the /tmp filesystem among the quoted paths in
 		# args (one stat for many: a process per name would cost seconds).
 		# Distinguish confirmed missing targets, access failures, and unexplained
@@ -1872,13 +1877,7 @@ rules() {
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
 	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk"'
-		function quote(s, parts, n, i, word) {
-			n = split(s, parts, "\047")
-			word = "\047" parts[1]
-			for (i = 2; i <= n; i++) word = word "\047\\\047\047" parts[i]
-			return word "\047"
-		}
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk"'
 		function normalize(path, flags, cmd, saved, result, got, status) {
 			cmd = "realpath " flags " -- " quote(path) " 2>/dev/null"
 			saved = RS; RS = "\0"
@@ -1886,7 +1885,6 @@ filter_rules() {
 			if (got != 1 || status != 0) failed = 1
 			return result
 		}
-		function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 		# Literal text on either side of a wildcard can prove names disjoint
 		# without interpreting bracket expressions.
 		function possible_component(name, part, suffix) {
@@ -2760,8 +2758,7 @@ if [ -n "$check$check0" ]; then
 	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
-				function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
+			override_note=$(CHECK=$check LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function literal_path(field, path) {
 					if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) path = substr(field, 2, length(field) - 2)
 					else if (field !~ /["\047]/) path = field
