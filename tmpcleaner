@@ -3117,7 +3117,7 @@ if [ -n "$check$check0" ]; then
 				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				RT != "\0" { failed = 1; exit 2 }
 				FILENAME == ARGV[2] {
-					if ($0 == path || $0 == "/" || index(path, $0 "/") == 1) { excluded = 1; covering[$0]++ }
+					if ($0 == path || index(path, $0 "/") == 1) { excluded = 1; covering[$0]++ }
 					else if (index($0, prefix) == 1) { desc_excluded = 1; below[$0]++ }
 					next
 				}
