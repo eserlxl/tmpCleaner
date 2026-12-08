@@ -328,21 +328,25 @@ case "${TMPCLEANER_PREVIEW:-}" in
 	''|1) ;;
 	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_PREVIEW (expected 1 or empty)" >&2; exit "$errstatus" ;;
 esac
+# Print the seconds from START to the /proc/uptime reading with two decimals;
+# exit 1 on an invalid reading or when a nonempty LIMIT (seconds) is exceeded.
+uptime_elapsed_awk='
+	NR == 1 { finish = $1 }
+	END {
+		start = ENVIRON["START"]
+		if (NR != 1 || start !~ /^[0-9]+([.][0-9]+)?$/ || finish !~ /^[0-9]+([.][0-9]+)?$/ || finish + 0 < start + 0) exit 1
+		# Whole hundredths, as /proc/uptime prints them: no float rounding at the limit.
+		elapsed = int(finish * 100 + 0.5) - int(start * 100 + 0.5)
+		printf "%.2f\n", elapsed / 100
+		if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1
+	}'
 write_metrics() {
 	mtmp=
 	if [ -n "$scratch" ] && [ -f "$scratch/partial-protection-walk" ]; then
 		metric_partial_protection_walk=1
 	fi
-	metric_duration=$(START=$metric_started LC_ALL=C gawk '
-		NR == 1 { finish = $1 }
-		END {
-			start = ENVIRON["START"]
-			if (NR != 1 || start !~ /^[0-9]+([.][0-9]+)?$/ || finish !~ /^[0-9]+([.][0-9]+)?$/ || finish + 0 < start + 0) exit 1
-			elapsed = finish - start
-			formatted = sprintf("%.2f", elapsed)
-			if (formatted !~ /^[0-9]+[.][0-9][0-9]$/) exit 1
-			print formatted
-		}' /proc/uptime 2>/dev/null) || metric_duration=NaN
+	metric_duration=$(START=$metric_started LIMIT='' LC_ALL=C gawk "$uptime_elapsed_awk" /proc/uptime 2>/dev/null) ||
+		metric_duration=NaN
 	mdir=${TMPCLEANER_METRICS%/*}
 	# Keep the lock directory across publications so waiters share one inode.
 	mlock=${TMPCLEANER_METRICS%.prom}.lck
@@ -3820,19 +3824,8 @@ fi
 
 backend_status=0
 if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then
-	scan_age=$(START=$scan_started LIMIT=$TMPCLEANER_MAX_SCAN_AGE LC_ALL=C gawk '
-		NR == 1 { finish = $1 }
-		END {
-			start = ENVIRON["START"]
-			if (NR != 1 || start !~ /^[0-9]+([.][0-9]+)?$/ || finish !~ /^[0-9]+([.][0-9]+)?$/ || finish + 0 < start + 0) {
-				print "?"
-				exit 1
-			}
-			# Whole hundredths, as /proc/uptime prints them: no float rounding at the limit.
-			scan_age = int(finish * 100 + 0.5) - int(start * 100 + 0.5)
-			printf "%.2f\n", scan_age / 100
-			if (scan_age > ENVIRON["LIMIT"] * 100) exit 1
-		}' /proc/uptime 2>/dev/null) || {
+	# An invalid reading prints nothing, so the message below shows "?".
+	scan_age=$(START=$scan_started LIMIT=$TMPCLEANER_MAX_SCAN_AGE LC_ALL=C gawk "$uptime_elapsed_awk" /proc/uptime 2>/dev/null) || {
 		failure=stale-snapshot
 		printf '%s\n' "${err_tag}tmpcleaner: in-use snapshot is ${scan_age:-?}s old (limit ${TMPCLEANER_MAX_SCAN_AGE}s); nothing was removed" >&2
 		exit "$errstatus"

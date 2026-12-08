@@ -831,12 +831,15 @@ case "\$*" in
 		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != 1 ] || exit 1 ;;
 	*'-v mode=--suggest-exclusions '*)
 		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != suggest ] || exit 1 ;;
-	*'scan_age = int(finish * 100'*)
-		[ -z "\${SCAN_AGE_SHIM_FAIL:-}" ] || exit 1 ;;
-	*'elapsed = finish - start'*)
-		[ -z "\${DURATION_SHIM_MARKER:-}" ] || : > "\$DURATION_SHIM_MARKER"
-		[ -z "\${DURATION_SHIM_SIGNAL_PID:-}" ] || kill -TERM "\$DURATION_SHIM_SIGNAL_PID"
-		[ -z "\${DURATION_SHIM_FAIL:-}" ] || exit 1 ;;
+	*'elapsed = int(finish * 100'*)
+		# One uptime helper serves both intervals: a LIMIT marks the scan-age check.
+		if [ -n "\${LIMIT:-}" ]; then
+			[ -z "\${SCAN_AGE_SHIM_FAIL:-}" ] || exit 1
+		else
+			[ -z "\${DURATION_SHIM_MARKER:-}" ] || : > "\$DURATION_SHIM_MARKER"
+			[ -z "\${DURATION_SHIM_SIGNAL_PID:-}" ] || kill -TERM "\$DURATION_SHIM_SIGNAL_PID"
+			[ -z "\${DURATION_SHIM_FAIL:-}" ] || exit 1
+		fi ;;
 esac
 if [ "\$metrics_shim_hit" = 1 ] && [ -n "\${AWK_SHIM_METRICS_STATUS:-}" ]; then
 	rc=0
