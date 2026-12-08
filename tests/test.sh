@@ -26,7 +26,8 @@ failscratch=
 preview_root=
 rt_dir=
 private_tmp_top=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top"' EXIT
+tie_tops=
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -11215,6 +11216,79 @@ for top_mode in '' entries; do
 done
 rm -rf "$dir/top" "$ctrl_top" "$cfg/top.conf" "$cfg/top.out" "$cfg/top.err"
 ctrl_top=
+# Eleven top-level groups: 01 ties 02 and 03 on bytes with a lower count, 02 and
+# 03 tie on both, and 04 to 11 tie on both. The breakdown shows ten groups, so 11
+# is dropped. The config lists the groups out of name order so neither removal
+# order nor its reverse matches the name tie-break.
+for n in 01 02 03 04 05 06 07 08 09 10 11; do
+	tie_tops="$tie_tops $(mktemp -d "/tmp/tmpcleaner-tie-$n-XXXXXX")"
+done
+tie_path() { printf '%s\n' $tie_tops | grep -F "/tmpcleaner-tie-$1-"; }
+tie_fill() {
+	printf '%015d' 0 > "$(tie_path 01)/a"
+	printf '%015d' 0 > "$(tie_path 01)/b"
+	for n in 02 03; do
+		printf '%010d' 0 > "$(tie_path $n)/a"
+		printf '%010d' 0 > "$(tie_path $n)/b"
+		printf '%010d' 0 > "$(tie_path $n)/c"
+	done
+	for n in 04 05 06 07 08 09 10 11; do
+		printf x > "$(tie_path $n)/a"
+	done
+	for t in $tie_tops; do
+		old "$t"/* "$t"
+	done
+}
+: > "$cfg/tie.conf"
+for n in 07 11 02 05 09 01 04 10 03 08 06; do
+	printf 'd "%s" - - - amM:12h\n' "$(tie_path $n)" >> "$cfg/tie.conf"
+done
+tie_entries=
+tie_bytes=
+for n in 02 03; do
+	tie_entries="$tie_entries${nl}tmpcleaner:   3 under $(tie_path $n)"
+	tie_bytes="$tie_bytes${nl}tmpcleaner:   3 (30 bytes) under $(tie_path $n)"
+done
+tie_entries="$tie_entries${nl}tmpcleaner:   2 under $(tie_path 01)"
+tie_bytes="$tie_bytes${nl}tmpcleaner:   2 (30 bytes) under $(tie_path 01)"
+for n in 04 05 06 07 08 09 10; do
+	tie_entries="$tie_entries${nl}tmpcleaner:   1 under $(tie_path $n)"
+	tie_bytes="$tie_bytes${nl}tmpcleaner:   1 (1 bytes) under $(tie_path $n)"
+done
+tie_fill
+for top_mode in unset bytes; do
+	status=0
+	if [ "$top_mode" = unset ]; then
+		TMPCLEANER_CONF=$cfg/tie.conf sh "$here/tmpcleaner" --dry-run > "$cfg/tie.out" 2> "$cfg/tie.err" || status=$?
+		expected_tie="tmpcleaner: would remove 16 files and 0 directories (about 98 bytes)$tie_entries"
+	else
+		TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/tie.conf sh "$here/tmpcleaner" --dry-run > "$cfg/tie.out" 2> "$cfg/tie.err" || status=$?
+		expected_tie="tmpcleaner: would remove 16 files and 0 directories (about 98 bytes)$tie_bytes"
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/tie.out" ] ||
+		[ "$(grep -E '^tmpcleaner: (would remove|  )' "$cfg/tie.err")" != "$expected_tie" ]; then
+		echo "FAIL: --dry-run breakdown should break ties by count then name and show at most 10 groups (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
+for top_mode in unset bytes; do
+	tie_fill
+	status=0
+	if [ "$top_mode" = unset ]; then
+		TMPCLEANER_LIST=top TMPCLEANER_CONF=$cfg/tie.conf sh "$here/tmpcleaner" > "$cfg/tie.out" 2> "$cfg/tie.err" || status=$?
+		expected_tie="tmpcleaner: 16 files and 0 directories disappeared during the run$tie_entries"
+	else
+		TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_CONF=$cfg/tie.conf sh "$here/tmpcleaner" > "$cfg/tie.out" 2> "$cfg/tie.err" || status=$?
+		expected_tie="tmpcleaner: 16 files and 0 directories disappeared during the run$tie_bytes"
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/tie.out" ] || [ -e "$(tie_path 11)/a" ] ||
+		[ "$(cat "$cfg/tie.err")" != "$expected_tie" ]; then
+		echo "FAIL: TMPCLEANER_LIST=top should break ties by count then name and show at most 10 groups (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
+rm -rf $tie_tops "$cfg/tie.conf" "$cfg/tie.out" "$cfg/tie.err"
+tie_tops=
 printf 'd relative-path - - - 1h\n' > "$cfg/bad.conf"
 if TMPCLEANER_CONF=$cfg/bad.conf sh "$here/tmpcleaner" 2>/dev/null; then
 	echo "FAIL: a systemd-tmpfiles error should make tmpcleaner fail"
