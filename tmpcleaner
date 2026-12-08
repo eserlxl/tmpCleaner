@@ -23,6 +23,10 @@ else
 			;;
 	esac
 fi
+# Print $1 with every control byte shown as ?, for diagnostics that echo user input.
+mask_controls() {
+	printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '[?*]'
+}
 scratch='' metrics_ready='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 failure_category() {
 	case "$exit_status:$failure" in
@@ -202,7 +206,7 @@ check_path_missing() {
 	exit 2
 }
 canonicalize_check() {
-	shown=$(printf '%s' "$requested" | LC_ALL=C tr '\001-\037\177' '[?*]')
+	shown=$(mask_controls "$requested")
 	reject_check_line_breaks "$requested"
 	case "$requested" in
 		/tmp/*) ;;
@@ -263,7 +267,7 @@ validate_mode_args() {
 				esac ;;
 		esac
 		case "$flag:$allowed" in ?*:*" $flag "*) continue ;; esac
-		printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $arg" >&2; exit 2
+		printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2
 	done
 }
 case "${1:-}" in
@@ -429,7 +433,7 @@ EOF
 		:
 	else
 		rm -f "${mtmp:-}" 2>/dev/null || :
-		printf '%s\n' "${warn_tag}tmpcleaner: cannot write metrics to $TMPCLEANER_METRICS" >&2
+		printf '%s\n' "${warn_tag}tmpcleaner: cannot write metrics to $(mask_controls "$TMPCLEANER_METRICS")" >&2
 	fi
 }
 metric_files=0 metric_directories=0 metric_bytes=0 metric_protected=0 metric_marked=0 metric_pressure_active=0
@@ -513,7 +517,7 @@ printf '' > "$scratch/excludes-from0" || exit "$errstatus"
 include_prefixes=
 add_exclusion() {
 	path=$2
-	excl_shown=$(printf '%s' "$path" | LC_ALL=C tr '\001-\037\177' '[?*]') || exit "$errstatus"
+	excl_shown=$(mask_controls "$path") || exit "$errstatus"
 	# Resolve a trailing slash, "." or ".." through symlinks; keep a bare final component literal.
 	base=${path##*/}
 	case "$base" in
@@ -550,15 +554,16 @@ if [ "$#" -gt 0 ]; then
 				file=${arg#--exclude-from0=}
 				if { [ "$file" = - ] && [ -d /proc/self/fd/0 ]; } ||
 					{ [ "$file" != - ] && { [ ! -f "$file" ] || [ ! -r "$file" ]; }; }; then
-					printf '%s\n' "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $file" >&2
+					printf '%s\n' "${err_tag}tmpcleaner: --exclude-from0 requires a readable regular file: $(mask_controls "$file")" >&2
 					exit "$errstatus"
 				fi
 				# Validate once into scratch so the file cannot change between the checks and the read.
 				from0_awk='
-					BEGIN { RS = "\0" }
+					# Mask the file name here: rejecting a record must not depend on tr.
+					BEGIN { RS = "\0"; file = ENVIRON["FILE"]; gsub(/[\001-\037\177]/, "?", file) }
 					RT != "\0" {
 						failed = 1
-						print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " ENVIRON["FILE"] > "/dev/stderr"
+						print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " file > "/dev/stderr"
 						exit 1
 					}
 					/[\n\r]/ || substr($0, 1, 1) != "/" {
@@ -572,7 +577,7 @@ if [ "$#" -gt 0 ]; then
 					{ print }
 					END {
 						if (!failed && ERRNO != "") {
-							print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 requires a readable regular file: " ENVIRON["FILE"] > "/dev/stderr"
+							print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 requires a readable regular file: " file > "/dev/stderr"
 							exit 1
 						}
 					}
@@ -772,7 +777,7 @@ tmp_age_rule() {
 dropins() {
 	if [ -e "$conf.d" ] || [ -L "$conf.d" ]; then
 		[ -d "$conf.d" ] && [ -r "$conf.d" ] && [ -x "$conf.d" ] || {
-			printf '%s\n' "${err_tag}tmpcleaner: cannot read $conf.d" >&2
+			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf.d")" >&2
 			exit "$errstatus"
 		}
 		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
@@ -781,7 +786,7 @@ dropins() {
 			[ -e "$dropin" ] || [ -L "$dropin" ] || continue
 			[ -d "$dropin" ] && continue
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
-				printf '%s\n' "${err_tag}tmpcleaner: cannot read $dropin" >&2
+				printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$dropin")" >&2
 				exit "$errstatus"
 			}
 		done
@@ -790,7 +795,7 @@ dropins() {
 }
 
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
-{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $conf" >&2; exit "$errstatus"; }
+{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
 dropins
 case "${TMPCLEANER_LIST:-}" in
 	''|1|top|nul) ;;
@@ -803,7 +808,7 @@ esac
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
 	printf '%s\0' "$TMPCLEANER_AGE" | LC_ALL=C grep -zEq '^[0-9]+(us|ms|s|m|min|h|d|w)?$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_AGE: $TMPCLEANER_AGE" >&2
+		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_AGE: $(mask_controls "$TMPCLEANER_AGE")" >&2
 		exit "$errstatus"
 	}
 fi
@@ -811,7 +816,7 @@ if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 	# Six digits keep -mmin within what find accepts; zero would expire every marker.
 	printf '%s\0' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C grep -zEq '^[0-9]{1,6}(m|min|h|d|w)$' &&
 		! printf '%s\0' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C grep -zEq '^0+[a-z]' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_MARKER_AGE: $TMPCLEANER_MARKER_AGE" >&2
+		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_MARKER_AGE: $(mask_controls "$TMPCLEANER_MARKER_AGE")" >&2
 		exit "$errstatus"
 	}
 	marker_age_minutes=$(printf '%s\n' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C gawk '
@@ -827,13 +832,13 @@ if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 fi
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ]; then
 	printf '%s\0' "$TMPCLEANER_FULL_PERCENT" | LC_ALL=C grep -zEq '^([1-9][0-9]?|100)$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_PERCENT: $TMPCLEANER_FULL_PERCENT" >&2
+		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_PERCENT: $(mask_controls "$TMPCLEANER_FULL_PERCENT")" >&2
 		exit "$errstatus"
 	}
 fi
 if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	printf '%s\0' "$TMPCLEANER_FULL_AGE" | LC_ALL=C grep -zEq '^[0-9]+(us|ms|s|m|min|h|d|w)?$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_AGE: $TMPCLEANER_FULL_AGE" >&2
+		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_AGE: $(mask_controls "$TMPCLEANER_FULL_AGE")" >&2
 		exit "$errstatus"
 	}
 fi
@@ -2857,7 +2862,7 @@ if [ -n "$check$check0" ]; then
 					if [ -s "$scratch/nested-mounts" ] && grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; then continue; fi
 					[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
 					if ! grep -Fzxq -- "$mdir" "$scratch/markers"; then
-						mdir_shown=$(printf '%s' "$mdir" | LC_ALL=C tr '\001-\037\177' '[?*]')
+						mdir_shown=$(mask_controls "$mdir")
 						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2 || exit 2
 						break
 					fi

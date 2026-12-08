@@ -6565,6 +6565,41 @@ for ctrl_mode in check0 check; do
 		fail=1
 	fi
 done
+# Diagnostics that echo an argument, a file name or a variable value mask control bytes too.
+mask_esc=$(printf '\033')
+mask_from0=$cfg/from0-${mask_esc}[2J
+printf '/tmp/x' > "$mask_from0"
+for mask_case in arg from0-missing from0-unterminated conf age; do
+	mask_conf=$conf mask_age=8h
+	case "$mask_case" in
+		arg)
+			set -- "--bogus-${mask_esc}[2J"
+			mask_expected='unsupported argument: --bogus-?[2J' ;;
+		from0-missing)
+			set -- "--exclude-from0=$cfg/missing-${mask_esc}[2J"
+			mask_expected="--exclude-from0 requires a readable regular file: $cfg/missing-?[2J" ;;
+		from0-unterminated)
+			set -- "--exclude-from0=$mask_from0"
+			mask_expected="--exclude-from0 file ends with an unterminated record: $cfg/from0-?[2J" ;;
+		conf)
+			set --
+			mask_conf=$cfg/missing-${mask_esc}[2J.conf
+			mask_expected="cannot read $cfg/missing-?[2J.conf" ;;
+		age)
+			set --
+			mask_age=1h${mask_esc}[2J
+			mask_expected='invalid TMPCLEANER_AGE: 1h?[2J' ;;
+	esac
+	status=0
+	TMPCLEANER_AGE=$mask_age TMPCLEANER_CONF=$mask_conf sh "$here/tmpcleaner" --check "$dir" "$@" \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		[ "$(cat "$cfg/check0.err")" != "tmpcleaner: $mask_expected" ]; then
+		echo "FAIL: --check should mask control bytes in the $mask_case diagnostic"
+		fail=1
+	fi
+done
+rm -f "$mask_from0"
 # A failed escape step must stop the run instead of dropping every protection.
 printf 'x\n' > "$dir/escapefail.txt"
 old "$dir/escapefail.txt"
