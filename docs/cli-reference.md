@@ -40,9 +40,11 @@ same age, pressure and in-use rules as a real run; when a path is kept, it also
 prints one reason line to stderr (`tmpcleaner: in use by a running process: PID ... (...)`
 (or without `: PID ...` when no holder PID is known),
 `tmpcleaner: holds an in-use path: ...; used by PID ... (...)`
-(or without `; used by PID ...` when no holder PID is known),
+(the first in-use path below it in sorted order, or without `; used by PID ...` when
+no holder PID is known),
 `tmpcleaner: inside an in-use directory: ...; used by PID ... (...)`,
-`tmpcleaner: kept by a .tmpcleaner-keep marker in ...`,
+`tmpcleaner: kept by a .tmpcleaner-keep marker in ...` (the first such marker
+directory in sorted order),
 `tmpcleaner: kept by an explicit --exclude-prefix`,
 `tmpcleaner: kept by an explicit --exclude-from0 entry` (when every exclusion that
 keeps the path came from an `--exclude-from0` list),

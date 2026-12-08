@@ -3131,18 +3131,21 @@ if [ -n "$check$check0" ]; then
 				# more often there was also given as --exclude-prefix.
 				FILENAME == ARGV[4] { from0[$0]++; next }
 				FILENAME == ARGV[3] {
-					if (marked == "" && ($0 == path || index(path, $0 "/") == 1 || index($0, prefix) == 1)) {
-						marked = $0
-						gsub(/[\001-\037\177]/, "?", marked)
-					}
+					# Name the byte-smallest marker directory, not the first one find returned.
+					if (($0 == path || index(path, $0 "/") == 1 || index($0, prefix) == 1) && (marked_raw == "" || $0 < marked_raw)) marked_raw = $0
 					next
 				}
 				$0 == path { exact = 1; next }
 				# A file name is untrusted: no control bytes reach the terminal.
-				index($0, prefix) == 1 && held == "" { held_raw = held = $0; gsub(/[\001-\037\177]/, "?", held) }
+				# Name the byte-smallest held descendant, not the first one in walk order.
+				index($0, prefix) == 1 && (held_raw == "" || $0 < held_raw) { held_raw = $0 }
 				index(path, $0 "/") == 1 && ancestor == "" { ancestor_raw = ancestor = $0; gsub(/[\001-\037\177]/, "?", ancestor) }
 				END {
 					if (failed) exit 2
+					held = held_raw
+					gsub(/[\001-\037\177]/, "?", held)
+					marked = marked_raw
+					gsub(/[\001-\037\177]/, "?", marked)
 					if (exact) {
 						who = holders(path)
 						print "tmpcleaner: in use by a running process" (who != "" ? ": " who : "")

@@ -4629,6 +4629,72 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/open a%b.txt" ] ||
 	fail=1
 fi
 rm -f "$cfg/check-holders-many"
+# With several candidates, the held-path and marker reasons name the first in sorted
+# order, whatever the creation order and so the walk order.
+for pair_order in 'a b' 'b a'; do
+	pairdir=$(mktemp -d "$dir/check-pair.XXXXXX")
+	for name in $pair_order; do
+		touch "$pairdir/$name"
+	done
+	old "$pairdir" "$pairdir/a" "$pairdir/b"
+	# shellcheck disable=SC2217 # sleep only holds both files open for the in-use scan
+	sleep infinity 3<"$pairdir/a" 4<"$pairdir/b" & pair_pid=$!
+	pids="$pids $pair_pid"
+	waited=0
+	until [ "$(readlink "/proc/$pair_pid/fd/3" 2>/dev/null)" = "$pairdir/a" ] && \
+	      [ "$(readlink "/proc/$pair_pid/fd/4" 2>/dev/null)" = "$pairdir/b" ]; do
+		if [ "$waited" -ge 100 ]; then
+			echo "FAIL: timed out waiting for the held pair"
+			exit 1
+		fi
+		waited=$((waited + 1))
+		sleep 0.1
+	done
+	printf '%s\0%s\0' "$pairdir/b" "$pairdir/a" > "$cfg/check-inuse-pair"
+	for pair_case in walk reversed; do
+		status=0
+		if [ "$pair_case" = walk ]; then
+			check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$pairdir" 2>"$cfg/check.err") || status=$?
+		else
+			check_out=$(AWK_SHIM_INUSE=$cfg/check-inuse-pair TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$pairdir" 2>"$cfg/check.err") || status=$?
+		fi
+		if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $pairdir" ] ||
+			[ "$(cat "$cfg/check.err")" != "tmpcleaner: holds an in-use path: $pairdir/a; used by PID $pair_pid (sleep)" ]; then
+			echo "FAIL: --check must name the first held descendant in sorted order ($pair_order, $pair_case)"
+			cat "$cfg/check.err"
+			fail=1
+		fi
+	done
+	kill "$pair_pid" 2>/dev/null || :
+	wait "$pair_pid" 2>/dev/null || :
+	forget_pid "$pair_pid"
+	rm -rf "$pairdir"
+	# Markers count only at /tmp/<a> and /tmp/<a>/<b>, so the marked pair needs its
+	# own top directory: one marker there and one in sub, created in either order.
+	marker_top=$(mktemp -d /tmp/tmpcleaner-pair.XXXXXX)
+	for name in $pair_order; do
+		if [ "$name" = a ]; then
+			touch "$marker_top/.tmpcleaner-keep"
+		else
+			mkdir "$marker_top/sub"
+			touch "$marker_top/sub/.tmpcleaner-keep"
+		fi
+	done
+	touch "$marker_top/sub/f"
+	old "$marker_top/sub/f"
+	printf 'd %s - - - amM:12h\n' "$marker_top" > "$cfg/check-mark-pair.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-mark-pair.conf sh "$here/tmpcleaner" --check "$marker_top/sub/f" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $marker_top/sub/f" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by a .tmpcleaner-keep marker in $marker_top" ]; then
+		echo "FAIL: --check must name the first marker directory in sorted order ($pair_order)"
+		cat "$cfg/check.err"
+		fail=1
+	fi
+	rm -rf "$marker_top"
+	marker_top=
+done
+rm -f "$cfg/check-inuse-pair" "$cfg/check-mark-pair.conf" "$cfg/check.err"
 # A partial preview must account for every verdict that depends on it.
 check_tree=$(mktemp -d "$dir/check-denied.XXXXXX")
 blocked=$check_tree/job/private
