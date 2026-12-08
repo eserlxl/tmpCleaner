@@ -185,6 +185,10 @@ Every cleanup root must normalize under `/tmp` and resolve inside `/tmp`'s
 canonical tree. Outside roots and lexical or symlink escapes stop all modes
 before cleanup, including with `--prefix` (exit 1, or 2 with `--check`/`--check0`).
 `/tmp` itself must not be a symlink.
+The config is a cleanup policy: this path scope covers every rule except unaged
+lowercase `x` and boot-only (`!`) `x`/`X` exclusions, including types that
+`--clean` ignores, such as `f`, `L` and `w`. A line like `L /etc/foo - - - - /tmp`
+stops every mode with `cleanup root is outside /tmp`.
 Roots at or below nested `/tmp` mountpoints are refused too, including
 bind mounts and missing descendants. A parent root such as `/tmp` remains valid,
 including when `/tmp` itself is a mount. Unreadable or malformed mount information

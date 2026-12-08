@@ -8439,6 +8439,24 @@ for dropin_mode in real dry check rules raw; do
 done
 rm -rf "$scope_outside" "$cfg/conf.d/70-outside.conf"
 scope_outside=
+# Every rule except an exclusion needs a path under /tmp, even a type --clean ignores.
+touch "$dropin_root/scope-old"
+old "$dropin_root/scope-old"
+printf 'L /etc/tmpcleaner-test - - - - /tmp\n' > "$cfg/conf.d/70-outside.conf"
+for dropin_mode in rules real; do
+	case "$dropin_mode" in
+		rules) set -- --print-rules ;;
+		real) set -- ;;
+	esac
+	status=0
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" > "$cfg/dropin.out" 2> "$cfg/dropin.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/dropin.out" ] || [ ! -e "$dropin_root/scope-old" ] ||
+		! grep -Fq 'cleanup root is outside /tmp' "$cfg/dropin.err"; then
+		echo "FAIL: drop-in L rule outside /tmp must be refused in $dropin_mode mode"
+		fail=1
+	fi
+done
+rm -f "$dropin_root/scope-old" "$cfg/conf.d/70-outside.conf"
 mv "$cfg/conf.d" "$cfg/conf.d.fixture"
 ln -s "$cfg/missing-target" "$cfg/conf.d"
 for dropin_mode in real dry check rules raw; do

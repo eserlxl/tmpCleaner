@@ -55,6 +55,12 @@ an in-use directory, a marked directory or a CLI exclusion. Other matches
 can still clean their children.
 See [systemd's definition of X](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#X).
 
+`tmpcleaner.conf` is a cleanup policy, so every rule other than an unaged
+lowercase `x` or a boot-only (`!`) `x`/`X` exclusion must name a path under
+`/tmp`. This includes types that `--clean` ignores, such as `f`, `L` and `w`:
+a line like `L /etc/foo - - - - /tmp` stops every mode with
+`cleanup root is outside /tmp`, whatever `--prefix` selects.
+
 For every cleanup root, including an aged `x` or an active `X`, both the
 normalized path and its resolved target must stay under `/tmp`. Outside roots,
 `..` escapes and symlinks leading outside `/tmp` stop every mode before cleanup.
