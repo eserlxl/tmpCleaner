@@ -27,6 +27,11 @@ fi
 mask_controls() {
 	printf '%s' "$1" | LC_ALL=C tr '\001-\037\177' '[?*]'
 }
+# Store realpath "$@" in resolved_path; the x sentinel keeps trailing newlines in the name.
+resolve_path() {
+	resolved_path=$(realpath "$@" 2>/dev/null && printf x) || return 1
+	resolved_path=${resolved_path%"$nl"x}
+}
 scratch='' metrics_ready='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 failure_category() {
 	case "$exit_status:$failure" in
@@ -235,16 +240,14 @@ canonicalize_check() {
 	if [ -n "$check0" ] && [ "$parent" = "$cached_parent" ]; then
 		check=$cached_real_parent
 	else
-		# The sentinel preserves trailing newlines in a resolved directory name.
-		check=$(realpath -e -- "$parent" 2>/dev/null && printf x) || {
+		resolve_path -e -- "$parent" || {
 			dir=$parent
 			while [ ! -e "$dir" ] && [ "$dir" != /tmp ]; do
 				dir=${dir%/*}
 			done
 			check_path_missing "$dir"
 		}
-		check=${check%x}
-		check=${check%"$nl"}
+		check=$resolved_path
 		if [ -n "$check0" ]; then
 			cached_parent=$parent
 			cached_real_parent=$check
@@ -534,12 +537,11 @@ add_exclusion() {
 		''|.|..) parent=$path base= ;;
 		*) parent=${path%/*} ;;
 	esac
-	excl=$(realpath -m -- "${parent:-/}" 2>/dev/null && printf x) || {
+	resolve_path -m -- "${parent:-/}" || {
 		printf '%stmpcleaner: cannot canonicalize %s: %s\n' "$err_tag" "$1" "$excl_shown" >&2
 		exit "$errstatus"
 	}
-	excl=${excl%x}
-	excl=${excl%"$nl"}
+	excl=$resolved_path
 	[ -z "$base" ] || excl=${excl%/}/$base
 	case "$excl" in
 		/tmp|/tmp/*) ;;
@@ -2759,8 +2761,7 @@ unrelated_check_denials() {
 	' "$scratch/check-entries" 'RS=\n' "$scratch/preview" > "$scratch/check-denied" || return 1
 	# A symlinked parent in a diagnostic could point back into a requested tree.
 	while IFS= read -r denied; do
-		resolved=$(realpath -- "$denied" 2>/dev/null && printf x) || return 1
-		[ "$resolved" = "$denied${nl}x" ] || return 1
+		resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1
 	done < "$scratch/check-denied"
 }
 
@@ -3573,9 +3574,8 @@ snapshot() {
 					resolved_parent=/tmp
 					resolved=$root
 					parent_state=ok
-				elif resolved_parent=$(realpath -e -- "$parent" 2>/dev/null && printf x); then
-					resolved_parent=${resolved_parent%x}
-					resolved_parent=${resolved_parent%"$nl"}
+				elif resolve_path -e -- "$parent"; then
+					resolved_parent=$resolved_path
 					resolved=${resolved_parent%/}/${root##*/}
 					parent_state=ok
 				else
@@ -3585,9 +3585,8 @@ snapshot() {
 						walk_state=partial
 						parent_state=partial
 					fi
-					if resolved_parent=$(realpath -m -- "$parent" 2>/dev/null && printf x); then
-						resolved_parent=${resolved_parent%x}
-						resolved_parent=${resolved_parent%"$nl"}
+					if resolve_path -m -- "$parent"; then
+						resolved_parent=$resolved_path
 					else
 						resolved_parent=''
 						walk_state=partial
