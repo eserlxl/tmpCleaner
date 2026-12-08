@@ -827,20 +827,23 @@ case "${TMPCLEANER_TOP:-}" in
 	''|entries|bytes) ;;
 	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)" >&2; exit "$errstatus" ;;
 esac
+# env_value_ok NAME VALUE ERE [REJECT_ERE]: exit with a masked diagnostic
+# unless VALUE matches ERE and, when REJECT_ERE is given, does not match it.
+env_value_ok() {
+	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then
+		[ -n "${4-}" ] || return 0
+		printf '%s\0' "$2" | LC_ALL=C grep -zEq "$4" || return 0
+	fi
+	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
+	exit "$errstatus"
+}
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
-	printf '%s\0' "$TMPCLEANER_AGE" | LC_ALL=C grep -zEq '^[0-9]+(us|ms|s|m|min|h|d|w)?$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_AGE: $(mask_controls "$TMPCLEANER_AGE")" >&2
-		exit "$errstatus"
-	}
+	env_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'
 fi
 if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 	# Six digits keep -mmin within what find accepts; zero would expire every marker.
-	printf '%s\0' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C grep -zEq '^[0-9]{1,6}(m|min|h|d|w)$' &&
-		! printf '%s\0' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C grep -zEq '^0+[a-z]' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_MARKER_AGE: $(mask_controls "$TMPCLEANER_MARKER_AGE")" >&2
-		exit "$errstatus"
-	}
+	env_value_ok TMPCLEANER_MARKER_AGE "$TMPCLEANER_MARKER_AGE" '^[0-9]{1,6}(m|min|h|d|w)$' '^0+[a-z]'
 	marker_age_minutes=$(printf '%s\n' "$TMPCLEANER_MARKER_AGE" | LC_ALL=C gawk '
 		{
 			minutes = $0 + 0
@@ -853,16 +856,10 @@ if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 	') || exit "$errstatus"
 fi
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ]; then
-	printf '%s\0' "$TMPCLEANER_FULL_PERCENT" | LC_ALL=C grep -zEq '^([1-9][0-9]?|100)$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_PERCENT: $(mask_controls "$TMPCLEANER_FULL_PERCENT")" >&2
-		exit "$errstatus"
-	}
+	env_value_ok TMPCLEANER_FULL_PERCENT "$TMPCLEANER_FULL_PERCENT" '^([1-9][0-9]?|100)$'
 fi
 if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
-	printf '%s\0' "$TMPCLEANER_FULL_AGE" | LC_ALL=C grep -zEq '^[0-9]+(us|ms|s|m|min|h|d|w)?$' || {
-		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_FULL_AGE: $(mask_controls "$TMPCLEANER_FULL_AGE")" >&2
-		exit "$errstatus"
-	}
+	env_value_ok TMPCLEANER_FULL_AGE "$TMPCLEANER_FULL_AGE" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'
 fi
 failure=''
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
