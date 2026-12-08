@@ -2291,7 +2291,10 @@ filter_rules() {
 			if (substr(path, 1, 1) != "/" || index(path, "\\")) refuse()
 			# Select the original path. All cleanup roots still need scope checks.
 			selected = included(path)
-			if (selected) selected_rules++
+			# Only a rule that can clean under --clean counts; an unaged X may inherit an age
+			# (boot-only X was skipped above).
+			aged_cleanup = action !~ /!/ && has_age
+			if (selected && type ~ /^[dDevqQCrRxX]$/ && (aged_cleanup || type == "X")) selected_rules++
 			collect_x = walk_roots != "" && selected && type ~ /^[xX]$/ && action !~ /!/
 			if (type ~ /^[xX]$/ && path ~ /[[*?]/) {
 				if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
@@ -2333,7 +2336,7 @@ filter_rules() {
 				active_owners[lexical] = owner_state
 			if (collect_x && allowed > 0) record_x_root(lexical, lexical)
 			if (walk_roots != "" && type ~ /^[dDevqQCrR]$/)
-				record_root(lexical, (action !~ /!/ && has_age) ? $0 : "")
+				record_root(lexical, aged_cleanup ? $0 : "")
 			emit($0)
 		}
 		ENDFILE {

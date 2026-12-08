@@ -4432,7 +4432,35 @@ if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/old.txt" ]; then
 	echo 'FAIL: --prefix matching only an unaged x rule should warn once that no cleanup rule was selected, keep exit 0 and remove nothing'
 	fail=1
 fi
-rm -f "$cfg/prefix-none.err" "$cfg/prefix-x.conf"
+# Boot-only, unaged and create-only rules clean nothing under --clean, so they select no cleanup rule.
+mkdir "$argdir/rule"
+touch "$argdir/rule/old.txt"
+old "$argdir/rule/old.txt" "$argdir/rule"
+for prefix_rule in 'd! %s - - - 1h' 'd %s' 'f %s/old.txt'; do
+	# shellcheck disable=SC2059 # each rule template carries the path placeholder
+	{ cat "$conf"; printf "\\n$prefix_rule\\n" "$argdir/rule"; } > "$cfg/prefix-x.conf"
+	status=0
+	TMPCLEANER_CONF=$cfg/prefix-x.conf sh "$here/tmpcleaner" "--prefix=$argdir/rule" > /dev/null 2> "$cfg/prefix-none.err" || status=$?
+	warned=$(grep -Fxc 'tmpcleaner: --prefix selected no cleanup rule' "$cfg/prefix-none.err") || :
+	if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/rule/old.txt" ]; then
+		echo "FAIL: --prefix selecting only '$prefix_rule' should warn once that no cleanup rule was selected, keep exit 0 and remove nothing"
+		fail=1
+	fi
+done
+# Aged d, x, X glob and r rules, and an unaged X that may inherit an age, still select a cleanup rule.
+# The ages skip atime, which an unprivileged run cannot preserve; backend status 73 (an unsafe
+# path transition in a user namespace) comes after the warning step and still proves no warning.
+for prefix_rule in 'd %s - - - mM:1h' 'x %s - - - mM:1h' 'X %s/* - - - mM:1h' 'r %s/old.txt - - - mM:1h' 'X %s'; do
+	# shellcheck disable=SC2059 # each rule template carries the path placeholder
+	{ cat "$conf"; printf "\\n$prefix_rule\\n" "$argdir/rule"; } > "$cfg/prefix-x.conf"
+	status=0
+	TMPCLEANER_CONF=$cfg/prefix-x.conf sh "$here/tmpcleaner" --dry-run "--prefix=$argdir/rule" > /dev/null 2> "$cfg/prefix-none.err" || status=$?
+	if { [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; } || grep -Fq 'tmpcleaner: --prefix selected no cleanup rule' "$cfg/prefix-none.err" || [ ! -e "$argdir/rule/old.txt" ]; then
+		echo "FAIL: --dry-run --prefix selecting '$prefix_rule' should exit 0 without warning"
+		fail=1
+	fi
+done
+rm -rf "$cfg/prefix-none.err" "$cfg/prefix-x.conf" "$argdir/rule"
 for arg in --dry-run --prefix=/tmp --print-rules --remove --help --exclude-prefix --exclude-prefix= --exclude-prefix=relative --exclude-from0 --exclude-from0=relative extra ''; do
 	for with_excl in 0 1; do
 		if [ "$with_excl" = 1 ]; then

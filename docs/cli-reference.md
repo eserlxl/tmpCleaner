@@ -217,8 +217,11 @@ prefix, comparing whole path components literally. PATH must be an absolute
 path without `.` or `..` components, in the `=` form only; any other value exits
 2 before any config is read. When the prefixes select no cleanup rule, stderr
 warns `tmpcleaner: --prefix selected no cleanup rule` and the exit status is
-unchanged. A prefix that matches only unaged `x` or boot-only rules keeps those
-exclusions but still selects no cleanup rule, so it warns too.
+unchanged. Only a rule that can clean under `--clean` counts: an aged `d`, `D`,
+`e`, `v`, `q`, `Q`, `C`, `r`, `R` or `x` rule without `!`, or an `X` rule, which
+may inherit an age. A prefix that matches only boot-only (`!`) rules, unaged
+rules other than `X`, or non-cleanup types such as `f`, `L` or `w` keeps those
+rules but selects no cleanup rule, so it warns too.
 
 `--exclude-prefix=PATH` keeps PATH and everything below it, in addition to the
 in-use protection, and never lets a path that is in use be removed
