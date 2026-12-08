@@ -3638,8 +3638,13 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		exit "$errstatus"
 	fi
 	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots"
-	if ! parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots"; then
+	map_status=0
+	parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots" || map_status=$?
+	if [ "$map_status" -eq 1 ]; then
 		echo "${err_tag}tmpcleaner: --suggest-exclusions snapshot parent changed during the preview" >&2
+		exit "$errstatus"
+	elif [ "$map_status" -ne 0 ]; then
+		echo "${err_tag}tmpcleaner: cannot generate exclusion suggestions" >&2
 		exit "$errstatus"
 	fi
 	ROOTS=$scratch/walk-roots ROOTS_MAP=$scratch/before-roots OUT=$scratch/suggest-out \
@@ -3802,8 +3807,13 @@ for arg do
 			# The backend splits names at CR and LF. Skip every line that could
 			# come from such a name seen before or after the preview.
 			preview_snapshot "$arg" after "$scratch/after-preview" '' "$scratch/after-roots"
-			if ! parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots"; then
+			map_status=0
+			parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots" || map_status=$?
+			if [ "$map_status" -eq 1 ]; then
 				echo "${err_tag}tmpcleaner: --print-removable0 snapshot parent changed during the preview" >&2
+				exit "$errstatus"
+			elif [ "$map_status" -ne 0 ]; then
+				echo "${err_tag}tmpcleaner: --print-removable0 could not verify the preview against the snapshots" >&2
 				exit "$errstatus"
 			fi
 			ROOTS_MAP=$scratch/before-roots WARN_TAG=$warn_tag LC_ALL=C gawk -v mode="$arg" "$removable_preview_awk"'

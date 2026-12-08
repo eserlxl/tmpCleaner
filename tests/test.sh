@@ -13716,9 +13716,13 @@ for map_prose_case in before-trunc-nul root-mismatch after-extra; do
 		env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/alias-acct.conf \
 			sh "$here/tmpcleaner" "$preview_map_mode" \
 			> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+		expected_map_err='tmpcleaner: cannot generate exclusion suggestions'
+		[ "$preview_map_mode" != --print-removable0 ] ||
+			expected_map_err='tmpcleaner: --print-removable0 could not verify the preview against the snapshots'
 		if [ "$status" -ne 1 ] || [ -s "$cfg/alias-acct.out" ] ||
-			! grep -Fq 'snapshot parent changed during the preview' "$cfg/alias-acct.err"; then
-			echo "FAIL: malformed root-map comparison ($map_prose_case) during $preview_map_mode must abort without publishing paths"
+			! grep -Fxq "$expected_map_err" "$cfg/alias-acct.err" ||
+			grep -Fq 'parent changed' "$cfg/alias-acct.err"; then
+			echo "FAIL: malformed root-map comparison ($map_prose_case) during $preview_map_mode must report a verification failure without publishing paths"
 			fail=1
 		fi
 	done
@@ -13744,6 +13748,21 @@ for map_state_case in before-outside after-outside empty-parent; do
 		echo "FAIL: parent_mappings_unchanged() must reject $map_state_case even when resolved parents match"
 		fail=1
 	fi
+	for preview_map_mode in --print-removable0 --suggest-exclusions; do
+		printf 'visible' > "$alias_root/dir-a/nested/sub/seen"
+		old "$alias_root/dir-a/nested/sub/seen"
+		status=0
+		env "$@" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/alias-acct.conf \
+			sh "$here/tmpcleaner" "$preview_map_mode" \
+			> "$cfg/alias-acct.out" 2> "$cfg/alias-acct.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/alias-acct.out" ] ||
+			! grep -Fxq "tmpcleaner: $preview_map_mode snapshot parent changed during the preview" "$cfg/alias-acct.err" ||
+			grep -Fq 'could not verify' "$cfg/alias-acct.err" ||
+			grep -Fq 'cannot generate exclusion suggestions' "$cfg/alias-acct.err"; then
+			echo "FAIL: a changed parent mapping ($map_state_case) during $preview_map_mode must report the parent change"
+			fail=1
+		fi
+	done
 done
 rm -f "$alias_root/dir-a/nested/sub/seen" "$cfg/map-empty" "$cfg/map-trunc-state" "$cfg/map-trunc-root" \
 	"$cfg/map-trunc-root-nul" "$cfg/map-trunc-parent" "$cfg/map-trunc-nul" \
