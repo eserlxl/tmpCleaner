@@ -11905,6 +11905,10 @@ printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_MAX_SCAN_AGE' || {
 	echo 'FAIL: help should mention TMPCLEANER_MAX_SCAN_AGE'
 	fail=1
 }
+printf '%s\n' "$help_out" | grep -Fq 'Positive integer of at most six digits with m, min,' || {
+	echo 'FAIL: help should name the six-digit positive bound of TMPCLEANER_MARKER_AGE'
+	fail=1
+}
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_LIST' || {
 	echo "FAIL: help should mention TMPCLEANER_LIST"
 	fail=1

@@ -160,7 +160,8 @@ Environment variables:
   TMPCLEANER_AGE            Override duration on every aged d and D rule
                             (e.g. 6h, 30m)
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
-                            Whole minutes: m, min, h, d or w (e.g. 1h)
+                            Positive integer of at most six digits with m, min,
+                            h, d or w (e.g. 1h)
   TMPCLEANER_PROTECT_TMPDIR Set to 1 to protect live processes' TMPDIR directories
                             strictly below /tmp and owned by that process's
                             real UID (default: off)
