@@ -121,7 +121,9 @@ Options:
                    --exclude-from0=FILE and --with-sources
                    Exit 0 if removed, 1 if kept (only), 2 for an error (invalid
                    path or usage, unreadable config, invalid TMPCLEANER_* value,
-                   missing /proc, a failed in-use scan, or a backend failure).
+                   missing /proc, a refused cleanup rule, unreadable /tmp usage
+                   in pressure mode, an access-time refusal, a failed in-use
+                   scan, a scratch failure, or a backend failure).
                    With backend exit 73, checks still judge paths kept by a
                    nested mount or unaffected by directory permission denials.
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and
