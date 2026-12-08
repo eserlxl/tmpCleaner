@@ -30,6 +30,8 @@ removable0-forged-skip	$0 in forged {	0 {	FAIL: --print-removable0 must skip pre
 removable0-blocked-dir	for (path in dirs) if (!(path in blocked)) printf "%s%c", path, 0	for (path in dirs) printf "%s%c", path, 0	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
 escape-fail-closed	x_rule_paths rule '\n' "$2" > "$3" || return 1	x_rule_paths rule '\n' "$2" > "$3" || :	FAIL: a failed exclusion escape must stop
 quoted-target-refusal	if (length(path) >= path_max) refuse(label " exceeds the tmpfiles path limit")	if (length(path) > path_max) refuse(label " exceeds the tmpfiles path limit")	FAIL: --print-rules must refuse an overlong narrowed X glob match before running the backend
+check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain = 1; exit }	FAIL: --check must judge only paths unaffected by a partial preview (exact)
+stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
 EOF
 }
 
