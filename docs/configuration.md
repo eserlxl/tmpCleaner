@@ -82,7 +82,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 ## Environment variables
 
 - `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it).
-- `TMPCLEANER_AGE`: Override duration on every `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
+- `TMPCLEANER_AGE`: Override duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
@@ -134,7 +134,7 @@ When ready, remove the `Environment=TMPCLEANER_PREVIEW=1` line using
 
 ## Override the age
 
-Set `TMPCLEANER_AGE` to override the duration on every `d` and `D` rule (any modifier) (e.g. `6h`, `30m`) while keeping
+Set `TMPCLEANER_AGE` to override the duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`) while keeping
 its age-by letters and the config unchanged. Use a non-negative integer with
 an optional unit: `us`, `ms`, `s`, `m`, `min`, `h`, `d`, or `w` (seconds when
 omitted). An empty or invalid value stops the run before cleaning; when unset,
@@ -294,7 +294,7 @@ larger of the block percentage and the inode percentage, so a `/tmp` that runs
 out of inodes while block usage stays low still triggers pressure mode. `df`
 prints `-` in a column it cannot compute: for inodes on a filesystem without
 inode accounting (such as btrfs), and for blocks on a `/tmp` with no size limit
-(such as an unlimited tmpfs or ramfs). A `-` in either column counts as 0. At or above the threshold, it overrides the duration of every `d` and `D` rule,
+(such as an unlimited tmpfs or ramfs). A `-` in either column counts as 0. At or above the threshold, it overrides the duration of every aged `d` and `D` rule,
 including `TMPCLEANER_AGE`, and reports
 `tmpcleaner: /tmp is N% full (blocks B%, inodes I%), using age X` on stderr.
 Below the threshold, the configured age or `TMPCLEANER_AGE` applies; preview
