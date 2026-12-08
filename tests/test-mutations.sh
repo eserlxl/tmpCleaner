@@ -37,6 +37,11 @@ marker-age-week	else if ($0 == "w") minutes *= 10080	else if ($0 == "w") minutes
 outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
 raw-control-refusal	if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")	if (0) refuse("raw CR, FF or VT in rule")	FAIL: --cat-config import must not double-strip an embedded CR before CRLF
 from0-unterminated	print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " file > "/dev/stderr"	print; next	must reject an unterminated final path directly before cleanup
+symlink-terminator	if (walked && (!status || (status == 1 && link_walk_denials(ENVIRON["WALK_ERRORS"]))))	if (walked)	FAIL: empty WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
+snapshot-parent-change	if (p1 != p2 || s1 == "outside"	if (0 || s1 == "outside"	FAIL: redirecting a parent symlink
+check-newline-names	\( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit	-false -printf '!' -quit	FAIL: --check must reject directories holding control newline/CR filenames
+inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1 { printf	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
+denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
 EOF
 }
 
