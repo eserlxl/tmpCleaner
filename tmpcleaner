@@ -183,6 +183,8 @@ nl='
 '
 errstatus=1
 check=
+# check also holds the last --check0 path, so only check_one marks a single --check.
+check_one=
 check0=
 holders_file=
 export_holders=
@@ -287,7 +289,7 @@ case "${1:-}" in
 		esac
 		set -- "$mode" "$@" ;;
 	--check)
-		errstatus=2 cr=$(printf '\r')
+		errstatus=2 cr=$(printf '\r') check_one=1
 		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
 		requested=$2; shift 2
 		validate_mode_args '--with-sources --exclude-from0=-' "$@"
@@ -703,6 +705,13 @@ tmpfiles_fields_awk='
 	}'
 
 # Shorten overlong exclusion paths and encode tmpfiles quoted fields in the C locale.
+# File names are untrusted (any user can hold a file open), so each must
+# match only itself. NUL-separated, so a newline in a name cannot start a
+# new rule. tmpfiles treats a path with * ? [ as a glob: there, escape the
+# glob characters, or a file named "*" would exclude all of /tmp. Then
+# C-escape \ " and all control bytes for the quoted field and double % (specifier).
+# LC_ALL=C: names are bytes, not text. In a UTF-8 locale length() and
+# regexes operate on characters and can mishandle invalid UTF-8 bytes.
 x_escape_awk='
 	BEGIN { path_max = 4096 }
 	function init_controls(i) {
@@ -1856,14 +1865,11 @@ rules() {
 		echo "${err_tag}tmpcleaner: cannot preserve directory access time for this age policy; refusing before the protection walk" >&2
 		exit "$errstatus"
 	fi
-	# File names are untrusted (any user can hold a file open), so each must
-	# match only itself. NUL-separated, so a newline in a name cannot start a
-	# new rule. tmpfiles treats a path with * ? [ as a glob: there, escape the
-	# glob characters, or a file named "*" would exclude all of /tmp. Then
-	# C-escape \ " and all control bytes for the quoted field and double % (specifier).
-	# LC_ALL=C: names are bytes, not text. In a UTF-8 locale length() and
-	# regexes operate on characters and can mishandle invalid UTF-8 bytes.
-	[ -z "$check$export_holders" ] || holders_file=$scratch/holders
+	# Only --check reasons and --print-holders0 read holder PIDs.
+	if [ -n "$check_one$export_holders" ]; then
+		holders_file=$scratch/holders
+		: > "$holders_file" || return 1
+	fi
 	if [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then
 		scan_started=''
 		read -r scan_started _ 2>/dev/null < /proc/uptime || scan_started=''
@@ -1906,7 +1912,7 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 KEEP_INDEX=${check:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
+	CHECKING=$check$check0 KEEP_INDEX=${check_one:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
 	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk"'
 		function normalize(path, flags, cmd, saved, result, got, status) {
 			cmd = "realpath " flags " -- " quote(path) " 2>/dev/null"
@@ -2411,34 +2417,41 @@ if [ "${1:-}" = --print-markers0 ]; then
 	exit 0
 fi
 
+# Holder reader shared by --print-holders0 and the --check reason pass. The in-use
+# scan writes PATH\0PIDS\0 records to HOLDERS, PIDS separated by spaces; RS must be "\0".
+holders_loader_awk='
+# Collect the distinct PIDs of each path in pids[], first seen first; exit with status on a bad record.
+function load_holders(status, holders_file, got, hpath, hpids, n, pid_list, i, pid, seen) {
+	holders_file = ENVIRON["HOLDERS"]
+	while ((got = (getline hpath < holders_file)) > 0) {
+		if (RT != "\0" || (getline hpids < holders_file) != 1 || RT != "\0") exit status
+		n = split(hpids, pid_list, " ")
+		for (i = 1; i <= n; i++) {
+			pid = pid_list[i]
+			if (pid == "" || ((hpath, pid) in seen)) continue
+			seen[hpath, pid] = 1
+			pids[hpath] = (hpath in pids) ? pids[hpath] " " pid : pid
+		}
+	}
+	if (got < 0 || close(holders_file) != 0) exit status
+}'
+
 if [ "${1:-}" = --print-holders0 ]; then
 	generate_rules
 	filter_in_use || exit 1
-	{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } ||
-		HOLDERS=$scratch/holders LC_ALL=C gawk '
-			BEGIN {
-				RS = "\0"
-				holders_file = ENVIRON["HOLDERS"]
-				while ((got = (getline hpath < holders_file)) > 0) {
-					if (RT != "\0" || (getline hpids < holders_file) != 1 || RT != "\0") exit 1
-					n = split(hpids, pid_list, " ")
-					for (i = 1; i <= n; i++) {
-						pid = pid_list[i]
-						if (pid == "" || ((hpath, pid) in seen)) continue
-						seen[hpath, pid] = 1
-						pids[hpath] = (hpath in pids) ? pids[hpath] " " pid : pid
-					}
-				}
-				if (got < 0 || close(holders_file) != 0) exit 1
-			}
-			BEGINFILE { if (ERRNO != "") exit 1 }
-			RT != "\0" { exit 1 }
-			$0 in pids { printf "%s%c%s%c", $0, 0, pids[$0], 0 }
-		' "$scratch/export-sorted" > "$scratch/holders-sorted" || {
+	HOLDERS=$scratch/holders LC_ALL=C gawk "$holders_loader_awk"'
+		BEGIN {
+			RS = "\0"
+			load_holders(1)
+		}
+		BEGINFILE { if (ERRNO != "") exit 1 }
+		RT != "\0" { exit 1 }
+		$0 in pids { printf "%s%c%s%c", $0, 0, pids[$0], 0 }
+	' "$scratch/export-sorted" > "$scratch/holders-sorted" || {
 		echo "${err_tag}tmpcleaner: cannot export in-use holders" >&2
 		exit 1
 	}
-	[ ! -f "$scratch/holders-sorted" ] || cat "$scratch/holders-sorted"
+	cat "$scratch/holders-sorted"
 	exit
 fi
 
@@ -2896,31 +2909,20 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed
-			holders_arg=
-			{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } || holders_arg=$scratch/holders
-			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$holders_arg KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
-				function holders(target, holders_file, got, hpath, hpids, n, pid_list, i, pid, seen, shown_pids, comm_file, comm, who) {
-					holders_file = ENVIRON["HOLDERS"]
-					if (holders_file == "") return ""
-					while ((got = (getline hpath < holders_file)) > 0) {
-						if (RT != "\0" || (getline hpids < holders_file) != 1 || RT != "\0") exit 2
-						if (hpath == target) {
-							n = split(hpids, pid_list, " ")
-							for (i = 1; i <= n && shown_pids < 3; i++) {
-								pid = pid_list[i]
-								if (pid in seen) continue
-								seen[pid] = 1
-								comm_file = "/proc/" pid "/comm"
-								comm = (getline comm < comm_file) > 0 ? comm : "?"
-								close(comm_file)
-								sub(/\n$/, "", comm)
-								gsub(/[\001-\037\177]/, "?", comm)
-								if (comm == "") comm = "?"
-								who = who (shown_pids++ ? ", " : "") "PID " pid " (" comm ")"
-							}
-						}
+			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk$holders_loader_awk"'
+				function holders(target, n, pid_list, i, pid, comm_file, comm, who) {
+					load_holders(2)
+					n = split(pids[target], pid_list, " ")
+					for (i = 1; i <= n && i <= 3; i++) {
+						pid = pid_list[i]
+						comm_file = "/proc/" pid "/comm"
+						comm = (getline comm < comm_file) > 0 ? comm : "?"
+						close(comm_file)
+						sub(/\n$/, "", comm)
+						gsub(/[\001-\037\177]/, "?", comm)
+						if (comm == "") comm = "?"
+						who = who (i > 1 ? ", " : "") "PID " pid " (" comm ")"
 					}
-					if (got < 0 || close(holders_file) != 0) exit 2
 					return who
 				}
 				# tmpfiles matches globs with fnmatch(FNM_PATHNAME | FNM_PERIOD): * ? and

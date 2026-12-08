@@ -606,6 +606,10 @@ if [ -n "\${AWK_SHIM_INUSE:-}" ] && { [ -n "\${CANONICAL_SCRATCH:-}" ] || { [ -n
 		set -- "\$@" "\$arg"
 	done
 fi
+if [ "\${AWK_SHIM_NO_HOLDERS:-}" = 1 ] && [ -n "\${HOLDERS:-}" ] && [ -n "\${SYMLINKS:-}" ]; then
+	# Let the in-use scan record no holder, so it never writes the holders file.
+	export HOLDERS=
+fi
 if [ -n "\${AWK_SHIM_HOLDERS:-}" ] && [ -n "\${HOLDERS:-}" ]; then
 	if [ -n "\${CHECK:-}" ] && [ -n "\${KEEP_RULES:-}" ]; then
 		export HOLDERS="\$AWK_SHIM_HOLDERS"
@@ -2780,6 +2784,14 @@ for holders_kind in dir odd trunc; do
 		fail=1
 	fi
 done
+status=0
+AWK_SHIM_NO_HOLDERS=1 TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_METRICS=$cfg/raw.prom \
+	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-holders0 > "$cfg/export-fail.out" 2> "$cfg/export-fail.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/export-fail.out" ] || [ -s "$cfg/export-fail.err" ]; then
+	echo 'FAIL: --print-holders0 must exit 0 with empty output when the scan records no holder'
+	cat "$cfg/export-fail.err"
+	fail=1
+fi
 rm -f "$cfg/inuse-trunc" "$cfg/holders-odd" "$cfg/holders-trunc" "$cfg/export-fail.out" "$cfg/export-fail.err"
 for raw_file in "$raw_open" "$raw_root/closed" "$raw_root/static"; do
 	[ "$(cat "$raw_file")" = unchanged ] || { echo 'FAIL: raw inventory changed a fixture file'; fail=1; }
@@ -4606,6 +4618,17 @@ for name in old.txt 'open a%b.txt' new.txt; do
 		fail=1
 	fi
 done
+# The reason names at most three distinct holder PIDs, in recorded order.
+printf '%s\0%s\0' "$dir/open a%b.txt" '99999991 99999991 99999992 99999993 99999994' > "$cfg/check-holders-many"
+status=0
+check_out=$(AWK_SHIM_HOLDERS=$cfg/check-holders-many TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/open a%b.txt" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/open a%b.txt" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: in use by a running process: PID 99999991 (?), PID 99999992 (?), PID 99999993 (?)' ]; then
+	echo 'FAIL: --check must name the first three distinct holder PIDs'
+	cat "$cfg/check.err"
+	fail=1
+fi
+rm -f "$cfg/check-holders-many"
 # A partial preview must account for every verdict that depends on it.
 check_tree=$(mktemp -d "$dir/check-denied.XXXXXX")
 blocked=$check_tree/job/private
