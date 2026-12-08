@@ -931,10 +931,13 @@ if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 fi
 failure=''
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
-	dfout=$(df --output=pcent,ipcent /tmp) || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
-	usage_line=$(printf '%s\n' "$dfout" | sed -n '2p') || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
-	parsed=$(printf '%s\n' "$usage_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
-	[ -n "$parsed" ] || { echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2; exit "$errstatus"; }
+	# df's own status is checked apart from the pipe, so its failure is never masked.
+	dfout=$(df --output=pcent,ipcent /tmp) &&
+		parsed=$(printf '%s\n' "$dfout" | sed -n '2s/^[[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') &&
+		[ -n "$parsed" ] || {
+		echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2
+		exit "$errstatus"
+	}
 	block_use=${parsed% *}
 	block_use=${block_use%\%}
 	[ "$block_use" != - ] || block_use=0
@@ -2366,10 +2369,11 @@ parsed_tmpfiles() {
 
 generate_rules() {
 	failure=protection
-	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || {
+	protection_failed() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
+	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
 	scan_failed='' walk_incomplete=''
 	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C gawk '
 		NR == 1 && $1 == "systemd" { version = int($2) }
@@ -2377,7 +2381,7 @@ generate_rules() {
 	') || tmpfiles_version=0
 	rules || {
 		if [ "$walk_incomplete" = 1 ]; then
-			echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
+			protection_failed
 		elif [ "$scan_failed" = 1 ]; then
 			echo "${err_tag}tmpcleaner: cannot scan processes in use; nothing was removed" >&2
 		else
@@ -2385,10 +2389,7 @@ generate_rules() {
 		fi
 		exit "$errstatus"
 	}
-	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" "${1:-}" || {
-		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
-		exit "$errstatus"
-	}
+	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" "${1:-}" || protection_failed
 	set --
 	[ "$tmpfiles_version" -lt 256 ] || set -- --dry-run
 	# Keep the original configured x/X lines for --check and probe all x/X fields
@@ -2405,10 +2406,7 @@ generate_rules() {
 			else print
 		}
 		END { if (close(keep_rules) != 0 || fflush() != 0) exit 1 }
-	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || {
-		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
-		exit "$errstatus"
-	}
+	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || protection_failed
 	keep_status=0
 	parsed_tmpfiles --create "$@" - < "$scratch/keep-probe" 2> "$scratch/keep-errors" || keep_status=$?
 	# Without --dry-run an unprivileged probe cannot open root-only directories:
