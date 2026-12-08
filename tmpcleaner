@@ -190,6 +190,16 @@ reject_check_line_breaks() {
 			;;
 	esac
 }
+# Exit 2 for a --check path that did not resolve. $1 is the nearest directory
+# that should hold it; when the caller cannot search $1, the path is hidden.
+check_path_missing() {
+	if [ -d "$1" ] && [ ! -x "$1" ]; then
+		printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
+		exit 2
+	fi
+	printf '%s\n' "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
+	exit 2
+}
 canonicalize_check() {
 	shown=$(printf '%s' "$requested" | LC_ALL=C tr '\001-\037\177' '[?*]')
 	reject_check_line_breaks "$requested"
@@ -216,12 +226,7 @@ canonicalize_check() {
 			while [ ! -e "$dir" ] && [ "$dir" != /tmp ]; do
 				dir=${dir%/*}
 			done
-			if [ -d "$dir" ] && [ ! -x "$dir" ]; then
-				printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
-				exit 2
-			fi
-			printf '%s\n' "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
-			exit 2
+			check_path_missing "$dir"
 		}
 		check=${check%x}
 		check=${check%"$nl"}
@@ -231,14 +236,7 @@ canonicalize_check() {
 		fi
 	fi
 	[ -z "$base" ] || check=${check%/}/$base
-	[ -L "$check" ] || [ -e "$check" ] || {
-		if [ -d "${check%/*}" ] && [ ! -x "${check%/*}" ]; then
-			printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
-			exit 2
-		fi
-		printf '%s\n' "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
-		exit 2
-	}
+	[ -L "$check" ] || [ -e "$check" ] || check_path_missing "${check%/*}"
 	reject_check_line_breaks "$check"
 	case "$check" in
 		/tmp/*) ;;
