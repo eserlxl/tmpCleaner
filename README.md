@@ -85,9 +85,10 @@ To enable the timer during installation (the previous default), run
 then run `sudo make install ENABLE_TIMER=1`. Value `0` (default `0`) does not stop
 an already running timer.
 
-Linux with systemd >= 249 (>= 256 for the previews: `--dry-run`, `--check`,
-`--check0`, `--print-removable0` and `--suggest-exclusions`) and GNU
-coreutils >= 8.32 are required. Requirements, Makefile variables, migrating
+Linux with systemd >= 249 (>= 256 for the previews: `--dry-run`, also run by
+`TMPCLEANER_PREVIEW=1` and `make preview`, `--check`, `--check0`,
+`--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`)
+and GNU coreutils >= 8.32 are required. Requirements, Makefile variables, migrating
 from a source install to the package, and uninstalling are in
 [docs/installation.md](docs/installation.md).
 

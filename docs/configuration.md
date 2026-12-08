@@ -119,6 +119,8 @@ sudo systemctl enable --now tmpcleaner.timer
 journalctl -u tmpcleaner
 ```
 
+Preview runs use `systemd-tmpfiles --dry-run`, so they need systemd >= 256.
+
 Read the journal for a few days to see what each run would remove. Each run
 prints a preview notice and the usual `--dry-run` paths and counts, without
 removing anything, writing metrics or emitting a JSON completion record.

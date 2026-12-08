@@ -4,7 +4,7 @@ Requirements, AUR and source installs, Makefile variables, and uninstalling.
 
 ## Requirements
 
-Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for the previews: `--dry-run`, `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`).
+Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`).
 GNU coreutils >= 8.32, GNU findutils, gawk, grep, sed, and util-linux (`flock`, `mount`, `unshare`). diffutils is optional for a source install: only the merge notice's diff output needs it.
 
 ## Install
