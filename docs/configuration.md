@@ -205,7 +205,10 @@ Only absolute paths strictly below `/tmp` qualify; bare `/tmp` (including
 spellings such as `/tmp/.`), relative paths, paths escaping `/tmp`, missing
 paths and non-directories add no protection. When the process exits, the next
 scan adds no protection from its `TMPDIR`; the usual age and other protections
-still apply.
+still apply. Only the environment a process received when it started counts: a
+`TMPDIR` it sets later (with `setenv`, or Python's `os.environ`) is not seen.
+A job that changes `TMPDIR` after starting must export it before launching
+its children, or keep the directory with a `.tmpcleaner-keep` marker.
 
 Unset or empty keeps the default behavior. Any value other than `1` or empty
 stops the run before cleaning. For the service, add a drop-in with

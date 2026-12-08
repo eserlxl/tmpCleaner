@@ -88,6 +88,10 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
 
 ### Limits
 
+- `TMPCLEANER_PROTECT_TMPDIR=1` sees only the environment a process started
+  with; a `TMPDIR` set later inside the process is not seen. Export it before
+  launching the job's children, or use a `.tmpcleaner-keep` marker
+  ([configuration](configuration.md#protect-live-jobs-tmpdir-directories)).
 - By default, if access to a live worker's `/proc` entries is denied, tmpcleaner
   warns and cleans using the references it could read. An old file held only
   by that worker can then be removed. An unreadable `/tmp` subtree can also
