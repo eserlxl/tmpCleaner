@@ -220,10 +220,20 @@ check_migration() {
 	shift
 	before=$(migration_files)
 	expected=$(
-		for path in "$source_service" "$source_timer"; do
-			if [ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]; then
+		# Follow the hook's path order: a mask notice for a /dev/null symlink,
+		# an override notice for any other existing path not passed for removal.
+		for path in "$source_bin" "$source_service" "$source_timer"; do
+			[ -e "$path" ] || [ -L "$path" ] || continue
+			if [ "$path" != "$source_bin" ] && [ -L "$path" ] && [ "$(readlink "$path")" = /dev/null ]; then
 				printf 'Keeping systemd mask %s in place.\n' "$path"
+				continue
 			fi
+			case " $* " in
+			*" $path "*) ;;
+			*)
+				printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$path"
+				;;
+			esac
 		done
 		if [ "$#" -gt 0 ]; then
 			printf '%s\n' 'WARNING: tmpcleaner source install left in place:'
@@ -236,7 +246,7 @@ check_migration() {
 			exit 1
 		fi
 		advice=$(printf '%s\n' "$out" | grep -E \
-			'Keeping systemd mask |WARNING: tmpcleaner source install left in place|sudo rm |make uninstall|systemctl unmask|Delete the listed files' || :)
+			'Keeping systemd mask |Keeping local override |WARNING: tmpcleaner source install left in place|sudo rm |make uninstall|systemctl unmask|Delete the listed files' || :)
 		if [ "$advice" != "$expected" ]; then
 			fail_check "$scenario ($transaction)" "unexpected migration advice: $out"
 		elif [ "$(migration_files)" != "$before" ]; then
