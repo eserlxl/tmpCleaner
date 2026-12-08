@@ -169,7 +169,8 @@ mount already preserves it. Otherwise tmpcleaner uses `unshare` and `mount`
 from util-linux to set `nodiratime` on the mount containing `/tmp` in a private
 mount namespace. If it cannot establish that view, it reports
 `cannot preserve directory access time` before the protection walk and exits
-with status 1 (2 for `--check` and `--check0`).
+with status 1 (2 for `--check` and `--check0`). A run reports this refusal
+under the `protection` [failure category](status-and-logs.md).
 
 ## Expire abandoned markers
 
