@@ -2733,10 +2733,7 @@ unrelated_check_denials() {
 check_preview() {
 	check_status=0
 	preview=$(tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$1" 2>&1) || check_status=$?
-	printf '%s\n' "$preview" > "$scratch/preview" || {
-		echo "${err_tag}tmpcleaner: cannot write the --check scratch file" >&2
-		refuse_check
-	}
+	printf '%s\n' "$preview" > "$scratch/preview" || check_scratch_failed
 	case "$check_status" in 0|73) ;; *) refuse_check ;; esac
 }
 

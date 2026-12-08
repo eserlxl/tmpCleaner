@@ -465,6 +465,12 @@ case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 		printf '%s\n' "\$d"
 		exit 0
 		;;
+	full-preview:-d|full-preview:"-d -p "*)
+		d=\$("$(command -v mktemp)" "\$@") || exit 1
+		ln -s /dev/full "\$d/preview" || exit 1
+		printf '%s\n' "\$d"
+		exit 0
+		;;
 	full-suggest-out:-d|full-suggest-out:"-d -p "*)
 		d=\$("$(command -v mktemp)" "\$@") || exit 1
 		ln -s /dev/full "\$d/suggest-out" || exit 1
@@ -5913,7 +5919,8 @@ for check_fail_case in \
 	desc-dir desc-trunc judge-mounts-dir judge-mounts-trunc \
 	v0-keep-rules-dir \
 	holders-dir holders-odd holders-trunc \
-	keep-rules-dir inuse-dir inuse-trunc; do
+	keep-rules-dir inuse-dir inuse-trunc \
+	preview-full check0-preview-full; do
 	status=0
 	case "$check_fail_case" in
 		nested-dir)
@@ -5977,6 +5984,13 @@ for check_fail_case in \
 		inuse-trunc)
 			AWK_SHIM_INUSE=$cfg/check-inuse-trunc TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		preview-full)
+			MKTEMP_SHIM_FAIL=full-preview TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check "$dir/old.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-preview-full)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				MKTEMP_SHIM_FAIL=full-preview TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
 	esac
 	check_fail_mode=--check
 	case "$check_fail_case" in check0-*) check_fail_mode=--check0 ;; esac
