@@ -224,7 +224,8 @@ must be an absolute path to a readable regular file, in the `=` form only, or
 `-` to read standard input once outside `--check0`. `--exclude-from0=-` with
 `--check0`, or specified more than once, exits 2. A missing or non-regular FILE,
 a final record without its NUL, a record holding a newline or carriage return,
-or a path outside `/tmp` (`tmpcleaner: --exclude-from0 must be under /tmp: PATH`)
+an empty or relative record (`tmpcleaner: --exclude-from0 record must be an
+absolute path: RECORD`), or a path outside `/tmp` (`tmpcleaner: --exclude-from0 must be under /tmp: PATH`)
 aborts before anything is cleaned with the same exit status as
 `--exclude-prefix`.
 

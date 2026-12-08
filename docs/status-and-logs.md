@@ -86,7 +86,7 @@ fixed strings on a non-zero exit:
 | `stale-snapshot` | `TMPCLEANER_MAX_SCAN_AGE` refused cleanup because the snapshot was too old or its age could not be determined. |
 | `backend` | `systemd-tmpfiles --clean` returned non-zero. |
 | `signal` | The run received `SIGHUP`, `SIGINT` or `SIGTERM`. |
-| `error` | Any other non-zero exit. |
+| `error` | Any other non-zero exit, including an unreadable `/tmp` usage in pressure mode and a missing `/proc`. |
 
 `removed_files` and `removed_directories` are
 non-negative integer disappearance counts. `removed_bytes` is the non-negative
