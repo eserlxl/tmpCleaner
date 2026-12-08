@@ -34,6 +34,9 @@ check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain 
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
 marker-age-day	else if ($0 == "d") minutes *= 1440	else if ($0 == "d") minutes *= 60	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
 marker-age-week	else if ($0 == "w") minutes *= 10080	else if ($0 == "w") minutes *= 1440	FAIL: --check must keep a 6-day-old marker under a 1w expiry
+outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
+raw-control-refusal	if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")	if (0) refuse("raw CR, FF or VT in rule")	FAIL: --cat-config import must not double-strip an embedded CR before CRLF
+from0-unterminated	print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " file > "/dev/stderr"	print; next	must reject an unterminated final path directly before cleanup
 EOF
 }
 
