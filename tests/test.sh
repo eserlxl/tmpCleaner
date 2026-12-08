@@ -6975,6 +6975,15 @@ if [ "$status" -ne 1 ] || [ ! -e "$dir/escapefail.txt" ] ||
 	echo 'FAIL: a failed stdout write must stop --suggest-exclusions cleanly'
 	fail=1
 fi
+# A preview that cannot be saved to scratch must stop with the scratch diagnostic.
+status=0
+MKTEMP_SHIM_FAIL=full-preview TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --suggest-exclusions \
+	> "$cfg/escapefail.out" 2> "$cfg/escapefail.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/escapefail.out" ] || [ ! -e "$dir/escapefail.txt" ] ||
+	[ "$(grep -Fxc 'tmpcleaner: cannot write the --suggest-exclusions scratch file' "$cfg/escapefail.err")" != 1 ]; then
+	echo 'FAIL: a failed preview scratch write must stop --suggest-exclusions with the scratch diagnostic'
+	fail=1
+fi
 rm -f "$dir/escapefail.txt" "$cfg/escapefail.out" "$cfg/escapefail.err"
 # Protection-layer NUL loaders and rule readers must fail closed on directories and unterminated records.
 prot_root=$(mktemp -d "$dir/prot-loader.XXXXXX")
