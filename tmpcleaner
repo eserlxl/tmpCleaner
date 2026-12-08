@@ -350,6 +350,16 @@ env_choice() {
 	for env_choice_ok; do [ "$env_choice_value" != "$env_choice_ok" ] || return 0; done
 	echo "${err_tag}tmpcleaner: $env_choice_msg" >&2; exit "$errstatus"
 }
+# env_value_ok NAME VALUE ERE [REJECT_ERE]: exit with a masked diagnostic
+# unless VALUE matches ERE and, when REJECT_ERE is given, does not match it.
+env_value_ok() {
+	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then
+		[ -n "${4-}" ] || return 0
+		printf '%s\0' "$2" | LC_ALL=C grep -zEq "$4" || return 0
+	fi
+	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
+	exit "$errstatus"
+}
 env_choice TMPCLEANER_PREVIEW 'expected 1 or empty' "${TMPCLEANER_PREVIEW:-}" '' 1
 # Print the seconds from START to the /proc/uptime reading with two decimals;
 # exit 1 on an invalid reading or when a nonempty LIMIT (seconds) is exceeded.
@@ -466,16 +476,8 @@ fi
 env_choice TMPCLEANER_SUMMARY 'expected json or empty' "${TMPCLEANER_SUMMARY:-}" '' json
 env_choice TMPCLEANER_PROTECT_TMPDIR 'expected 1 or empty' "${TMPCLEANER_PROTECT_TMPDIR:-}" '' 1
 env_choice TMPCLEANER_REQUIRE_COMPLETE_SCAN 'expected 1 or empty' "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" '' 1
-case "${TMPCLEANER_MAX_SCAN_AGE:-}" in
-	'') ;;
-	*[!0-9]*|???????*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_MAX_SCAN_AGE" >&2; exit "$errstatus" ;;
-	*)
-		[ "$TMPCLEANER_MAX_SCAN_AGE" -gt 0 ] || {
-			echo "${err_tag}tmpcleaner: invalid TMPCLEANER_MAX_SCAN_AGE" >&2
-			exit "$errstatus"
-		}
-		;;
-esac
+[ -z "${TMPCLEANER_MAX_SCAN_AGE:-}" ] ||
+	env_value_ok TMPCLEANER_MAX_SCAN_AGE "$TMPCLEANER_MAX_SCAN_AGE" '^[0-9]{1,6}$' '^0+$'
 
 # A full /tmp may still hold a new directory but no data: when the default
 # location cannot store a byte, retry once in /dev/shm before aborting.
@@ -892,16 +894,6 @@ conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 dropins
 env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul
 env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
-# env_value_ok NAME VALUE ERE [REJECT_ERE]: exit with a masked diagnostic
-# unless VALUE matches ERE and, when REJECT_ERE is given, does not match it.
-env_value_ok() {
-	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then
-		[ -n "${4-}" ] || return 0
-		printf '%s\0' "$2" | LC_ALL=C grep -zEq "$4" || return 0
-	fi
-	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
-	exit "$errstatus"
-}
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
 	env_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'

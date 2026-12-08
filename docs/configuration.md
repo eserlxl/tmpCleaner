@@ -246,7 +246,8 @@ Environment=TMPCLEANER_REQUIRE_COMPLETE_SCAN=1
 Set `TMPCLEANER_MAX_SCAN_AGE` to a positive integer number of seconds of at
 most six digits, for example `30`. Unset or empty leaves cleanup unchanged;
 zero, longer numbers and other values stop the run before cleaning with
-`invalid TMPCLEANER_MAX_SCAN_AGE`.
+`invalid TMPCLEANER_MAX_SCAN_AGE: <value>`, where control characters in the
+value show as `?`.
 
 For real cleanup, tmpcleaner reads the first field of `/proc/uptime` just
 before the in-use scan and again immediately before invoking cleanup. This

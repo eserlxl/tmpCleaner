@@ -10221,7 +10221,7 @@ for scan_limit in 0 000000 -1 +1 1.5 1s 1000000 ' 1' "1${nl}" bogus; do
 		TMPCLEANER_MAX_SCAN_AGE=$scan_limit CLEAN_SHIM_MARKER=$cfg/scan-age.called \
 			TMPCLEANER_CONF=$cfg/scan-age.conf sh "$here/tmpcleaner" "$@" >/dev/null 2> "$cfg/scan-age.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$scan_root/old" ] || [ -e "$cfg/scan-age.called" ] ||
-			[ "$(cat "$cfg/scan-age.err")" != 'tmpcleaner: invalid TMPCLEANER_MAX_SCAN_AGE' ]; then
+			[ "$(cat "$cfg/scan-age.err")" != "tmpcleaner: invalid TMPCLEANER_MAX_SCAN_AGE: $(printf '%s' "$scan_limit" | tr '\n' '?')" ]; then
 			echo 'FAIL: invalid scan age must stop before cleaning with the usual error status'
 			fail=1
 		fi
@@ -11058,7 +11058,7 @@ done
 for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_MAX_SCAN_AGE; do
 	expected_error="tmpcleaner: invalid $invalid_setting"
 	case "$invalid_setting" in
-		TMPCLEANER_MAX_SCAN_AGE) ;;
+		TMPCLEANER_MAX_SCAN_AGE) expected_error="$expected_error: bogus" ;;
 		TMPCLEANER_SUMMARY) expected_error="$expected_error (expected json or empty)" ;;
 		*) expected_error="$expected_error (expected 1 or empty)" ;;
 	esac
