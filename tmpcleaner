@@ -3229,19 +3229,9 @@ if [ -n "$check$check0" ]; then
 	esac
 fi
 
-preview_entries_awk="$preview_message_awk"'
-function load_roots(file, state, root, parent, leaf, resolved, got) {
-	while ((got = (getline state < file)) > 0) {
-		if (RT != "\0" || (getline root < file) != 1 || RT != "\0" ||
-			(getline parent < file) != 1 || RT != "\0") { failed = 1; exit 1 }
-		if (state != "ok" || parent == "") continue
-		leaf = root
-		sub(/^.*\//, "", leaf)
-		resolved = (parent == "/" ? "" : parent) "/" leaf
-		root_map[root] = resolved
-	}
-	if (got < 0 || close(file) != 0) { failed = 1; exit 1 }
-}
+# Size snapshot reader shared by the previews and the real-run report; with no root_map entries
+# stable_path returns the walked pathname unchanged.
+size_loader_awk='
 # Key each non-directory size snapshot record by both its walked and its stable pathname.
 function load_sizes(file, record, sep, path, size, got) {
 	while ((got = (getline record < file)) > 0) {
@@ -3265,6 +3255,19 @@ function stable_path(path, cur, suffix) {
 		}
 	} while (sub(/\/[^/]*$/, "", cur) && cur != "")
 	return path
+}'
+preview_entries_awk="$preview_message_awk$size_loader_awk"'
+function load_roots(file, state, root, parent, leaf, resolved, got) {
+	while ((got = (getline state < file)) > 0) {
+		if (RT != "\0" || (getline root < file) != 1 || RT != "\0" ||
+			(getline parent < file) != 1 || RT != "\0") { failed = 1; exit 1 }
+		if (state != "ok" || parent == "") continue
+		leaf = root
+		sub(/^.*\//, "", leaf)
+		resolved = (parent == "/" ? "" : parent) "/" leaf
+		root_map[root] = resolved
+	}
+	if (got < 0 || close(file) != 0) { failed = 1; exit 1 }
 }
 function block_parents(path) {
 	while (sub(/\/[^/]*$/, "", path) && path != "") blocked[path] = 1
@@ -3893,7 +3896,7 @@ if [ -n "$walk_failure" ]; then
 fi
 # Stage both output streams until the formatter has written the counts and closed its files.
 REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$scratch/before SIZES=$sizes_file \
-	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} LC_ALL=C gawk -v list="$list_mode" "$breakdown_awk"'
+	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} LC_ALL=C gawk -v list="$list_mode" "$size_loader_awk$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
 		bytes = 0
@@ -3901,14 +3904,7 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		before = ENVIRON["BEFORE"]
 		printf "" > report
 		sizes_file = ENVIRON["SIZES"]
-		if (sizes_file != "") {
-			while ((got = (getline record < sizes_file)) > 0) {
-				if (RT != "\0") { failed = 1; exit 1 }
-				sep = index(record, " ")
-				if (sep > 1) sizes[substr(record, sep + 1)] = substr(record, 1, sep - 1) + 0
-			}
-			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
-		}
+		if (sizes_file != "") load_sizes(sizes_file)
 		for (i = 1; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\x%02x", i)
 		escapes[sprintf("%c", 127)] = "\\x7f"
 		escapes[sprintf("%c", 92)] = "\\x5c"
@@ -3929,7 +3925,7 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 			if ((getline record < before) != 1 || RT != "\0") { failed = 1; exit 1 }
 		} while (substr(record, 3) != path)
 		directory = (substr(record, 1, 1) == "d")
-		size = directory ? 0 : sizes[record]
+		size = directory ? 0 : sizes[path]
 		if (directory) directories++
 		else {
 			files++
