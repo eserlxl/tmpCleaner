@@ -139,12 +139,13 @@ Environment variables:
   TMPCLEANER_CONF           Path to configuration file
                             (default: /etc/tmpcleaner/tmpcleaner.conf)
                             Drop-ins: <path>.d/*.conf, read after it in byte order
-  TMPCLEANER_AGE            Override duration on every d and D rule
+  TMPCLEANER_AGE            Override duration on every aged d and D rule
                             (e.g. 6h, 30m)
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
                             Whole minutes: m, min, h, d or w (e.g. 1h)
   TMPCLEANER_PROTECT_TMPDIR Set to 1 to protect live processes' TMPDIR directories
-                            strictly below /tmp (default: off)
+                            strictly below /tmp and owned by that process's
+                            real UID (default: off)
   TMPCLEANER_REQUIRE_COMPLETE_SCAN
                             Set to 1 to require complete process, inode and marker scans
                             (unset or empty: tolerate partial scans)
@@ -157,8 +158,8 @@ Environment variables:
                             larger of block and inode usage counts ('-' = 0).
                             If df fails or prints unexpected output, the run
                             aborts (exit 1, or 2 with --check/--check0)
-  TMPCLEANER_FULL_AGE       Age duration to use when /tmp usage meets or
-                            exceeds TMPCLEANER_FULL_PERCENT
+  TMPCLEANER_FULL_AGE       Age duration for every aged d and D rule when /tmp
+                            usage meets or exceeds TMPCLEANER_FULL_PERCENT
   TMPCLEANER_LIST           Set to 1 to list removed paths with control bytes
                             and backslashes escaped, top for the top-10
                             per-entry breakdown, or nul for raw NUL-separated

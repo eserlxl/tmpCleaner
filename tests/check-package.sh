@@ -31,6 +31,7 @@ expect 0 'Usage: tmpcleaner' --help
 expect 0 'Cleanup filters' --help
 expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
+expect 0 "owned by that process's" --help
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
