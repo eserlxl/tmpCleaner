@@ -11,8 +11,12 @@ set -eu
 failure=config
 
 has_dry_run=
+with_sources=
 for arg do
-	[ "$arg" != --dry-run ] || has_dry_run=1
+	case "$arg" in
+		--dry-run) has_dry_run=1 ;;
+		--with-sources) with_sources=1 ;;
+	esac
 done
 previewing=0
 if [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then
@@ -76,10 +80,6 @@ if [ -n "${JOURNAL_STREAM:-}" ] &&
 	warn_tag='<4>'
 fi
 
-with_sources=
-for arg do
-	[ "$arg" != --with-sources ] || with_sources=1
-done
 if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then
 	echo "${err_tag}tmpcleaner: --with-sources requires --print-rules or --check" >&2
 	exit 2
