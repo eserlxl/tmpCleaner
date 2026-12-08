@@ -1255,9 +1255,12 @@ in_use() {
 			for (i = 1; i <= queued; i++)
 				if (outcome[batch[i]] == "denied") unreadable[batch_task[i]] = 1
 		}
-		function tmpdirs(task, file, line, path, args, queued, batch, batch_task, n, i, depth, parts, components, uid, saved, fields, got) {
+		# Threads share one environment, so read it once per process, mount
+		# namespace, root and real UID. Try the group leader first: a worker
+		# that exits before the batched stat would leave the directory unseen.
+		# Fall back to a sibling when a thread yields no readable environment.
+		function tmpdirs(task, file, line, path, args, queued, batch, batch_task, n, i, depth, parts, components, uid, saved, fields, got, key, members, key_uid, member, m, nm, read) {
 			for (task in rootlink) {
-				if (failed) return
 				file = task "/status"
 				saved = RS
 				RS = "\n"
@@ -1272,42 +1275,59 @@ in_use() {
 				close(file)
 				RS = saved
 				if (uid !~ /^[0-9]+$/) continue
-				file = task "/environ"
-				while ((got = getline line < file) > 0) {
-					if (index(line, "TMPDIR=") != 1) continue
-					path = substr(line, 8)
-					if (length(path) > 4096) break
-					gsub(/\/+/, "/", path)
-					sub(/\/$/, "", path)
-					if (index(path, "/tmp/") != 1) break
-					# Check lexical scope without changing symlink/.. resolution by stat.
-					n = split(path, parts, "/")
-					depth = 0
-					for (i = 1; i <= n; i++) {
-						if (parts[i] == "" || parts[i] == ".") continue
-						if (parts[i] == "..") {
-							if (depth) depth--
-						} else components[++depth] = parts[i]
-					}
-					if (depth > 1 && components[1] == "tmp") {
-						path = task "/root" path
-						path_holder[path] = group_pid(task)
-						path_uid[path] = uid
-						batch[++queued] = path
-						batch_task[queued] = task
-						args = args " " quote(path)
-						if (queued >= 200 || length(args) > 65536) {
-							verify_tmpdirs(batch, batch_task, queued, args)
-							delete batch
-							delete batch_task
-							args = ""
-							queued = 0
+				key = group_pid(task) SUBSEP namespace[task] SUBSEP rootlink[task] SUBSEP uid
+				split(task, parts, "/")
+				if (parts[5] == parts[3]) members[key] = task (key in members ? " " members[key] : "")
+				else members[key] = (key in members ? members[key] " " : "") task
+				key_uid[key] = uid
+			}
+			for (key in members) {
+				if (failed) return
+				uid = key_uid[key]
+				nm = split(members[key], member, " ")
+				for (m = 1; m <= nm; m++) {
+					task = member[m]
+					read = 0
+					file = task "/environ"
+					while ((got = getline line < file) > 0) {
+						read = 1
+						if (index(line, "TMPDIR=") != 1) continue
+						path = substr(line, 8)
+						if (length(path) > 4096) break
+						gsub(/\/+/, "/", path)
+						sub(/\/$/, "", path)
+						if (index(path, "/tmp/") != 1) break
+						# Check lexical scope without changing symlink/.. resolution by stat.
+						n = split(path, parts, "/")
+						depth = 0
+						for (i = 1; i <= n; i++) {
+							if (parts[i] == "" || parts[i] == ".") continue
+							if (parts[i] == "..") {
+								if (depth) depth--
+							} else components[++depth] = parts[i]
 						}
+						if (depth > 1 && components[1] == "tmp") {
+							path = task "/root" path
+							path_holder[path] = group_pid(task)
+							path_uid[path] = uid
+							batch[++queued] = path
+							batch_task[queued] = task
+							args = args " " quote(path)
+							if (queued >= 200 || length(args) > 65536) {
+								verify_tmpdirs(batch, batch_task, queued, args)
+								delete batch
+								delete batch_task
+								args = ""
+								queued = 0
+							}
+						}
+						break
 					}
-					break
+					if (read_error(got)) unreadable[task] = 1
+					close(file)
+					# An empty environment can come from an exiting thread.
+					if (read && got >= 0) break
 				}
-				if (read_error(got)) unreadable[task] = 1
-				close(file)
 			}
 			if (!failed && queued) verify_tmpdirs(batch, batch_task, queued, args)
 		}

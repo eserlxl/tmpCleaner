@@ -1645,6 +1645,56 @@ if ! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpc
 	fail=1
 fi
 rm -rf "$tmpdir_root"/batch*
+# Threads share one environment: a two-thread holder stats its TMPDIR once and
+# still protects it.
+if command -v python3 >/dev/null; then
+	touch "$tmpdir_root/job/f"
+	old "$tmpdir_root/job/f"
+	(cd / && TMPDIR=$tmpdir_root/job exec python3 -c 'import threading, time
+threading.Thread(target=time.sleep, args=(3600,), daemon=True).start()
+time.sleep(3600)') </dev/null >/dev/null 2>&1 &
+	tmpdir_pid=$!
+	pids="$pids $tmpdir_pid"
+	waited=0
+	until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C gawk '
+		BEGIN { RS = "\0"; status = ARGV[2]; ARGV[2] = "" }
+		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
+		END {
+			RS = "\n"
+			while ((getline line < status) > 0) if (line ~ /^Threads:[ \t]+2$/) threads = 1
+			exit !(found && threads)
+		}
+	' "/proc/$tmpdir_pid/environ" "/proc/$tmpdir_pid/status" 2>/dev/null; do
+		if [ "$waited" -ge 100 ]; then
+			echo 'FAIL: timed out waiting for the two-thread TMPDIR holder'
+			exit 1
+		fi
+		waited=$((waited + 1))
+		sleep 0.1
+	done
+	rm -f "$cfg/tmpdir.stat"
+	status=0
+	check_out=$(STAT_SHIM_VERIFY_LOG=$cfg/tmpdir.stat TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf \
+		sh "$here/tmpcleaner" --check "$tmpdir_root/job/f" 2>"$cfg/tmpdir.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $tmpdir_root/job/f" ]; then
+		echo 'FAIL: a two-thread TMPDIR holder must keep its idle old files'
+		fail=1
+	fi
+	if ! TMPDIR_TEST_PREFIX=/proc/$tmpdir_pid/task/ TMPDIR_TEST_SUFFIX=/root$tmpdir_root/job LC_ALL=C gawk '
+		BEGIN { RS = "\0" }
+		index($0, ENVIRON["TMPDIR_TEST_PREFIX"]) == 1 && substr($0, length($0) - length(ENVIRON["TMPDIR_TEST_SUFFIX"]) + 1) == ENVIRON["TMPDIR_TEST_SUFFIX"] { n++ }
+		END { exit n != 1 }
+	' "$cfg/tmpdir.stat"; then
+		echo 'FAIL: a two-thread TMPDIR holder must have its TMPDIR stat'"'"'ed once'
+		fail=1
+	fi
+	kill "$tmpdir_pid"
+	wait "$tmpdir_pid" 2>/dev/null || :
+	pids=${pids%" $tmpdir_pid"}
+	rm -f "$cfg/tmpdir.stat"
+else
+	echo 'SKIP: two-thread TMPDIR holder (python3 is unavailable)'
+fi
 # An unresolvable TMPDIR must not exceed the shell argument limit when quoted.
 tmpdir_overlong=$(gawk 'BEGIN { printf "/tmp/"; for (i = 0; i < 40000; i++) printf "%c", 39 }')
 touch "$tmpdir_root/job/f"
@@ -9756,6 +9806,50 @@ for complete_scan in 1 unset ''; do
 	fi
 done
 rm -f "$fresh/mapped-fallback"
+# Threads share one environment: TMPDIR is read and stat'ed once per process,
+# mount namespace, root and UID, through the leader first. A sibling supplies
+# it when the leader's environment is unreadable, which is still reported.
+mkdir -p "$fake_proc/999999301/task/999999301" "$fake_proc/999999301/task/999999302"
+fake_uid=$(id -ru)
+: > "$cfg/extra-links"
+for fake_tid in 999999301 999999302; do
+	printf 'Name:\tenvthread\nState:\tS (sleeping)\nTgid:\t999999301\nPid:\t%s\nUid:\t%s\t%s\t%s\t%s\nThreads:\t2\n' \
+		"$fake_tid" "$fake_uid" "$fake_uid" "$fake_uid" "$fake_uid" > "$fake_proc/999999301/task/$fake_tid/status"
+	printf 'HOME=/\0TMPDIR=%s\0' "$fresh/envthread" > "$fake_proc/999999301/task/$fake_tid/environ"
+	printf '%s\0%s\0%s\0%s\0' /proc/999999301/task/$fake_tid/ns/mnt 'mnt:[4026539992]' \
+		/proc/999999301/task/$fake_tid/root / >> "$cfg/extra-links"
+done
+for env_case in shared leader-unreadable; do
+	env_task=999999301
+	if [ "$env_case" = leader-unreadable ]; then
+		rm -f "$fake_proc/999999301/task/999999301/environ"
+		mkdir "$fake_proc/999999301/task/999999301/environ"
+		env_task=999999302
+	fi
+	rm -f "$cfg/envthread.stat"
+	status=0
+	shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" STAT_SHIM_VERIFY_LOG="$cfg/envthread.stat" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		sh "$here/tmpcleaner" --print-in-use0 > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 0 ] || ! ENV_TEST_PATH=/proc/999999301/task/$env_task/root$fresh/envthread LC_ALL=C gawk '
+		BEGIN { RS = "\0" }
+		index($0, "/proc/999999301/task/") == 1 { n++; if ($0 == ENVIRON["ENV_TEST_PATH"]) hit = 1 }
+		END { exit !(n == 1 && hit) }
+	' "$cfg/envthread.stat"; then
+		echo "FAIL: TMPDIR of a two-thread process must be stat'ed once, through one readable thread ($env_case)"
+		fail=1
+	fi
+	if [ "$env_case" = shared ]; then
+		if grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+			echo 'FAIL: a shared thread environment must not report partial visibility'
+			fail=1
+		fi
+	elif ! grep -Fq 'incomplete visibility into live processes (/proc/999999301/task/999999301)' "$cfg/complete-scan.err"; then
+		echo 'FAIL: an unreadable leader environment must still report partial visibility'
+		fail=1
+	fi
+done
+rm -rf "$fake_proc/999999301" "$cfg/envthread.stat"
 # net/unix read errors on the first namespace member are suppressed when a later
 # member supplies the table, but mark the scan partial if every member fails.
 mkdir -p "$fake_proc/999999201/task/999999201/net/unix" "$fake_proc/999999202/task/999999202/net"
