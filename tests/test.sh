@@ -4411,18 +4411,27 @@ done
 # A prefix that selects no rule warns once and keeps the exit status.
 status=0
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--prefix=$argdir/no-such-rule" > /dev/null 2> "$cfg/prefix-none.err" || status=$?
-warned=$(grep -Fxc 'tmpcleaner: --prefix selected no configured rule' "$cfg/prefix-none.err") || :
+warned=$(grep -Fxc 'tmpcleaner: --prefix selected no cleanup rule' "$cfg/prefix-none.err") || :
 if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/old.txt" ]; then
 	echo 'FAIL: --dry-run --prefix selecting no configured rule should warn once and keep exit 0'
 	fail=1
 fi
 # A prefix that selects the configured root must not warn.
 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run "--prefix=$dir" > /dev/null 2> "$cfg/prefix-none.err" || :
-if grep -Fq 'tmpcleaner: --prefix selected no configured rule' "$cfg/prefix-none.err" || [ ! -e "$argdir/old.txt" ]; then
+if grep -Fq 'tmpcleaner: --prefix selected no cleanup rule' "$cfg/prefix-none.err" || [ ! -e "$argdir/old.txt" ]; then
 	echo 'FAIL: --dry-run --prefix selecting a configured rule should not warn'
 	fail=1
 fi
-rm -f "$cfg/prefix-none.err"
+# A prefix that matches only an unaged x rule keeps it but selects no cleanup rule.
+{ cat "$conf"; printf '\nx %s\n' "$argdir/old.txt"; } > "$cfg/prefix-x.conf"
+status=0
+TMPCLEANER_CONF=$cfg/prefix-x.conf sh "$here/tmpcleaner" "--prefix=$argdir/old.txt" > /dev/null 2> "$cfg/prefix-none.err" || status=$?
+warned=$(grep -Fxc 'tmpcleaner: --prefix selected no cleanup rule' "$cfg/prefix-none.err") || :
+if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/old.txt" ]; then
+	echo 'FAIL: --prefix matching only an unaged x rule should warn once that no cleanup rule was selected, keep exit 0 and remove nothing'
+	fail=1
+fi
+rm -f "$cfg/prefix-none.err" "$cfg/prefix-x.conf"
 for arg in --dry-run --prefix=/tmp --print-rules --remove --help --exclude-prefix --exclude-prefix= --exclude-prefix=relative --exclude-from0 --exclude-from0=relative extra ''; do
 	for with_excl in 0 1; do
 		if [ "$with_excl" = 1 ]; then

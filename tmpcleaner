@@ -2355,7 +2355,7 @@ filter_rules() {
 		END {
 			if (refused) exit 1
 			if (length(includes) && !selected_rules)
-				print ENVIRON["WARN_TAG"] "tmpcleaner: --prefix selected no configured rule" > "/dev/stderr"
+				print ENVIRON["WARN_TAG"] "tmpcleaner: --prefix selected no cleanup rule" > "/dev/stderr"
 			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root, owners[root], narrowed_unaged[pattern])) {
 				$0 = narrowed[pattern]
 				refuse("cannot narrow X glob across a directory age rule")

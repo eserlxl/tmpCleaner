@@ -211,9 +211,10 @@ root, other users' `/proc` entries and root-only directories are omitted, and
 `--prefix=PATH` selects configured rule paths equal to or below any supplied
 prefix, comparing whole path components literally. PATH must be an absolute
 path without `.` or `..` components, in the `=` form only; any other value exits
-2 before any config is read. When the prefixes select no configured rule, stderr
-warns `tmpcleaner: --prefix selected no configured rule` and the exit status is
-unchanged.
+2 before any config is read. When the prefixes select no cleanup rule, stderr
+warns `tmpcleaner: --prefix selected no cleanup rule` and the exit status is
+unchanged. A prefix that matches only unaged `x` or boot-only rules keeps those
+exclusions but still selects no cleanup rule, so it warns too.
 
 `--exclude-prefix=PATH` keeps PATH and everything below it, in addition to the
 in-use protection, and never lets a path that is in use be removed
