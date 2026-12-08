@@ -6135,7 +6135,7 @@ ln -s old "$spellings/parent${nl}link"
 ln -s old "$spellings/parent${cr}link"
 ln -s "target${nl}dir" "$spellings/hidden"
 for spelling in file-slash outside-slash lf-parent cr-parent resolved-lf; do
-	diagnostic='contains a newline or carriage return'
+	diagnostic='cannot match a path that contains a newline or carriage return'
 	case "$spelling" in
 		file-slash) target=$spellings/old/file/; diagnostic="path does not exist: $target" ;;
 		outside-slash) target=$spellings/outside/; diagnostic="path must be under /tmp: $target" ;;
@@ -6149,8 +6149,8 @@ for spelling in file-slash outside-slash lf-parent cr-parent resolved-lf; do
 		status=0
 		printf '%s\0' "$spellings/old/file" "$target" |
 			TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! grep -Fq "$diagnostic" "$cfg/check0.err"; then
-			echo "FAIL: $mode should reject $spelling before printing a verdict"
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! grep -Fq "tmpcleaner: $mode $diagnostic" "$cfg/check0.err"; then
+			echo "FAIL: $mode should reject $spelling before printing a verdict, naming its mode"
 			fail=1
 		fi
 	done
@@ -6712,7 +6712,7 @@ for bad_entry_dir in "$check0_perf/nldir" "$check0_perf/crdir"; do
 	printf '%s\0' "$bad_entry_dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
-		! grep -Fq 'cannot judge a directory holding names with newlines or carriage returns' "$cfg/check0.err"; then
+		! grep -Fxq "tmpcleaner: --check0 cannot judge a directory holding names with newlines or carriage returns: $bad_entry_dir" "$cfg/check0.err"; then
 		echo "FAIL: --check0 must reject directories holding control newline/CR filenames ($bad_entry_dir)"
 		fail=1
 	fi
@@ -6723,9 +6723,13 @@ for bad_check0 in "$dir/missing" relative "$newline"; do
 	printf '%s\0' "$dir/old.txt" "$bad_check0" |
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-	expected_err=$bad_check0
-	[ "$bad_check0" != "$newline" ] || expected_err="contains a newline or carriage return: $dir/new?line"
-	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! grep -Fq "$expected_err" "$cfg/check0.err"; then
+	case "$bad_check0" in
+		"$dir/missing") expected_err="path does not exist: $bad_check0" ;;
+		relative) expected_err="requires an absolute path under /tmp: $bad_check0" ;;
+		*) expected_err="cannot match a path that contains a newline or carriage return: $dir/new?line" ;;
+	esac
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		! grep -Fxq "tmpcleaner: --check0 $expected_err" "$cfg/check0.err"; then
 		echo "FAIL: --check0 should exit 2 with empty stdout and name invalid path ($bad_check0)"
 		fail=1
 	fi
@@ -6744,6 +6748,25 @@ if [ "$(id -u)" -ne 0 ]; then
 	check_err=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/locked/f" 2>&1) || status=$?
 	if [ "$status" -ne 2 ] || ! printf '%s\n' "$check_err" | grep -Fq -- "--check cannot read $dir/locked/f"; then
 		echo "FAIL: --check directly under a non-searchable directory should report it as unreadable"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$dir/locked/sub/f" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check0 cannot read $dir/locked/sub/f" ]; then
+		echo "FAIL: --check0 under a non-searchable directory should name its own mode in the unreadable diagnostic"
+		fail=1
+	fi
+	# A searchable but unreadable ancestor lets the path resolve; the entry walk then refuses it.
+	chmod 311 "$dir/locked"
+	status=0
+	printf '%s\0' "$dir/locked/sub/f" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		! grep -Fxq "tmpcleaner: --check0 cannot read $dir/locked/sub/f" "$cfg/check0.err" ||
+		grep -Fq 'tmpcleaner: --check ' "$cfg/check0.err"; then
+		echo "FAIL: --check0 below an unreadable ancestor should name its own mode in the unreadable diagnostic"
 		fail=1
 	fi
 fi
@@ -6853,13 +6876,13 @@ status=0
 printf '%s/missing-\rpath\0' "$dir" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
-	[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check cannot match a path that contains a newline or carriage return: $dir/missing-?path" ]; then
+	[ "$(cat "$cfg/check0.err")" != "tmpcleaner: --check0 cannot match a path that contains a newline or carriage return: $dir/missing-?path" ]; then
 	echo "FAIL: --check0 should reject nonexistent paths containing carriage return with CR diagnostic"
 	fail=1
 fi
 ctrl_missing=$(printf '%s/missing-\033]0;pwned\007\177x' "$dir")
-ctrl_missing_expected="tmpcleaner: --check path does not exist: $dir/missing-?]0;pwned??x"
 for ctrl_mode in check0 check; do
+	ctrl_missing_expected="tmpcleaner: --$ctrl_mode path does not exist: $dir/missing-?]0;pwned??x"
 	status=0
 	if [ "$ctrl_mode" = check0 ]; then
 		printf '%s\0' "$ctrl_missing" |

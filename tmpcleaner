@@ -195,21 +195,32 @@ check=
 # check also holds the last --check0 path, so only check_one marks a single --check.
 check_one=
 check0=
+# The check mode named in check diagnostics; --check0 replaces it.
+check_mode=--check
 holders_file=
 export_holders=
 [ "${1:-}" != --print-holders0 ] || export_holders=1
+# Print a check diagnostic that names the active mode (--check or --check0).
+check_note() {
+	printf '%s\n' "${err_tag}tmpcleaner: $check_mode $1" >&2
+}
+# Print a check diagnostic and take the usage-error exit.
+check_error() {
+	check_note "$1"
+	exit 2
+}
+# Name a checked path that cannot be read; callers choose how to exit.
+check_unreadable() {
+	check_note "cannot read $shown"
+}
 # A --check or --check0 scratch read or write failed: name the step before the usage-error exit.
 check_scratch_failed() {
-	scratch_mode=--check
-	[ -z "$check0" ] || scratch_mode=--check0
-	printf '%s\n' "${err_tag}tmpcleaner: $scratch_mode cannot process its scratch files" >&2
-	exit 2
+	check_error 'cannot process its scratch files'
 }
 reject_check_line_breaks() {
 	case "$1" in
 		*"$nl"*|*"$cr"*)
-			printf '%s\n' "${err_tag}tmpcleaner: --check cannot match a path that contains a newline or carriage return${check0:+: $shown}" >&2
-			exit 2
+			check_error "cannot match a path that contains a newline or carriage return${check0:+: $shown}"
 			;;
 	esac
 }
@@ -217,11 +228,10 @@ reject_check_line_breaks() {
 # that should hold it; when the caller cannot search $1, the path is hidden.
 check_path_missing() {
 	if [ -d "$1" ] && [ ! -x "$1" ]; then
-		printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
+		check_unreadable
 		exit 2
 	fi
-	printf '%s\n' "${err_tag}tmpcleaner: --check path does not exist: $shown" >&2
-	exit 2
+	check_error "path does not exist: $shown"
 }
 canonicalize_check() {
 	# The --check0 stdin validator already masked each record.
@@ -229,7 +239,7 @@ canonicalize_check() {
 	reject_check_line_breaks "$requested"
 	case "$requested" in
 		/tmp/*) ;;
-		*) printf '%s\n' "${err_tag}tmpcleaner: --check requires an absolute path under /tmp${check0:+: $shown}" >&2; exit 2 ;;
+		*) check_error "requires an absolute path under /tmp${check0:+: $shown}" ;;
 	esac
 	# Resolve directories as the preview does. A trailing slash, "." or ".."
 	# requires a directory. Any other last component keeps its own identity.
@@ -262,7 +272,7 @@ canonicalize_check() {
 	reject_check_line_breaks "$check"
 	case "$check" in
 		/tmp/*) ;;
-		*) printf '%s\n' "${err_tag}tmpcleaner: --check path must be under /tmp: $shown" >&2; exit 2 ;;
+		*) check_error "path must be under /tmp: $shown" ;;
 	esac
 }
 validate_mode_args() {
@@ -306,12 +316,12 @@ case "${1:-}" in
 		set -- "$mode" "$@" ;;
 	--check)
 		errstatus=2 cr=$(printf '\r') check_one=1
-		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || { echo "${err_tag}tmpcleaner: --check requires one absolute path under /tmp" >&2; exit 2; }
+		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || check_error 'requires one absolute path under /tmp'
 		requested=$2; shift 2
 		validate_mode_args '--with-sources --exclude-from0=-' "$@"
 		canonicalize_check ;;
 	--check0)
-		errstatus=2 cr=$(printf '\r') check0=1; shift
+		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
 		validate_mode_args '' "$@" ;;
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
@@ -670,22 +680,21 @@ if [ "$#" -gt 0 ]; then
 fi
 if [ -n "$check0" ]; then
 	if [ -d /proc/self/fd/0 ]; then
-		echo "${err_tag}tmpcleaner: --check0 cannot read stdin" >&2
-		exit 2
+		check_error 'cannot read stdin'
 	fi
 	# Reject unterminated records and line breaks while the original NUL record boundaries are intact.
-	ERR_TAG=$err_tag LC_ALL=C gawk '
+	CHECK_MODE=$check_mode ERR_TAG=$err_tag LC_ALL=C gawk '
 		BEGIN {
 			RS = "\0"
 			while ((got = (getline record)) > 0) {
 				if (RT != "\0") {
-					print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 stdin ends with an unterminated record" > "/dev/stderr"
+					print ENVIRON["ERR_TAG"] "tmpcleaner: " ENVIRON["CHECK_MODE"] " stdin ends with an unterminated record" > "/dev/stderr"
 					exit 1
 				}
 				if (record ~ /[\n\r]/) {
 					shown = record
 					gsub(/[\001-\037\177]/, "?", shown)
-					print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
+					print ENVIRON["ERR_TAG"] "tmpcleaner: " ENVIRON["CHECK_MODE"] " cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
 					exit 1
 				}
 				# Pair each record with its masked display so the loop below needs no tr per record.
@@ -695,7 +704,7 @@ if [ -n "$check0" ]; then
 				print shown
 			}
 			if (got < 0 || ERRNO != "") {
-				print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 cannot read stdin" > "/dev/stderr"
+				print ENVIRON["ERR_TAG"] "tmpcleaner: " ENVIRON["CHECK_MODE"] " cannot read stdin" > "/dev/stderr"
 				exit 1
 			}
 		}
@@ -708,7 +717,7 @@ if [ -n "$check0" ]; then
 		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" || check_scratch_failed
 		check0_read=1
 	done < "$scratch/check0-paths" > "$scratch/check0-resolved" || check_scratch_failed
-	[ "$check0_read" = 1 ] || { echo "${err_tag}tmpcleaner: --check0 requires at least one path on stdin" >&2; exit 2; }
+	[ "$check0_read" = 1 ] || check_error 'requires at least one path on stdin'
 fi
 
 # Decode tmpfiles action words and locate fields while keeping quoted or escaped blanks intact.
@@ -2558,7 +2567,7 @@ check_entries() {
 	start_dir=${nested_root:-$check}
 	dir=${start_dir%/*}
 	while [ -n "$dir" ]; do
-		[ -r "$dir" ] || { printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2; refuse_check; }
+		[ -r "$dir" ] || { check_unreadable; refuse_check; }
 		[ "$dir" = /tmp ] && break
 		dir=${dir%/*}
 	done
@@ -2571,12 +2580,12 @@ check_entries() {
 		entries=$(walk_command env LC_ALL=C find "$check" -xdev -ignore_readdir_race -mindepth 1 -regextype posix-extended \
 			\( -regex "$mount_re" -prune -printf M -o \( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit -o -printf . \) \
 			-fprint0 "$descendants" 2>/dev/null) || {
-			printf '%s\n' "${err_tag}tmpcleaner: --check cannot read $shown" >&2
+			check_unreadable
 			refuse_check
 		}
 		case "$entries" in
 			*!*)
-				printf '%s\n' "${err_tag}tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}" >&2
+				check_note "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"
 				refuse_check
 				;;
 			*M*) entries=contains-mount ;;

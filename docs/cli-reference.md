@@ -101,7 +101,9 @@ prints `removed\0PATH\0` or `kept\0PATH\0` per input path in input order with
 `PATH` exactly as given. Kept reasons are not printed (use `--check` for one
 path's reason). It requires at least one path on standard input; an empty list
 exits 2 before configuration is read. It exits 0 when every path would be removed,
-1 when at least one is kept, and 2 on any error.
+1 when at least one is kept, and 2 on any error. Its path, stdin and scratch
+diagnostics name the mode, so they start with `tmpcleaner: --check0 ` where
+`--check` prints `tmpcleaner: --check `.
 
 Retained cleanup roots with `.` or `..` components stop every mode before cleanup
 (exit 1, or 2 with `--check`/`--check0`). Use canonical configured roots for
