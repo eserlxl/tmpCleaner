@@ -3407,6 +3407,32 @@ for badvar in TMPCLEANER_AGE= TMPCLEANER_FULL_PERCENT=0 TMPCLEANER_FULL_PERCENT=
 		fail=1
 	fi
 done
+# systemd-tmpfiles rejects an age that overflows its microsecond counter only
+# after the in-use scan; the validator must stop such a value first.
+for badvar in TMPCLEANER_AGE=99999999999999999999d TMPCLEANER_FULL_AGE=99999999999999999999d \
+	TMPCLEANER_AGE=9000000000000000000us TMPCLEANER_FULL_AGE=9000000000000000000 TMPCLEANER_AGE=14880953w; do
+	status=0
+	shim env "$badvar" TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	if [ "$status" -ne 1 ] || [ "$(cat "$cfg/bad.err")" != "tmpcleaner: invalid ${badvar%%=*}: ${badvar#*=}" ]; then
+		echo "FAIL: overflowing duration $badvar should be rejected"
+		fail=1
+	fi
+	status=0
+	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
+	[ "$status" = 2 ] || {
+		echo "FAIL: overflowing duration $badvar should make --check exit 2"
+		fail=1
+	}
+done
+for goodvar in TMPCLEANER_AGE=999999w TMPCLEANER_FULL_AGE=999999w TMPCLEANER_AGE=8999999999999998976us \
+	TMPCLEANER_AGE=00000000000000000000001d TMPCLEANER_AGE=14880952w; do
+	status=0
+	shim env "$goodvar" TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	if [ "$status" -ne 0 ] || grep -q 'invalid' "$cfg/bad.err"; then
+		echo "FAIL: representable duration $goodvar should be accepted"
+		fail=1
+	fi
+done
 status=0
 shim env TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_FULL_AGE=1800 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
 if [ "$status" -ne 0 ] || grep -q 'invalid' "$cfg/bad.err"; then
@@ -11130,7 +11156,8 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || [ -e "$summary_root/raced
 	fail=1
 fi
 rm -rf "$summary_root/kept" "$cfg/summary.prom"
-for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER_AGE=bogus stale-snapshot strict-walk strict-markers scan-failure; do
+for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER_AGE=bogus age-overflow full-age-overflow \
+	stale-snapshot strict-walk strict-markers scan-failure; do
 	touch "$summary_root/old"
 	old "$summary_root/old"
 	rm -f "$cfg/summary.called"
@@ -11139,6 +11166,14 @@ for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER
 	case "$summary_failure" in
 		CLEAN_SHIM_*) expected_status=42 expected_failure='"backend"' ;;
 		TMPCLEANER_AGE=bogus) expected_failure='"config"' ;;
+		age-overflow)
+			set -- TMPCLEANER_AGE=99999999999999999999d
+			expected_failure='"config"'
+			;;
+		full-age-overflow)
+			set -- TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE=99999999999999999999d
+			expected_failure='"config"'
+			;;
 		stale-snapshot)
 			set -- FIND_SHIM_SNAPSHOT_DELAY=2 TMPCLEANER_MAX_SCAN_AGE=1
 			expected_failure='"stale-snapshot"'

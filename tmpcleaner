@@ -370,6 +370,28 @@ env_value_ok() {
 	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
 	exit "$errstatus"
 }
+# Check a systemd duration and reject one at or above 9e18 microseconds:
+# systemd-tmpfiles cannot represent an overflowing age and would skip the rule
+# only after the in-use scan, so stop here with the usual config diagnostic.
+age_value_ok() {
+	env_value_ok "$1" "$2" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'
+	printf '%s\n' "$2" | LC_ALL=C gawk '
+		{
+			usec = $0 + 0
+			sub(/^[0-9]+/, "")
+			if ($0 == "us") scale = 1
+			else if ($0 == "ms") scale = 1e3
+			else if ($0 == "" || $0 == "s") scale = 1e6
+			else if ($0 == "m" || $0 == "min") scale = 6e7
+			else if ($0 == "h") scale = 3.6e9
+			else if ($0 == "d") scale = 8.64e10
+			else scale = 6.048e11
+			exit (usec * scale >= 9e18)
+		}
+	' && return 0
+	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
+	exit "$errstatus"
+}
 env_choice TMPCLEANER_PREVIEW 'expected 1 or empty' "${TMPCLEANER_PREVIEW:-}" '' 1
 # Print the seconds from START to the /proc/uptime reading with two decimals;
 # exit 1 on an invalid reading or when a nonempty LIMIT (seconds) is exceeded.
@@ -915,7 +937,7 @@ env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}
 env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
-	env_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'
+	age_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE"
 fi
 if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 	# Six digits keep -mmin within what find accepts; zero would expire every marker.
@@ -935,7 +957,7 @@ if [ "${TMPCLEANER_FULL_PERCENT+x}" ]; then
 	env_value_ok TMPCLEANER_FULL_PERCENT "$TMPCLEANER_FULL_PERCENT" '^([1-9][0-9]?|100)$'
 fi
 if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
-	env_value_ok TMPCLEANER_FULL_AGE "$TMPCLEANER_FULL_AGE" '^[0-9]+(us|ms|s|m|min|h|d|w)?$'
+	age_value_ok TMPCLEANER_FULL_AGE "$TMPCLEANER_FULL_AGE"
 fi
 failure=''
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then

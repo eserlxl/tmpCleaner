@@ -137,7 +137,9 @@ When ready, remove the `Environment=TMPCLEANER_PREVIEW=1` line using
 Set `TMPCLEANER_AGE` to override the duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`) while keeping
 its age-by letters and the config unchanged. Use a non-negative integer with
 an optional unit: `us`, `ms`, `s`, `m`, `min`, `h`, `d`, or `w` (seconds when
-omitted). An empty or invalid value stops the run before cleaning; when unset,
+omitted), below 9×10¹⁸ microseconds (about 285,000 years, at most
+`14880952w`), so systemd-tmpfiles can represent it. An empty or invalid value
+stops the run before cleaning; when unset,
 the configured ages apply. A rule whose quoted path holds spaces keeps its
 configured age, with a warning.
 `d` and `D` rules without an age (`-` or omitted) are left as they are.
