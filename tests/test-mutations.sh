@@ -32,6 +32,8 @@ escape-fail-closed	x_rule_paths rule '\n' "$2" > "$3" || return 1	x_rule_paths r
 quoted-target-refusal	if (length(path) >= path_max) refuse(label " exceeds the tmpfiles path limit")	if (length(path) > path_max) refuse(label " exceeds the tmpfiles path limit")	FAIL: --print-rules must refuse an overlong narrowed X glob match before running the backend
 check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain = 1; exit }	FAIL: --check must judge only paths unaffected by a partial preview (exact)
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
+marker-age-day	else if ($0 == "d") minutes *= 1440	else if ($0 == "d") minutes *= 60	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
+marker-age-week	else if ($0 == "w") minutes *= 10080	else if ($0 == "w") minutes *= 1440	FAIL: --check must keep a 6-day-old marker under a 1w expiry
 EOF
 }
 

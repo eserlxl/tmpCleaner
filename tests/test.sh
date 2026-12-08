@@ -11661,6 +11661,34 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $marker_top/old" 
 	echo 'FAIL: --check must expire a 90-minute-old marker under a 1h expiry and note it'
 	fail=1
 fi
+# Each unit converts to minutes: a marker just inside the limit keeps, just outside expires.
+for marker_unit_case in \
+	'90m|60 minutes|60-minute|120 minutes|120-minute' \
+	'90min|60 minutes|60-minute|120 minutes|120-minute' \
+	'1d|23 hours|23-hour|25 hours|25-hour' \
+	'1w|6 days|6-day|8 days|8-day'; do
+	IFS='|' read -r marker_age marker_kept_ago marker_kept_label marker_expired_ago marker_expired_label <<EOF
+$marker_unit_case
+EOF
+	touch -m -d "$marker_kept_ago ago" "$marker_top/.tmpcleaner-keep"
+	status=0
+	check_out=$(TMPCLEANER_MARKER_AGE=$marker_age TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
+		--check "$marker_top/old" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $marker_top/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by a .tmpcleaner-keep marker in $marker_top" ]; then
+		echo "FAIL: --check must keep a $marker_kept_label-old marker under a $marker_age expiry"
+		fail=1
+	fi
+	touch -m -d "$marker_expired_ago ago" "$marker_top/.tmpcleaner-keep"
+	status=0
+	check_out=$(TMPCLEANER_MARKER_AGE=$marker_age TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" \
+		--check "$marker_top/old" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $marker_top/old" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $marker_top expired under TMPCLEANER_MARKER_AGE" ]; then
+		echo "FAIL: --check must expire a $marker_expired_label-old marker under a $marker_age expiry and note it"
+		fail=1
+	fi
+done
 touch "$marker_top/.tmpcleaner-keep"
 for marker_age in bogus '' 30s 1 1.5h 9999999w 0h 000m; do
 	status=0
