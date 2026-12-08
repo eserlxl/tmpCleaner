@@ -15572,6 +15572,62 @@ if [ "$install_status" -ne 0 ] || [ "$install_out" != "$install_expected" ]; the
 	fail=1
 fi
 
+# Every documented copy of the suggest, review, preview and enable block should repeat
+# the sequence tested above, with the source-install path folded to the AUR command name.
+for snippet_doc in README.md docs/installation.md docs/what-gets-deleted.md; do
+	case $snippet_doc in
+	docs/what-gets-deleted.md) snippet_tail=0 ;;
+	*) snippet_tail=1 ;;
+	esac
+	snippet_status=0
+	install_steps=$install_steps gawk -v check_tail="$snippet_tail" '
+		function keep_start(line) { return line ~ /^[[:space:]]*keep_conf=/ }
+		function keep_stop(line) { return line ~ /sudoedit "\$keep_conf" &&$/ }
+		BEGIN {
+			n = split(ENVIRON["install_steps"], ref, "\n")
+			for (i = 1; i <= n; i++) {
+				if (!start && keep_start(ref[i])) start = i
+				if (start && !stop && keep_stop(ref[i])) stop = i
+			}
+			if (!start || !stop) bad = 1
+			for (i = start; i <= stop; i++) core = core ref[i] "\n"
+			for (i = stop + 1; i <= n; i++) tail = tail ref[i] "\n"
+		}
+		/^```sh$/ { block = ""; in_sh = 1; next }
+		in_sh && /^```$/ {
+			in_sh = 0
+			if (block !~ /--suggest-exclusions/) next
+			found++
+			m = split(block, got, "\n")
+			s = e = 0
+			for (i = 1; i < m; i++) {
+				if (!s && keep_start(got[i])) s = i
+				if (s && !e && keep_stop(got[i])) e = i
+			}
+			if (!s || !e) { bad = 1; next }
+			have = ""
+			for (i = s; i <= e; i++) have = have got[i] "\n"
+			if (have != core) bad = 1
+			if (check_tail) {
+				rest = ""
+				for (i = e + 1; i < m; i++) rest = rest got[i] "\n"
+				if (rest != tail) bad = 1
+			}
+			next
+		}
+		in_sh {
+			line = $0
+			gsub("/usr/local/bin/tmpcleaner", "tmpcleaner", line)
+			block = block line "\n"
+		}
+		END { if (bad || !found || in_sh) exit 1 }
+	' "$here/$snippet_doc" || snippet_status=$?
+	if [ "$snippet_status" -ne 0 ]; then
+		echo "FAIL: $snippet_doc must repeat the tested exclusion setup sequence in every --suggest-exclusions block"
+		fail=1
+	fi
+done
+
 # Exercise aur/linux-tmpcleaner.install migration detection and mask preservation
 # hermetically against a temporary fixture root tree.
 install_hook_root="$cfg/aur install=hook"
