@@ -3904,13 +3904,22 @@ count_nul_records() {
 	' "$1" 2>/dev/null
 }
 generate_rules "$scratch/walk-roots"
-if [ -n "${TMPCLEANER_METRICS:-}" ] && filter_in_use && protected=$(count_nul_records "$scratch/export-sorted"); then
-	metric_protected=$protected
-fi
-if [ -n "${TMPCLEANER_METRICS:-}" ] &&
-	LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" > "$scratch/markers-sorted" 2>/dev/null &&
-	marked=$(count_nul_records "$scratch/markers-sorted"); then
-	metric_marked=$marked
+# Protection was applied once the rules exist, so a count that fails from
+# here on is unknown, not zero: publish NaN and say why.
+if [ -n "${TMPCLEANER_METRICS:-}" ]; then
+	if filter_in_use && protected=$(count_nul_records "$scratch/export-sorted"); then
+		metric_protected=$protected
+	else
+		metric_protected=NaN
+		echo "${warn_tag}tmpcleaner: cannot count protected in-use paths; publishing NaN for tmpcleaner_protected_paths" >&2
+	fi
+	if LC_ALL=C sort -zu -T "$scratch" "$scratch/markers" > "$scratch/markers-sorted" 2>/dev/null &&
+		marked=$(count_nul_records "$scratch/markers-sorted"); then
+		metric_marked=$marked
+	else
+		metric_marked=NaN
+		echo "${warn_tag}tmpcleaner: cannot count marked directories; publishing NaN for tmpcleaner_marked_directories" >&2
+	fi
 fi
 sizes_file=''
 if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||

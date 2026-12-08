@@ -182,12 +182,17 @@ of the same run reports zero counts and `counts_available:false`.
 `tmpcleaner_protected_paths` is the number of unique in-use `/tmp` paths the
 last run protected from cleanup (excluding the scratch directory and its
 descendants, as `--print-in-use0` reports), or `0` when the run failed before
-its cleanup rules were generated.
+its cleanup rules were generated. If the rules were generated but exporting,
+sorting or counting the in-use paths then fails, the gauge is `NaN` (the
+paths were protected, but their number is unknown) and the run logs the
+warning `cannot count protected in-use paths`.
 
 `tmpcleaner_marked_directories` is the number of `/tmp` directories
 `.tmpcleaner-keep` markers kept in the last run, or `0` when the run failed
-before its cleanup rules were generated. A value that keeps growing means
-markers were left behind; `sudo tmpcleaner --print-markers0 | tr '\0' '\n'` lists exactly the
+before its cleanup rules were generated. If the rules were generated but
+sorting or counting the marker directories then fails, the gauge is `NaN`
+and the run logs the warning `cannot count marked directories`. A value
+that keeps growing means markers were left behind; `sudo tmpcleaner --print-markers0 | tr '\0' '\n'` lists exactly the
 directories the gauge counts (active markers only, symlinks and nested mounts
 skipped).
 With `TMPCLEANER_MARKER_AGE` set, only markers modified within that duration
@@ -195,8 +200,9 @@ count; expired markers no longer protect their directories. Jobs can renew
 protection by touching the marker; see
 [marker expiry](configuration.md#expire-abandoned-markers).
 
-Both gauges are computed only after rule generation succeeds. A failure
-after a successful in-use scan therefore still publishes `0` for both:
+Both gauges are computed only after rule generation succeeds, and a count
+failure there never changes the run's exit status. A failure before that
+point, even after a successful in-use scan, still publishes `0` for both:
 refused cleanup rules, an exclusion rule that fails to parse, or an
 incomplete marker walk under `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` leaves
 them at `0` just like a failed scan.

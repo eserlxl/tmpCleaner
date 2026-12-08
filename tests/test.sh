@@ -11926,7 +11926,11 @@ cat > "$cfg/marker-sort-bin/sort" <<SHIM
 #!/bin/sh
 for arg do
 	case "\$arg" in
+		*/export)
+			[ "\${EXPORT_SORT_FAIL:-}" != 1 ] || exit 2
+			;;
 		*/markers)
+			[ "\${EXPORT_SORT_FAIL:-}" != 1 ] || break
 			if [ "\${MARKER_SORT_PARTIAL:-}" = 1 ]; then
 				LC_ALL=C "$(command -v gawk)" 'BEGIN { RS = "\0" } NR == 1 { printf "%s%c", \$0, 0; exit }' "\$arg" || exit \$?
 			else
@@ -11954,10 +11958,26 @@ MARKER_SORT_PARTIAL=1 PATH="$cfg/marker-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/mar
 	TMPCLEANER_METRICS=$cfg/marker-sort-fail.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] ||
-	! grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/marker-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories NaN' "$cfg/marker-sort-fail.prom" ||
+	! grep -Eq '^tmpcleaner_protected_paths [1-9][0-9]*$' "$cfg/marker-sort-fail.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-fail.prom" ||
+	[ "$(grep -v ' disappeared during the run$' "$cfg/marker.err")" != 'tmpcleaner: cannot count marked directories; publishing NaN for tmpcleaner_marked_directories' ] ||
 	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
-	echo 'FAIL: real run must leave tmpcleaner_marked_directories at 0 when sorting markers fails after partial output'
+	echo 'FAIL: real run must publish tmpcleaner_marked_directories NaN, warn once and exit 0 when sorting markers fails after partial output'
+	fail=1
+fi
+status=0
+EXPORT_SORT_FAIL=1 PATH="$cfg/marker-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/marker-sort.conf \
+	TMPCLEANER_METRICS=$cfg/export-sort-fail.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+export_sort_marked=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/export-sort-fail.prom" 2>/dev/null || :)
+case "$export_sort_marked" in ''|*[!0-9]*) export_sort_marked=-1 ;; esac
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$export_sort_marked" -lt 3 ] ||
+	! grep -Fxq 'tmpcleaner_protected_paths NaN' "$cfg/export-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/export-sort-fail.prom" ||
+	[ "$(grep -v ' disappeared during the run$' "$cfg/marker.err")" != 'tmpcleaner: cannot count protected in-use paths; publishing NaN for tmpcleaner_protected_paths' ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
+	echo 'FAIL: real run must publish tmpcleaner_protected_paths NaN, warn once and exit 0 when sorting the in-use export fails'
 	fail=1
 fi
 rm -rf "$cfg/marker-sort-bin"
@@ -11988,23 +12008,31 @@ for metrics_fail_case in export-dir export-trunc markers-dir markers-trunc; do
 		sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
 	metrics_protected=$(LC_ALL=C gawk '$1 == "tmpcleaner_protected_paths" { print $2; exit }' "$cfg/metrics-loader.prom" 2>/dev/null || :)
 	metrics_marked=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/metrics-loader.prom" 2>/dev/null || :)
-	case "$metrics_protected" in ''|*[!0-9]*) metrics_protected=-1 ;; esac
-	case "$metrics_marked" in ''|*[!0-9]*) metrics_marked=-1 ;; esac
 	metrics_ok=0
 	case "$metrics_fail_case" in
-		export-*) if [ "$metrics_protected" -eq 0 ] && [ "$metrics_marked" -ge 3 ]; then metrics_ok=1; fi ;;
-		markers-*) if [ "$metrics_marked" -eq 0 ] && [ "$metrics_protected" -ge 1 ]; then metrics_ok=1; fi ;;
+		export-*)
+			case "$metrics_marked" in ''|*[!0-9]*) metrics_marked=-1 ;; esac
+			metrics_warning='tmpcleaner: cannot count protected in-use paths; publishing NaN for tmpcleaner_protected_paths'
+			if [ "$metrics_protected" = NaN ] && [ "$metrics_marked" -ge 3 ]; then metrics_ok=1; fi
+			;;
+		markers-*)
+			case "$metrics_protected" in ''|*[!0-9]*) metrics_protected=-1 ;; esac
+			metrics_warning='tmpcleaner: cannot count marked directories; publishing NaN for tmpcleaner_marked_directories'
+			if [ "$metrics_marked" = NaN ] && [ "$metrics_protected" -ge 1 ]; then metrics_ok=1; fi
+			;;
 	esac
 	if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$metrics_ok" != 1 ] ||
+		[ "$(grep -v ' disappeared during the run$' "$cfg/marker.err")" != "$metrics_warning" ] ||
 		[ "$(cat "$cfg/metrics-loader.status" 2>/dev/null || :)" != 1 ] ||
 		! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/metrics-loader.prom" ||
 		[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
-		echo "FAIL: real run must reject unreadable or truncated metrics count input and leave the affected gauge at 0 ($metrics_fail_case)"
+		echo "FAIL: real run must reject unreadable or truncated metrics count input, publish NaN for the affected gauge and warn once ($metrics_fail_case)"
 		fail=1
 	fi
 done
 rm -rf "$cfg/metrics-export-trunc" "$cfg/metrics-markers-trunc" "$cfg/metrics-loader.prom" "$cfg/metrics-loader.lck" "$cfg/metrics-loader.status"
-rm -rf "$cfg/marker-sort.conf" "$cfg/marker-sort-fail.prom" "$cfg/marker-sort-fail.lck" "$cfg/marker-sort-ok.prom" "$cfg/marker-sort-ok.lck"
+rm -rf "$cfg/marker-sort.conf" "$cfg/marker-sort-fail.prom" "$cfg/marker-sort-fail.lck" "$cfg/marker-sort-ok.prom" "$cfg/marker-sort-ok.lck" \
+	"$cfg/export-sort-fail.prom" "$cfg/export-sort-fail.lck"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" --check "$dir/job/old" \
 	"--exclude-prefix=$dir/job" 2>"$cfg/check.err") || status=$?
