@@ -2678,6 +2678,11 @@ judge_without() {
 	check_preview "$scratch/rules-without"
 	judge_check
 }
+# A later preview that still names descendant verdicts replaces the reason
+# taken from an earlier one; an empty verdict list keeps it.
+refresh_descendant_reason() {
+	[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+}
 
 # A configured X or aged x may have zero or several retained targets. Remove
 # the whole original rule for a counterfactual preview and keep its original
@@ -3103,6 +3108,7 @@ if [ -n "$check$check0" ]; then
 						cp "$scratch/rules-without" "$scratch/rules-base" || exit 2
 						check_rules=$scratch/rules-base
 						check_index=$scratch/rules-without.keep-index
+						# Descendant exclusions are gone: even empty verdicts are the new reason.
 						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
 						reason=${reason#desc-excluded-from0}
 						reason=${reason#desc-excluded}
@@ -3130,13 +3136,13 @@ if [ -n "$check$check0" ]; then
 						named_rule=$rule_n
 					elif [ "$verdict" -eq 1 ] && [ "$configured" -gt 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						refresh_descendant_reason
 						retained_file=
 						omit_keep_rules 1 "$configured" 0 '' "$scratch/keep-ancestor-x" || exit 2
 						judge_without
 						base_verdict=$verdict
 						if [ "$base_verdict" -eq 1 ]; then
-							[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+							refresh_descendant_reason
 						elif [ "$base_verdict" -ne 0 ]; then
 							exit 2
 						fi
@@ -3149,7 +3155,7 @@ if [ -n "$check$check0" ]; then
 								base_verdict=0
 							elif [ "$verdict" -eq 1 ]; then
 								if [ "$base_verdict" -eq 1 ]; then
-									[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+									refresh_descendant_reason
 								fi
 								driver_count=$(wc -l < "$scratch/keep-drivers") || exit 2
 								if [ "$driver_count" -gt 1 ]; then
@@ -3202,7 +3208,7 @@ if [ -n "$check$check0" ]; then
 						fi
 					elif [ "$verdict" -eq 1 ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
-						[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						refresh_descendant_reason
 					else
 						exit 2
 					fi
