@@ -684,6 +684,11 @@ tmpfiles_fields_awk='
 		action = decode_action(line)
 		return action ~ /^[xX]/ && valid_modifiers(substr(action, 2), "-=~+!")
 	}
+	function simple_path(field) {
+		# Strip one pair of plain quotes; leftover quotes need the full tmpfiles parser.
+		if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) return substr(field, 2, length(field) - 2)
+		return field ~ /["\047]/ ? "" : field
+	}
 	function rule_age(age) {
 		gsub(/["\047]/, "", age)
 		# A C-escaped dash also leaves the age unset.
@@ -743,9 +748,7 @@ tmp_age_rule() {
 			action = decode_action($0)
 			if (action !~ /^[dDevqQC][-!=~^+$?]*$/ || action ~ /!/) next
 			split_rule_fields($0, f)
-			if (f[2] ~ /^"[^"]*"$/ || f[2] ~ /^\047[^\047]*\047$/) path = substr(f[2], 2, length(f[2]) - 2)
-			else if (f[2] !~ /["\047]/) path = f[2]
-			else next
+			if ((path = simple_path(f[2])) == "") next
 			path = expand_tmp(path)
 			gsub(/\/+/, "/", path)
 			sub(/\/$/, "", path)
@@ -1941,9 +1944,8 @@ filter_rules() {
 		}
 		function keep_included(field, path, p, cmd, status) {
 			if (!length(includes)) return 1
-			path = field
-			if (path ~ /^"[^"]*"$/ || path ~ /^\047[^\047]*\047$/) path = substr(path, 2, length(path) - 2)
-			if (path !~ /["\047\\]/ && (path = expand_tmp(path, 1)) != "") return included(path)
+			path = simple_path(field)
+			if (path != "" && path !~ /["\047\\]/ && (path = expand_tmp(path, 1)) != "") return included(path)
 			# Keep-only rules also accept C escapes and other specifiers. Let tmpfiles
 			# compare these fields. It checks the prefix before parsing the age, so
 			# only a selected path gives EX_DATAERR for the deliberately invalid age.
@@ -2772,10 +2774,7 @@ if [ -n "$check$check0" ]; then
 		0)
 			override_note=$(CHECK=$check LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function literal_path(field, path) {
-					if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) path = substr(field, 2, length(field) - 2)
-					else if (field !~ /["\047]/) path = field
-					else return ""
-					if (path ~ /[[*?]/ || index(path, "\\")) return ""
+					if ((path = simple_path(field)) == "" || path ~ /[[*?]/ || index(path, "\\")) return ""
 					path = expand_tmp(path, 1)
 					if (substr(path, 1, 1) != "/" || path ~ /[[*?]/ || index(path, "\\")) return ""
 					gsub(/\/+/, "/", path)
