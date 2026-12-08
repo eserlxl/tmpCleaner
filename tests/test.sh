@@ -6360,6 +6360,23 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/from0.dir/empty.called" ] || [ -e "$from0/p
 	fail=1
 fi
 rm -rf "$from0" "$cfg/from0.conf" "$cfg/from0.list" "$cfg/from0.bad" "$cfg/from0.out" "$cfg/from0.err" "$cfg/from0.dir"
+# Count realpath and tr calls so bulk inputs can prove they fork per batch, not per record.
+# COUNT_SHIM_FAIL=batch fails only a -z realpath call with several paths; COUNT_SHIM_FAIL=all fails every realpath.
+count_bin=$cfg/count-bin
+mkdir -p "$count_bin"
+for count_tool in realpath tr; do
+	cat > "$count_bin/$count_tool" <<SHIM
+#!/bin/sh
+[ -z "\${COUNT_SHIM_LOG:-}" ] || printf '%s\n' $count_tool >> "\$COUNT_SHIM_LOG"
+if [ $count_tool = realpath ]; then
+	case "\${COUNT_SHIM_FAIL:-}:\${1:-}:\$#" in
+		batch:-mz:[4-9]|batch:-mz:[1-9][0-9]*|all:*) exit 1 ;;
+	esac
+fi
+exec "$(command -v "$count_tool")" "\$@"
+SHIM
+	chmod +x "$count_bin/$count_tool"
+done
 # A large batch must read the preview once, with directory counts and duplicates intact.
 batch=$dir/check0-batch
 mkdir -p "$batch/gone/deep" "$batch/partial" "$batch/gone-sibling"
@@ -6372,6 +6389,7 @@ touch "$batch/gone/deep/old" "$batch/partial/old" "$batch/partial/fresh" "$batch
 old "$batch/gone/"* "$batch/gone/deep/old" "$batch/gone" "$batch/partial/old" "$batch/partial"
 status=0
 printf '%s\0' "$batch/gone" |
+	PATH="$count_bin:$PATH" COUNT_SHIM_LOG=$cfg/check0-small.count \
 	AWK_SHIM_MARKER=$cfg/check0-small.awk TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 printf 'removed\0%s\0' "$batch/gone" > "$cfg/check0.expected"
@@ -6394,14 +6412,136 @@ while [ "$i" -lt 5000 ]; do
 	i=$((i + 1))
 done
 status=0
-AWK_SHIM_MARKER=$cfg/check0-large.awk TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+PATH="$count_bin:$PATH" COUNT_SHIM_LOG=$cfg/check0-large.count \
+	AWK_SHIM_MARKER=$cfg/check0-large.awk TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 	< "$cfg/check0.paths" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+touch "$cfg/check0-small.count" "$cfg/check0-large.count"
 if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ] ||
 	[ ! -e "$batch/gone/file-299" ] || [ ! -s "$cfg/check0-small.awk" ] ||
 	[ "$(wc -l < "$cfg/check0-small.awk")" -ne "$(wc -l < "$cfg/check0-large.awk")" ]; then
 	echo "FAIL: --check0 should preserve 5000 ordered records with a constant number of awk invocations"
 	fail=1
 fi
+if [ "$(grep -cx tr "$cfg/check0-small.count")" -ne "$(grep -cx tr "$cfg/check0-large.count")" ]; then
+	echo "FAIL: --check0 should mask its records without one tr call per record"
+	fail=1
+fi
+rm -f "$cfg/check0-small.count" "$cfg/check0-large.count"
+# --exclude-from0 must canonicalize a bulk list with a constant number of realpath and tr calls.
+from0_bulk=$(mktemp -d "$dir/from0-bulk.XXXXXX")
+mkdir -p "$from0_bulk/real" "$from0_bulk/real2" "$from0_bulk/sub"
+ln -s "$from0_bulk/real" "$from0_bulk/link"
+ln -s "$from0_bulk/real2" "$from0_bulk/link2"
+printf 'd %s - - - amM:12h\n' "$from0_bulk" > "$cfg/from0-bulk.conf"
+printf '%s\0' "$from0_bulk/link/file-0" > "$cfg/from0-bulk.small"
+: > "$cfg/from0-bulk.large"
+i=0
+while [ "$i" -lt 5000 ]; do
+	case "$((i % 3))" in
+		0) printf '%s\0' "$from0_bulk/link/file-$i" ;;
+		1) printf '%s\0' "$from0_bulk/sub/file-$i" ;;
+		*) printf '%s\0' "$from0_bulk/link2/" ;;
+	esac >> "$cfg/from0-bulk.large"
+	i=$((i + 1))
+done
+for from0_size in small large; do
+	status=0
+	PATH="$count_bin:$PATH" COUNT_SHIM_LOG=$cfg/from0-bulk.$from0_size.count \
+		TMPCLEANER_CONF=$cfg/from0-bulk.conf sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/from0-bulk.$from0_size" \
+		> "$cfg/from0-bulk.$from0_size.out" 2> "$cfg/from0-bulk.err" || status=$?
+	touch "$cfg/from0-bulk.$from0_size.count"
+	if [ "$status" -ne 0 ] || [ -s "$cfg/from0-bulk.err" ]; then
+		echo "FAIL: --print-rules should accept a $from0_size --exclude-from0 list (got $status)"
+		fail=1
+	fi
+done
+if ! grep -Fxq "x \"$from0_bulk/real/file-4998\"" "$cfg/from0-bulk.large.out" ||
+	! grep -Fxq "x \"$from0_bulk/sub/file-4999\"" "$cfg/from0-bulk.large.out" ||
+	! grep -Fxq "x \"$from0_bulk/real2\"" "$cfg/from0-bulk.large.out" ||
+	[ "$(grep -c "^x \"$from0_bulk/" "$cfg/from0-bulk.large.out")" -ne 3335 ]; then
+	echo "FAIL: --print-rules should print one x rule for every distinct --exclude-from0 path in a 5000-record list"
+	fail=1
+fi
+for count_tool in realpath tr; do
+	if [ "$(grep -cx "$count_tool" "$cfg/from0-bulk.small.count")" -ne "$(grep -cx "$count_tool" "$cfg/from0-bulk.large.count")" ]; then
+		echo "FAIL: --exclude-from0 should not call $count_tool once per record"
+		fail=1
+	fi
+done
+rm -rf "$from0_bulk"
+rm -f "$cfg/from0-bulk.conf" "$cfg/from0-bulk.small" "$cfg/from0-bulk.large" "$cfg/from0-bulk.err" \
+	"$cfg/from0-bulk.small.out" "$cfg/from0-bulk.large.out" "$cfg/from0-bulk.small.count" "$cfg/from0-bulk.large.count"
+# The batched canonicalization must match the per-record fallback byte for byte, and a
+# failing realpath must still name the first record it could not canonicalize.
+# The rules print only the topmost of nested paths, so the fixture paths do not nest.
+from0_fix=$(mktemp -d "$dir/from0-fix.XXXXXX")
+mkdir -p "$from0_fix/real" "$from0_fix/real2" "$from0_fix/real3" "$from0_fix/nl
+dir" "$from0_fix/nl
+dir2"
+ln -s "$from0_fix/real" "$from0_fix/link"
+ln -s "$from0_fix/real2" "$from0_fix/link2"
+ln -s "$from0_fix/nl
+dir" "$from0_fix/nllink"
+ln -s "$from0_fix/nl
+dir2" "$from0_fix/nllink2"
+printf 'd %s - - - amM:12h\n' "$from0_fix" > "$cfg/from0-fix.conf"
+printf '%s\0' "$from0_fix/link/x" "$from0_fix/link2/" "$from0_fix/link" "$from0_fix/nllink/" "$from0_fix/nllink2/f" \
+	"$from0_fix/real3/./a/.." "$from0_fix/link/../z" "$from0_fix/a	b" "$from0_fix/link/x" > "$cfg/from0-fix.main"
+printf '%s\0' //tmp /tmp/ > "$cfg/from0-fix.root"
+for from0_list in main root; do
+	for from0_fail in none batch; do
+		status=0
+		PATH="$count_bin:$PATH" COUNT_SHIM_LOG=$cfg/from0-fix.$from0_fail.count COUNT_SHIM_FAIL=$from0_fail \
+			TMPCLEANER_CONF=$cfg/from0-fix.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$from0_fix/link/y" \
+			"--exclude-from0=$cfg/from0-fix.$from0_list" > "$cfg/from0-fix.$from0_fail.out" 2> "$cfg/from0-fix.err" || status=$?
+		touch "$cfg/from0-fix.$from0_fail.count"
+		# In-use rules for the scratch and output files differ between runs; compare the fixture rules.
+		FIX_PREFIX="x \"$from0_fix/" LC_ALL=C gawk '$0 == "x \"/tmp\"" || index($0, ENVIRON["FIX_PREFIX"]) == 1' \
+			"$cfg/from0-fix.$from0_fail.out" > "$cfg/from0-fix.$from0_fail.rules" || status=$?
+		if [ "$status" -ne 0 ] || [ -s "$cfg/from0-fix.err" ]; then
+			echo "FAIL: --print-rules should accept the $from0_list --exclude-from0 fixture with realpath failing $from0_fail (got $status)"
+			fail=1
+		fi
+	done
+	case "$from0_list" in
+		main)
+			from0_rules="$from0_fix/real/x $from0_fix/real/y $from0_fix/real2 $from0_fix/link $from0_fix/real3"
+			from0_rules="$from0_rules $from0_fix/z $from0_fix/nl\\x0adir $from0_fix/nl\\x0adir2/f $from0_fix/a\\x09b"
+			;;
+		*) from0_rules=/tmp ;;
+	esac
+	for from0_rule in $from0_rules; do
+		grep -Fxq "x \"$from0_rule\"" "$cfg/from0-fix.none.rules" || {
+			echo "FAIL: batched --exclude-from0 canonicalization should print an x rule for $from0_rule"
+			fail=1
+		}
+	done
+	if ! cmp -s "$cfg/from0-fix.none.rules" "$cfg/from0-fix.batch.rules" ||
+		[ "$(grep -cx realpath "$cfg/from0-fix.batch.count")" -le "$(grep -cx realpath "$cfg/from0-fix.none.count")" ]; then
+		echo "FAIL: batched --exclude-from0 canonicalization of the $from0_list fixture should match the per-record fallback"
+		fail=1
+	fi
+	rm -f "$cfg/from0-fix.none.count" "$cfg/from0-fix.batch.count"
+done
+status=0
+from0_err=$(PATH="$count_bin:$PATH" COUNT_SHIM_FAIL=all TMPCLEANER_CONF=$cfg/from0-fix.conf \
+	sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/from0-fix.main" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || [ "$from0_err" != "tmpcleaner: cannot canonicalize --exclude-from0: $from0_fix/link/x" ]; then
+	echo "FAIL: a failing realpath should still name the first --exclude-from0 record (got $status: $from0_err)"
+	fail=1
+fi
+printf '%s\0' "$from0_fix/link/x" /etc "$from0_fix/a	b" > "$cfg/from0-fix.outside"
+status=0
+from0_err=$(TMPCLEANER_CONF=$cfg/from0-fix.conf \
+	sh "$here/tmpcleaner" --print-rules "--exclude-from0=$cfg/from0-fix.outside" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || [ "$from0_err" != 'tmpcleaner: --exclude-from0 must be under /tmp: /etc' ]; then
+	echo "FAIL: batched --exclude-from0 should name the first record outside /tmp (got $status: $from0_err)"
+	fail=1
+fi
+rm -rf "$from0_fix"
+rm -f "$cfg/from0-fix.conf" "$cfg/from0-fix.main" "$cfg/from0-fix.root" "$cfg/from0-fix.outside" "$cfg/from0-fix.err" \
+	"$cfg/from0-fix.none.out" "$cfg/from0-fix.batch.out" "$cfg/from0-fix.none.rules" "$cfg/from0-fix.batch.rules"
+rm -rf "$count_bin"
 status=0
 printf '%s\0' "$batch/partial" "$batch/gone" "$batch/gone-sibling" "$batch/partial/old" "$batch/partial" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?

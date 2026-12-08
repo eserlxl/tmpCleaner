@@ -215,7 +215,8 @@ check_path_missing() {
 	exit 2
 }
 canonicalize_check() {
-	shown=$(mask_controls "$requested")
+	# The --check0 stdin validator already masked each record.
+	[ -n "$check0" ] || shown=$(mask_controls "$requested")
 	reject_check_line_breaks "$requested"
 	case "$requested" in
 		/tmp/*) ;;
@@ -547,6 +548,21 @@ add_exclusion() {
 	printf '%s\0' "$excl" >> "$scratch/excludes" || exit "$errstatus"
 	[ "$1" != --exclude-from0 ] || printf '%s\0' "$excl" >> "$scratch/excludes-from0" || exit "$errstatus"
 }
+# Split an --exclude-from0 record as add_exclusion does: a trailing slash, "." or ".."
+# resolves the whole path, and any other final component stays literal below its parent.
+from0_split_awk='
+	function split_record(path) {
+		base = path
+		sub(/.*\//, "", base)
+		if (base == "" || base == "." || base == "..") {
+			parent = path
+			base = ""
+		} else {
+			parent = substr(path, 1, length(path) - length(base) - 1)
+		}
+		if (parent == "") parent = "/"
+	}
+'
 if [ "$#" -gt 0 ]; then
 	n=$#
 	while [ "$n" -gt 0 ]; do
@@ -596,9 +612,60 @@ if [ "$#" -gt 0 ]; then
 				else
 					ERR_TAG=$err_tag FILE=$file LC_ALL=C gawk "$from0_awk" < "$file" > "$scratch/exclude-from0-paths" || exit "$errstatus"
 				fi
-				while IFS= read -r record; do
-					add_exclusion --exclude-from0 "$record"
-				done < "$scratch/exclude-from0-paths" || exit "$errstatus"
+				[ -s "$scratch/exclude-from0-paths" ] || continue
+				# Canonicalize every distinct parent with one realpath batch instead of
+				# forking per record. If the batch fails, the per-record loop below names
+				# the record that realpath rejected.
+				LC_ALL=C gawk "$from0_split_awk"'
+					{
+						split_record($0)
+						if (!(parent in seen)) { seen[parent]; printf "%s%c", parent, 0 }
+					}
+				' < "$scratch/exclude-from0-paths" > "$scratch/exclude-from0-parents" || exit "$errstatus"
+				join_status=0
+				if xargs -0 -r realpath -mz -- < "$scratch/exclude-from0-parents" > "$scratch/exclude-from0-real" 2>/dev/null; then
+					ERR_TAG=$err_tag PARENTS=$scratch/exclude-from0-parents REAL=$scratch/exclude-from0-real LC_ALL=C gawk "$from0_split_awk"'
+						BEGIN {
+							RS = "\0"
+							while ((got = (getline parent < ENVIRON["PARENTS"])) > 0) {
+								if ((getline real < ENVIRON["REAL"]) <= 0) exit 3
+								resolved[parent] = real
+							}
+							if (got < 0 || (getline real < ENVIRON["REAL"]) != 0) exit 3
+							RS = "\n"
+							ORS = "\0"
+						}
+						{
+							split_record($0)
+							excl = resolved[parent]
+							if (base != "") {
+								sub(/\/$/, "", excl)
+								excl = excl "/" base
+							}
+							if (excl != "/tmp" && substr(excl, 1, 5) != "/tmp/") {
+								shown = $0
+								gsub(/[\001-\037\177]/, "?", shown)
+								printf "%stmpcleaner: --exclude-from0 must be under /tmp: %s\n", ENVIRON["ERR_TAG"], shown > "/dev/stderr"
+								exit 1
+							}
+							print excl
+						}
+					' < "$scratch/exclude-from0-paths" > "$scratch/exclude-from0-resolved" || join_status=$?
+				else
+					join_status=3
+				fi
+				case "$join_status" in
+					0)
+						cat -- "$scratch/exclude-from0-resolved" >> "$scratch/excludes" &&
+							cat -- "$scratch/exclude-from0-resolved" >> "$scratch/excludes-from0" || exit "$errstatus"
+						;;
+					3)
+						while IFS= read -r record; do
+							add_exclusion --exclude-from0 "$record"
+						done < "$scratch/exclude-from0-paths" || exit "$errstatus"
+						;;
+					*) exit "$errstatus" ;;
+				esac
 				;;
 			*) set -- "$@" "$arg" ;;
 		esac
@@ -624,7 +691,11 @@ if [ -n "$check0" ]; then
 					print ENVIRON["ERR_TAG"] "tmpcleaner: --check cannot match a path that contains a newline or carriage return: " shown > "/dev/stderr"
 					exit 1
 				}
+				# Pair each record with its masked display so the loop below needs no tr per record.
+				shown = record
+				gsub(/[\001-\037\177]/, "?", shown)
 				print record
+				print shown
 			}
 			if (got < 0 || ERRNO != "") {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: --check0 cannot read stdin" > "/dev/stderr"
@@ -635,7 +706,7 @@ if [ -n "$check0" ]; then
 	check0_read=0
 	cached_parent=''
 	cached_real_parent=''
-	while IFS= read -r requested || [ -n "$requested" ]; do
+	while IFS= read -r requested && IFS= read -r shown; do
 		canonicalize_check
 		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" || check_scratch_failed
 		check0_read=1
