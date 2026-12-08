@@ -179,6 +179,8 @@ and the other service settings are in
 | [aur/aurgen.install.yaml](aur/aurgen.install.yaml) | AUR package recipe |
 | [tests/test.sh](tests/test.sh) | Test suite run by `make test` |
 | [tests/check-package.sh](tests/check-package.sh) | Hermetic smoke checks run by `make check-package` in the AUR package's check() |
+| [tests/test-mutations.sh](tests/test-mutations.sh) | Guard-mutation driver run by `make mutate`; see [Adding a guard mutant](docs/installation.md#adding-a-guard-mutant) |
+| [tests/qualify-package.sh](tests/qualify-package.sh) | Optional AUR package lifecycle qualification; see [docs/qualification.md](docs/qualification.md) |
 
 ## Development
 
