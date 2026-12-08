@@ -207,6 +207,18 @@ refused cleanup rules, an exclusion rule that fails to parse, or an
 incomplete marker walk under `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` leaves
 them at `0` just like a failed scan.
 
+In Prometheus, `NaN` compares false with everything except through `!=`, so a
+threshold alert such as `tmpcleaner_protected_paths == 0` stays silent while a
+gauge is `NaN`. PromQL has no `isnan`; match the unknown value with `x != x`:
+
+```yaml
+groups:
+  - name: tmpcleaner-counts
+    rules:
+      - alert: TmpcleanerCountUnknown
+        expr: tmpcleaner_protected_paths != tmpcleaner_protected_paths or tmpcleaner_marked_directories != tmpcleaner_marked_directories
+```
+
 `tmpcleaner_partial_protection_walk` is `1` when access to a live process is
 incomplete, the `/tmp` inode walk returns status `1` after visiting its root,
 or the `.tmpcleaner-keep` marker walk returns status `1`. The process warning
