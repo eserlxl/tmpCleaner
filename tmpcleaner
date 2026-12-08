@@ -3218,6 +3218,19 @@ function load_roots(file, state, root, parent, leaf, resolved, got) {
 	}
 	if (got < 0 || close(file) != 0) { failed = 1; exit 1 }
 }
+# Key each non-directory size snapshot record by both its walked and its stable pathname.
+function load_sizes(file, record, sep, path, size, got) {
+	while ((got = (getline record < file)) > 0) {
+		if (RT != "\0") { failed = 1; exit 1 }
+		sep = index(record, " ")
+		if (sep < 2 || substr(record, sep + 1, 1) == "d") continue
+		path = substr(record, sep + 3)
+		size = substr(record, 1, sep - 1) + 0
+		sizes[path] = size
+		sizes[stable_path(path)] = size
+	}
+	if (got < 0 || close(file) != 0) { failed = 1; exit 1 }
+}
 function stable_path(path, cur, suffix) {
 	if (!length(root_map)) return path
 	cur = path
@@ -3620,15 +3633,7 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		}
 		if (got < 0 || close(roots_file) != 0) { failed = 1; exit 1 }
 		sizes_file = ENVIRON["SIZES"]
-		if (sizes_file != "") {
-			while ((got = (getline record < sizes_file)) > 0) {
-				if (RT != "\0") { failed = 1; exit 1 }
-				sep = index(record, " ")
-				if (sep > 1 && substr(record, sep + 1, 1) != "d")
-					sizes[stable_path(substr(record, sep + 3))] = substr(record, 1, sep - 1) + 0
-			}
-			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
-		}
+		if (sizes_file != "") load_sizes(sizes_file)
 	}
 	END {
 		for (key in root_rules) {
@@ -3735,19 +3740,7 @@ for arg do
 				inventory(record)
 			}
 			if (got < 0 || close(before_file) != 0) { failed = 1; exit 1 }
-			sizes_file = ENVIRON["SIZES"]
-			while ((got = (getline record < sizes_file)) > 0) {
-				if (RT != "\0") { failed = 1; exit 1 }
-				sep = index(record, " ")
-				if (sep < 2) continue
-				if (substr(record, sep + 1, 1) != "d") {
-					path = substr(record, sep + 3)
-					size = substr(record, 1, sep - 1) + 0
-					sizes[path] = size
-					sizes[stable_path(path)] = size
-				}
-			}
-			if (got < 0 || close(sizes_file) != 0) { failed = 1; exit 1 }
+			load_sizes(ENVIRON["SIZES"])
 			RS = "\n"
 		}
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
