@@ -10,17 +10,17 @@
 set -eu
 failure=config
 
+has_dry_run=
+for arg do
+	[ "$arg" != --dry-run ] || has_dry_run=1
+done
 previewing=0
 if [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then
 	previewing=1
 else
 	case "${1:-}" in
 		-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0) previewing=1 ;;
-		*)
-			for arg do
-				[ "$arg" != --dry-run ] || previewing=1
-			done
-			;;
+		*) [ -z "$has_dry_run" ] || previewing=1 ;;
 	esac
 fi
 # Print $1 with every control byte shown as ?, for diagnostics that echo user input.
@@ -266,6 +266,8 @@ canonicalize_check() {
 validate_mode_args() {
 	allowed=" $1 "
 	shift
+	# Standard input can be read only once.
+	from0_stdin=0
 	for arg do
 		flag=
 		case "$arg" in
@@ -274,7 +276,8 @@ validate_mode_args() {
 			# relative prefix or a .. component could never select one; . goes too.
 			--prefix=/*)
 				case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;
-			--with-sources|--dry-run|--exclude-from0=-) flag=$arg ;;
+			--with-sources|--dry-run) flag=$arg ;;
+			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0)
 				case "$allowed" in *" standalone "*)
 					[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; }
@@ -284,6 +287,11 @@ validate_mode_args() {
 		case "$flag:$allowed" in ?*:*" $flag "*) continue ;; esac
 		printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2
 	done
+	# Report a repeat only after the loop, so unsupported arguments keep precedence.
+	if [ "$from0_stdin" -gt 1 ]; then
+		echo "${err_tag}tmpcleaner: --exclude-from0=- may only be specified once" >&2
+		exit 2
+	fi
 }
 case "${1:-}" in
 	--print-rules|--print-removable0|--suggest-exclusions)
@@ -305,27 +313,12 @@ case "${1:-}" in
 		validate_mode_args '' "$@" ;;
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
-# Standard input can be read only once.
-from0_stdin=
-for arg do
-	if [ "$arg" = --exclude-from0=- ]; then
-		if [ -n "$from0_stdin" ]; then
-			echo "${err_tag}tmpcleaner: --exclude-from0=- may only be specified once" >&2
-			exit 2
-		fi
-		from0_stdin=1
-	fi
-done
 
 if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ -z "$check" ] && [ -z "$check0" ]; then
 	case "${1:-}" in
 		--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions) ;;
 		*)
-			preview_dry_run=''
-			for arg do
-				[ "$arg" != --dry-run ] || preview_dry_run=1
-			done
-			if [ -z "$preview_dry_run" ]; then
+			if [ -z "$has_dry_run" ]; then
 				set -- "$@" --dry-run
 				echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
 			fi
