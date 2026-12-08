@@ -720,6 +720,18 @@ if [ -n "$check0" ]; then
 	[ "$check0_read" = 1 ] || check_error 'requires at least one path on stdin'
 fi
 
+# Set loader shared by the nested-mount and protected-path readers.
+nul_set_awk='
+# Add each NUL-terminated record of file to set[]. Return 0 on a truncated
+# record or a read or close error, 1 otherwise. RS is restored on return.
+function load_nul_set(file, set, saved, got, record, ok) {
+	saved = RS; RS = "\0"
+	while ((got = (getline record < file)) > 0 && RT == "\0") set[record] = 1
+	ok = close(file) == 0 && got == 0
+	RS = saved
+	return ok
+}'
+
 # Decode tmpfiles action words and locate fields while keeping quoted or escaped blanks intact.
 tmpfiles_fields_awk='
 	function split_rule_fields(line, f) {
@@ -1975,7 +1987,7 @@ rules() {
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
 	CHECKING=$check$check0 KEEP_INDEX=${check_one:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk"'
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk$nul_set_awk"'
 		function normalize(path, flags, cmd, saved, result, got, status) {
 			cmd = "realpath " flags " -- " quote(path) " 2>/dev/null"
 			saved = RS; RS = "\0"
@@ -2070,15 +2082,15 @@ filter_rules() {
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
 		}
-		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, alias, parent, canonical_parent, resolved_leaf, state, pending_rules, pending_warns, formatted, warn_paths, rule, n) {
+		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, mount, alias, parent, canonical_parent, resolved_leaf, state, pending_rules, pending_warns, formatted, warn_paths, rule, n) {
 			if (known_canonical) lexical = canonical = path
 			else {
 				lexical = normalize(path, "-msz"); canonical = normalize(path, "-mz")
 				if (failed) refuse()
 			}
 			if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")
-			for (i = 1; i <= mount_count; i++)
-				if (under(lexical, mounts[i]) || under(canonical, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")
+			for (mount in mounts)
+				if (under(lexical, mount) || under(canonical, mount)) refuse("cleanup root crosses a nested /tmp mount")
 			parent = canonical_parent = resolved_leaf = ""
 			if (!known_canonical && lexical != canonical) {
 				parent = lexical
@@ -2086,8 +2098,8 @@ filter_rules() {
 				canonical_parent = (parent == "/tmp") ? canonical_tmp : normalize(parent, "-mz")
 				if (failed) refuse()
 				if (!under(canonical_parent, canonical_tmp)) refuse("cleanup root is outside /tmp")
-				for (i = 1; i <= mount_count; i++)
-					if (under(canonical_parent, mounts[i])) refuse("cleanup root crosses a nested /tmp mount")
+				for (mount in mounts)
+					if (under(canonical_parent, mount)) refuse("cleanup root crosses a nested /tmp mount")
 				resolved_leaf = canonical_parent substr(lexical, length(parent) + 1)
 			}
 			for (prefix in prefixes)
@@ -2128,7 +2140,7 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, canonical_base, literal_suffix, base_kind, rc) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, i, prefix, mount, canonical_base, literal_suffix, base_kind, rc) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
@@ -2140,7 +2152,7 @@ filter_rules() {
 				canonical_base = lexical == canonical
 				if (tail != "" || !canonical_base) literal_targets = 1
 				for (prefix in prefixes) if (possible_child(prefix, base, part)) literal_targets = 1
-				for (i = 1; i <= mount_count; i++) if (possible_child(mounts[i], base, part)) literal_targets = 1
+				for (mount in mounts) if (possible_child(mount, base, part)) literal_targets = 1
 				base_kind = path_kind(base, 1)
 				if (base_kind == "missing" || base_kind == "other") { literal_targets = 1; return }
 				if (base_kind != "dir") refuse("cannot enumerate " type " glob")
@@ -2188,19 +2200,10 @@ filter_rules() {
 		}
 		BEGIN {
 			init_controls()
+			if (!load_nul_set(ENVIRON["PROTECTED"], prefixes) || !length(prefixes)) refuse("cannot read protected paths")
+			# Mount points are distinct and never empty, so a set loses nothing.
+			if (!load_nul_set(ENVIRON["MOUNTS"], mounts)) refuse("cannot read nested mounts")
 			RS = "\0"
-			protected_file = ENVIRON["PROTECTED"]
-			while ((got = (getline prefix < protected_file)) > 0) {
-				if (RT != "\0") refuse("cannot read protected paths")
-				prefixes[prefix] = 1
-			}
-			if (got < 0 || close(protected_file) != 0 || !length(prefixes)) refuse("cannot read protected paths")
-			mounts_file = ENVIRON["MOUNTS"]
-			while ((got = (getline point < mounts_file)) > 0) {
-				if (RT != "\0") refuse("cannot read nested mounts")
-				mounts[++mount_count] = point
-			}
-			if (got < 0 || close(mounts_file) != 0) refuse("cannot read nested mounts")
 			link_file = ENVIRON["SYMLINKS"]
 			while ((got = (getline point < link_file)) > 0) {
 				if (RT != "\0") refuse("cannot read symlink paths")
@@ -2512,7 +2515,7 @@ fi
 # Read target, requested and shown line triples from $1 and echo each with
 # the nested /tmp mount root that holds the target (empty when none) appended.
 nested_mount_root() {
-	MOUNTS=$scratch/nested-mounts LC_ALL=C gawk '
+	MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$nul_set_awk"'
 		function mount_root(target, best, cur) {
 			best = ""
 			cur = target
@@ -2522,16 +2525,8 @@ nested_mount_root() {
 			}
 			return best
 		}
-		BEGIN {
-			RS = "\0"
-			mounts_file = ENVIRON["MOUNTS"]
-			while ((got = (getline m < mounts_file)) > 0) {
-				if (RT != "\0") { failed = 1; exit 2 }
-				if (m != "") is_mount[m] = 1
-			}
-			if (got < 0 || close(mounts_file) != 0) { failed = 1; exit 2 }
-			RS = "\n"
-		}
+		# mount_root never looks up an empty key.
+		BEGIN { if (!load_nul_set(ENVIRON["MOUNTS"], is_mount)) { failed = 1; exit 2 } }
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		{
 			target = $0
@@ -2620,7 +2615,7 @@ function parse_removal(line, entry, prefix) {
 judge_check() {
 	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
 	CHECK0=$check0 CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
-		MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$preview_message_awk"'
+		MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$preview_message_awk$nul_set_awk"'
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		FILENAME == ARGV[1] {
 			sub(/^<[0-9]+>/, "")
@@ -2649,14 +2644,7 @@ judge_check() {
 			if (failed) exit 2
 			if (any_kept && !checked_nested && ENVIRON["CHECK0"] == "" && (checked_path in directories)) {
 				RS = "\0"
-				if (contains_mount) {
-					mounts_file = ENVIRON["MOUNTS"]
-					while ((got = (getline path < mounts_file)) > 0) {
-						if (RT != "\0") exit 2
-						mounts[path] = 1
-					}
-					if (got < 0 || close(mounts_file) != 0) exit 2
-				}
+				if (contains_mount && !load_nul_set(ENVIRON["MOUNTS"], mounts)) exit 2
 				# An announced directory stays only for an entry below it, which
 				# sorts after it. A mount stays even when the preview names it.
 				desc_file = ENVIRON["DESCENDANTS"]
@@ -2754,27 +2742,33 @@ refresh_descendant_reason() {
 	[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed; }
 }
 
+# Keep-index reader shared by omit_keep_rules and active_cleanup_keep_rules. The
+# first input is the keep-index of the rules in the second: original[i] is the
+# source index of the i-th keep_action rule.
+keep_index_awk='
+# Add the leading rule index of each nonempty line of file to set[]. Return 0
+# on a read or close error, 1 otherwise.
+function load_index_set(file, set, got, line) {
+	while ((got = (getline line < file)) > 0) {
+		sub(/ .*/, "", line)
+		if (line != "") set[line + 0] = 1
+	}
+	return close(file) == 0 && got == 0
+}
+BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }'
+
 # A configured X or aged x may have zero or several retained targets. Remove
 # the whole original rule for a counterfactual preview and keep its original
 # source index. Optional KEEP_FILE retains active cleanup drivers; optional
 # ANCESTOR_X retains ancestor X lines.
 omit_keep_rules() {
-	KEEP_FILE=${4:-} ANCESTOR_X=${5:-} LC_ALL=C gawk -v first="$1" -v last="$2" -v keep="${3:-0}" "$tmpfiles_fields_awk"'
+	KEEP_FILE=${4:-} ANCESTOR_X=${5:-} LC_ALL=C gawk -v first="$1" -v last="$2" -v keep="${3:-0}" "$tmpfiles_fields_awk$keep_index_awk"'
 		BEGIN {
 			first += 0; last += 0; keep += 0
-			keep_file = ENVIRON["KEEP_FILE"]
-			if (keep_file != "") {
-				while ((got = (getline k < keep_file)) > 0) if (k != "") retained[k + 0] = 1
-				if (got < 0 || close(keep_file) != 0) { failed = 1; exit 1 }
-			}
-			ancestor_x_file = ENVIRON["ANCESTOR_X"]
-			if (ancestor_x_file != "") {
-				while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
-				if (got < 0 || close(ancestor_x_file) != 0) { failed = 1; exit 1 }
-			}
+			if ((ENVIRON["KEEP_FILE"] != "" && !load_index_set(ENVIRON["KEEP_FILE"], retained)) ||
+				(ENVIRON["ANCESTOR_X"] != "" && !load_index_set(ENVIRON["ANCESTOR_X"], ancestor_x))) { failed = 1; exit 1 }
 		}
-		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
-		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
 		keep_action($0) {
 			n = original[++i]
 			if (n >= first && n <= last && n != keep && !(n in retained)) {
@@ -2787,21 +2781,12 @@ omit_keep_rules() {
 }
 
 active_cleanup_keep_rules() {
-	CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x LC_ALL=C gawk -v last="$1" "$tmpfiles_fields_awk"'
+	CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x LC_ALL=C gawk -v last="$1" "$tmpfiles_fields_awk$keep_index_awk"'
 		BEGIN {
 			last += 0
-			cand_file = ENVIRON["CANDIDATES"]
-			while ((got = (getline line < cand_file)) > 0) {
-				sub(/ .*/, "", line)
-				if (line != "") cand[line + 0] = 1
-			}
-			if (got < 0 || close(cand_file) != 0) { failed = 1; exit 1 }
-			ancestor_x_file = ENVIRON["ANCESTOR_X"]
-			while ((got = (getline ax < ancestor_x_file)) > 0) if (ax != "") ancestor_x[ax + 0] = 1
-			if (got < 0 || close(ancestor_x_file) != 0) { failed = 1; exit 1 }
+			# Candidate lines carry the rule after its index.
+			if (!load_index_set(ENVIRON["CANDIDATES"], cand) || !load_index_set(ENVIRON["ANCESTOR_X"], ancestor_x)) { failed = 1; exit 1 }
 		}
-		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
-		FILENAME == ARGV[1] { original[FNR] = $0 + 0; next }
 		keep_action($0) {
 			n = original[++i]
 			if (n < 1 || n > last || (n in seen)) next
