@@ -110,6 +110,8 @@ Options:
                    list as input to a deletion command
   --print-holders0 Print in-use paths and holder PIDs as NUL-separated pairs
                    (PATH\0PIDS\0) and exit
+                   In-use paths without a known holder PID appear only in
+                   --print-in-use0, so this list can be shorter
                    Standalone option; accepts no other arguments
   --suggest-exclusions
                    Print candidate x rules for entries below each cleanup root
