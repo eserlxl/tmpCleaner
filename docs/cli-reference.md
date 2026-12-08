@@ -42,7 +42,8 @@ prints one reason line to stderr (`tmpcleaner: in use by a running process: PID 
 `tmpcleaner: holds an in-use path: ...; used by PID ... (...)`
 (the first in-use path below it in sorted order, or without `; used by PID ...` when
 no holder PID is known),
-`tmpcleaner: inside an in-use directory: ...; used by PID ... (...)`,
+`tmpcleaner: inside an in-use directory: ...; used by PID ... (...)`
+(the outermost in-use directory above it),
 `tmpcleaner: kept by a .tmpcleaner-keep marker in ...` (the first such marker
 directory in sorted order),
 `tmpcleaner: kept by an explicit --exclude-prefix`,
@@ -64,7 +65,8 @@ would be removed only because a literal cleanup root at or below a literal `x`
 exclusion overrides it, `--check` also prints
 `tmpcleaner: note: ... is excluded, but the cleanup rule for ... still cleans it`
 on stderr, naming the most specific such root; when `TMPCLEANER_MARKER_AGE` is
-set and the nearest ancestor directory one or two levels below `/tmp` holds an
+set and the checked directory, or its nearest ancestor, one or two levels below
+`/tmp` holds an
 expired regular `.tmpcleaner-keep` file, `--check` also prints
 `tmpcleaner: note: the .tmpcleaner-keep marker in ... expired under TMPCLEANER_MARKER_AGE`
 on stderr. Control bytes in
