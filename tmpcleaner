@@ -342,10 +342,15 @@ case "${TMPCLEANER_METRICS:-}" in
 		;;
 	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;
 esac
-case "${TMPCLEANER_PREVIEW:-}" in
-	''|1) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_PREVIEW (expected 1 or empty)" >&2; exit "$errstatus" ;;
-esac
+# env_choice NAME EXPECTED VALUE CHOICE...: exit with "invalid NAME (EXPECTED)"
+# unless VALUE equals one of the CHOICEs, where '' stands for unset or empty.
+env_choice() {
+	env_choice_msg="invalid $1 ($2)" env_choice_value=$3
+	shift 3
+	for env_choice_ok; do [ "$env_choice_value" != "$env_choice_ok" ] || return 0; done
+	echo "${err_tag}tmpcleaner: $env_choice_msg" >&2; exit "$errstatus"
+}
+env_choice TMPCLEANER_PREVIEW 'expected 1 or empty' "${TMPCLEANER_PREVIEW:-}" '' 1
 # Print the seconds from START to the /proc/uptime reading with two decimals;
 # exit 1 on an invalid reading or when a nonempty LIMIT (seconds) is exceeded.
 uptime_elapsed_awk='
@@ -458,18 +463,9 @@ metric_started=
 if [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
 	read -r metric_started _ 2>/dev/null < /proc/uptime || metric_started=
 fi
-case "${TMPCLEANER_SUMMARY:-}" in
-	''|json) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_SUMMARY (expected json or empty)" >&2; exit "$errstatus" ;;
-esac
-case "${TMPCLEANER_PROTECT_TMPDIR:-}" in
-	''|1) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_PROTECT_TMPDIR (expected 1 or empty)" >&2; exit "$errstatus" ;;
-esac
-case "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" in
-	''|1) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_REQUIRE_COMPLETE_SCAN (expected 1 or empty)" >&2; exit "$errstatus" ;;
-esac
+env_choice TMPCLEANER_SUMMARY 'expected json or empty' "${TMPCLEANER_SUMMARY:-}" '' json
+env_choice TMPCLEANER_PROTECT_TMPDIR 'expected 1 or empty' "${TMPCLEANER_PROTECT_TMPDIR:-}" '' 1
+env_choice TMPCLEANER_REQUIRE_COMPLETE_SCAN 'expected 1 or empty' "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" '' 1
 case "${TMPCLEANER_MAX_SCAN_AGE:-}" in
 	'') ;;
 	*[!0-9]*|???????*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_MAX_SCAN_AGE" >&2; exit "$errstatus" ;;
@@ -894,14 +890,8 @@ dropins() {
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 { [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
 dropins
-case "${TMPCLEANER_LIST:-}" in
-	''|1|top|nul) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_LIST (expected 1, top, nul or empty)" >&2; exit "$errstatus" ;;
-esac
-case "${TMPCLEANER_TOP:-}" in
-	''|entries|bytes) ;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)" >&2; exit "$errstatus" ;;
-esac
+env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul
+env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
 # env_value_ok NAME VALUE ERE [REJECT_ERE]: exit with a masked diagnostic
 # unless VALUE matches ERE and, when REJECT_ERE is given, does not match it.
 env_value_ok() {
