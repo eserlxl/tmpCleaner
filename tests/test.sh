@@ -4124,6 +4124,16 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_aged_out" | grep -Fq 'systemd-
 	echo "FAIL: --suggest-exclusions should warn on stderr when --cat-config ages /tmp and keep stdout clean"
 	fail=1
 fi
+printf 'q\t/tmp 1777 root root 10d \033[2J\n' > "$cfg/suggest.cat"
+status=0
+suggest_ctrl_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+suggest_ctrl_expected=$(printf '%s\n%s' \
+	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: q?/tmp 1777 root root 10d ?[2J' \
+	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_ctrl_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_ctrl_expected" ]; then
+	echo "FAIL: --suggest-exclusions should mask control bytes in the quoted aged /tmp rule"
+	fail=1
+fi
 printf 'Q /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_bigq_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
@@ -4330,8 +4340,10 @@ printf 'x %s/bad\r\r\n' "$dir" > "$cfg/sources.cat"
 status=0
 CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
 	--print-rules > "$cfg/sources.out" 2> "$cfg/sources.err" || status=$?
-if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] || ! grep -Fq 'raw CR, FF or VT in rule' "$cfg/sources.err"; then
-	echo 'FAIL: --cat-config import must not double-strip an embedded CR before CRLF'
+if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] ||
+	! grep -Fxq "tmpcleaner: cannot safely interpret rule with in-use protection: raw CR, FF or VT in rule: x $dir/bad?" "$cfg/sources.err" ||
+	[ -n "$(tr -d '\n' < "$cfg/sources.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --cat-config import must not double-strip an embedded CR before CRLF, and the refusal must mask it'
 	fail=1
 fi
 rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
@@ -7207,14 +7219,17 @@ fi
 for control_record in cleanup-cr cleanup-ff cleanup-vt before-comment within-comment before-x within-x; do
 	printf 'd %s - - - amM:12h\n' "$filter_root" > "$cfg/root-filter.conf"
 	case "$control_record" in
-		cleanup-cr) printf 'd %s/keep\rinside - - - amM:12h\n' "$filter_root" ;;
-		cleanup-ff) printf 'd %s/keep\finside - - - amM:12h\n' "$filter_root" ;;
-		cleanup-vt) printf 'd %s/keep\vinside - - - amM:12h\n' "$filter_root" ;;
-		before-comment) printf '\r# comment\n' ;;
-		within-comment) printf '# bad\fcomment\n' ;;
-		before-x) printf '\vx %s/keep\n' "$filter_root" ;;
-		within-x) printf 'x %s/keep\rinside\n' "$filter_root" ;;
-	esac >> "$cfg/root-filter.conf"
+		cleanup-cr) control_line=$(printf 'd %s/keep\rinside - - - amM:12h' "$filter_root") ;;
+		cleanup-ff) control_line=$(printf 'd %s/keep\finside - - - amM:12h' "$filter_root") ;;
+		cleanup-vt) control_line=$(printf 'd %s/keep\vinside - - - amM:12h' "$filter_root") ;;
+		before-comment) control_line=$(printf '\r# comment') ;;
+		within-comment) control_line=$(printf '# bad\fcomment') ;;
+		before-x) control_line=$(printf '\vx %s/keep' "$filter_root") ;;
+		within-x) control_line=$(printf 'x %s/keep\rinside' "$filter_root") ;;
+	esac
+	printf '%s\n' "$control_line" >> "$cfg/root-filter.conf"
+	# The refusal quotes the record with each control byte shown as ?.
+	control_shown=$(printf '%s' "$control_line" | LC_ALL=C tr '\013\014\015' '???')
 	for control_mode in real dry rules raw check; do
 		case "$control_mode" in
 			real) set -- ;;
@@ -7229,24 +7244,37 @@ for control_record in cleanup-cr cleanup-ff cleanup-vt before-comment within-com
 			sh "$here/tmpcleaner" "$@" > "$cfg/control.out" 2> "$cfg/control.err" || status=$?
 		expected=1; [ "$control_mode" != check ] || expected=2
 		if [ "$status" -ne "$expected" ] || [ -s "$cfg/control.out" ] || [ -e "$cfg/control.clean" ] ||
-			! grep -Fq 'raw CR, FF or VT in rule' "$cfg/control.err" || [ ! -e "$filter_root/keep/old" ]; then
-			echo "FAIL: ambiguous control bytes must stop $control_mode before cleanup ($control_record)"
+			! grep -Fxq "tmpcleaner: cannot safely interpret rule with in-use protection: raw CR, FF or VT in rule: $control_shown" "$cfg/control.err" ||
+			[ -n "$(tr -d '\n' < "$cfg/control.err" | LC_ALL=C tr -dc '\001-\037\177')" ] ||
+			[ ! -e "$filter_root/keep/old" ]; then
+			echo "FAIL: ambiguous control bytes must stop $control_mode before cleanup, masked in the refusal ($control_record)"
 			fail=1
 		fi
 	done
 done
-for control_override in age pressure; do
-	printf 'd %s/keep\finside - - - amM:12h\n' "$filter_root" > "$cfg/root-filter.conf"
+for control_override in age pressure age-quoted; do
 	case "$control_override" in
-		age) set -- TMPCLEANER_AGE=6h ;;
+		age-quoted) printf 'd "%s/keep\fin side" - - - amM:12h\n' "$filter_root" ;;
+		*) printf 'd %s/keep\finside - - - amM:12h\n' "$filter_root" ;;
+	esac > "$cfg/root-filter.conf"
+	case "$control_override" in
+		age*) set -- TMPCLEANER_AGE=6h ;;
 		pressure) set -- TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=6h ;;
 	esac
 	status=0
 	env "$@" CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
 		sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/control.out" ] || [ -e "$cfg/control.clean" ] ||
-		! grep -Fq 'raw CR, FF or VT in rule' "$cfg/control.err" || [ ! -e "$filter_root/keep/old" ]; then
-		echo "FAIL: $control_override must reject raw controls before rewriting fields"
+		! grep -Fq 'raw CR, FF or VT in rule: d ' "$cfg/control.err" ||
+		[ -n "$(tr -d '\n' < "$cfg/control.err" | LC_ALL=C tr -dc '\001-\037\177')" ] ||
+		[ ! -e "$filter_root/keep/old" ]; then
+		echo "FAIL: $control_override must reject raw controls before rewriting fields and mask them in diagnostics"
+		fail=1
+	fi
+	# The skipped age override quotes the rule with its control byte masked.
+	if [ "$control_override" = age-quoted ] &&
+		! grep -Fxq "tmpcleaner: age override skipped for: d \"$filter_root/keep?in side\" - - - amM:12h" "$cfg/control.err"; then
+		echo 'FAIL: age override warning must mask control bytes in the quoted rule'
 		fail=1
 	fi
 done
@@ -8197,6 +8225,16 @@ for bad_line in "x $field_root/keep - nosuchuser - -" "x $field_root/keep - - - 
 		fi
 	done
 done
+# The parse refusal quotes the failing keep rule with its control bytes masked.
+printf 'x %s/keep - nosuch\033[2Juser - -\n' "$field_root" > "$cfg/field.conf.d/50-bad.conf"
+status=0
+TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" --print-rules > "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
+	! grep -Fxq "tmpcleaner: cannot parse exclusion rule: x $field_root/keep - nosuch?[2Juser - -" "$cfg/field.err" ||
+	[ -n "$(tr -d '\n' < "$cfg/field.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: the exclusion parse refusal must mask control bytes in the quoted rule'
+	fail=1
+fi
 # A raw NUL would let tmpfiles read a second record from one probe line.
 printf 'x %s/keep\0# second record\n' "$field_root" > "$cfg/field.conf.d/50-bad.conf"
 status=0

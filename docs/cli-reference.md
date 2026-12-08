@@ -155,7 +155,9 @@ as literal roots. Other glob-capable cleanup types, including `e`, `r`, and `R`,
 require literal paths and reject `*`, `?`, `[`, `{`, and `}`.
 LF and CRLF record endings and ordinary spaces/tabs are accepted. Any remaining
 raw CR, FF or VT byte stops every mode, including in comments or `x`/`X` records;
-generated exclusions use encoded paths and remain supported.
+generated exclusions use encoded paths and remain supported. The refusal, and
+every other diagnostic that quotes a configured rule, shows each control byte
+(tabs included) as `?`.
 Every cleanup root must normalize under `/tmp` and resolve inside `/tmp`'s
 canonical tree. Outside roots and lexical or symlink escapes stop all modes
 before cleanup, including with `--prefix` (exit 1, or 2 with `--check`/`--check0`).

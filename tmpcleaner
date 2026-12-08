@@ -767,6 +767,9 @@ tmp_age_rule() {
 		}
 		END {
 			warn_tag = ENVIRON["WARN_TAG"]
+			# Quote the configured lines with their control bytes masked.
+			gsub(/[\001-\037\177]/, "?", own_line)
+			gsub(/[\001-\037\177]/, "?", e_line)
 			if (own_age != "")
 				print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " own_age ", kept paths included: " own_line > "/dev/stderr"
 			if (e_age != "")
@@ -1639,6 +1642,11 @@ configured_rules() {
 			function unclosed(field) {
 				return field != "" && field !~ word_re
 			}
+			function age_skipped(    shown) {
+				shown = $0
+				gsub(/[\001-\037\177]/, "?", shown)
+				print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " shown > "/dev/stderr"
+			}
 			BEGIN {
 				word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
 				word_re = "^" word "$"
@@ -1655,11 +1663,11 @@ configured_rules() {
 				sub(/\015$/, "")
 			}
 			action !~ /^[dD][-!=~^+$?]*$/ { print; next }
-			unclosed($2) || unclosed($6) { print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"; print; next }
+			unclosed($2) || unclosed($6) { age_skipped(); print; next }
 			{
 				age = rule_age($6)
 				if (age != "") {
-					if ($2 ~ /[ \t]/) print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " $0 > "/dev/stderr"
+					if ($2 ~ /[ \t]/) age_skipped()
 					else {
 						# Keep "~" (spares the immediate entries of a directory) and age-by letters.
 						match(age, /^~?([abcmABCM]+:)?/)
@@ -1958,9 +1966,11 @@ filter_rules() {
 			}
 			return 0
 		}
-		function refuse(reason) {
+		function refuse(reason,    shown) {
 			refused = 1
-			print ENVIRON["ERR_TAG"] "tmpcleaner: cannot safely interpret rule with in-use protection: " (reason ? reason ": " : "") $0 > "/dev/stderr"
+			shown = $0
+			gsub(/[\001-\037\177]/, "?", shown)
+			print ENVIRON["ERR_TAG"] "tmpcleaner: cannot safely interpret rule with in-use protection: " (reason ? reason ": " : "") shown > "/dev/stderr"
 			exit 1
 		}
 		function emit(line) {
@@ -2349,7 +2359,9 @@ generate_rules() {
 			match($0, /<stdin>:[0-9]+:/) {
 				n = substr($0, RSTART + 8, RLENGTH - 9) + 0
 				if (n in lines) {
-					print ENVIRON["ERR_TAG"] "tmpcleaner: cannot parse exclusion rule: " lines[n]
+					shown = lines[n]
+					gsub(/[\001-\037\177]/, "?", shown)
+					print ENVIRON["ERR_TAG"] "tmpcleaner: cannot parse exclusion rule: " shown
 					mapped = 1
 				}
 			}
