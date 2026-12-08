@@ -187,6 +187,13 @@ check0=
 holders_file=
 export_holders=
 [ "${1:-}" != --print-holders0 ] || export_holders=1
+# A --check or --check0 scratch read or write failed: name the step before the usage-error exit.
+check_scratch_failed() {
+	scratch_mode=--check
+	[ -z "$check0" ] || scratch_mode=--check0
+	printf '%s\n' "${err_tag}tmpcleaner: $scratch_mode cannot process its scratch files" >&2
+	exit 2
+}
 reject_check_line_breaks() {
 	case "$1" in
 		*"$nl"*|*"$cr"*)
@@ -628,9 +635,9 @@ if [ -n "$check0" ]; then
 	cached_real_parent=''
 	while IFS= read -r requested || [ -n "$requested" ]; do
 		canonicalize_check
-		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" || exit 2
+		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" || check_scratch_failed
 		check0_read=1
-	done < "$scratch/check0-paths" > "$scratch/check0-resolved" || exit 2
+	done < "$scratch/check0-paths" > "$scratch/check0-resolved" || check_scratch_failed
 	[ "$check0_read" = 1 ] || { echo "${err_tag}tmpcleaner: --check0 requires at least one path on stdin" >&2; exit 2; }
 fi
 
@@ -2531,10 +2538,10 @@ check_entries() {
 }
 
 prepare_check() {
-	: > "$scratch/check-descendants" || exit 2
+	: > "$scratch/check-descendants" || check_scratch_failed
 	check_entries
-	LC_ALL=C sort -z -T "$scratch" "$scratch/check-descendants" > "$scratch/check-descendants-sorted" || exit 2
-	printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" > "$scratch/check-entries" || exit 2
+	LC_ALL=C sort -z -T "$scratch" "$scratch/check-descendants" > "$scratch/check-descendants-sorted" || check_scratch_failed
+	printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" > "$scratch/check-entries" || check_scratch_failed
 }
 
 preview_message_awk='
@@ -2616,9 +2623,9 @@ judge_check() {
 			print any_kept + 0 > ENVIRON["CHECK_RESULT"]
 			if (close(ENVIRON["CHECK_RESULT"]) != 0) exit 2
 		}
-		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || exit 2
-	IFS= read -r verdict < "$scratch/check-result" || exit 2
-	case "$verdict" in 0|1) ;; *) exit 2 ;; esac
+		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || check_scratch_failed
+	IFS= read -r verdict < "$scratch/check-result" || check_scratch_failed
+	case "$verdict" in 0|1) ;; *) check_scratch_failed ;; esac
 }
 
 unrelated_check_denials() {
@@ -2693,7 +2700,7 @@ judge_without() {
 # A later preview that still names descendant verdicts replaces the reason
 # taken from an earlier one; an empty verdict list keeps it.
 refresh_descendant_reason() {
-	[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+	[ -z "$descendant_reason" ] || [ ! -s "$scratch/verdicts" ] || { descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed; }
 }
 
 # A configured X or aged x may have zero or several retained targets. Remove
@@ -2770,19 +2777,19 @@ if [ -n "$check$check0" ]; then
 		check0_targets=$scratch/check0-resolved
 		if [ -s "$scratch/nested-mounts" ]; then
 			# Match every target in one awk pass so large --check0 batches avoid O(N * depth) forks.
-			nested_mount_root '' "$scratch/check0-resolved" > "$scratch/check0-nested" || exit 2
+			nested_mount_root '' "$scratch/check0-resolved" > "$scratch/check0-nested" || check_scratch_failed
 			check0_targets=$scratch/check0-nested
 		fi
 		while IFS= read -r check && IFS= read -r requested && IFS= read -r shown &&
 			{ [ "$check0_targets" = "$scratch/check0-resolved" ] || IFS= read -r nested_root; }; do
 			check_entries
-			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || exit 2
-		done < "$check0_targets" > "$scratch/check-entries" || exit 2
+			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || check_scratch_failed
+		done < "$check0_targets" > "$scratch/check-entries" || check_scratch_failed
 		judge_check
 		cat "$scratch/verdicts" || exit 2
 		exit "$verdict"
 	fi
-	nested_root=$(nested_mount_root "$check") || exit 2
+	nested_root=$(nested_mount_root "$check") || check_scratch_failed
 	prepare_check
 	judge_check
 	# A closed output pipe can signal the shell during a verdict printf.
@@ -2861,7 +2868,7 @@ if [ -n "$check$check0" ]; then
 					print "tmpcleaner: note: " excluded " is excluded, but the cleanup rule for " best_root " still cleans it"
 					if (fflush() != 0) exit 2
 				}
-				' "$scratch/keep-rules" "$scratch/rules") || exit 2
+				' "$scratch/keep-rules" "$scratch/rules") || check_scratch_failed
 			[ -z "$override_note" ] || printf '%s\n' "$override_note" >&2 || exit 2
 			if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 				rest=${check#/tmp/}
@@ -2888,7 +2895,7 @@ if [ -n "$check$check0" ]; then
 			exit 0
 			;;
 		1)
-			descendant_reason=$(cat "$scratch/verdicts") || exit 2
+			descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed
 			holders_arg=
 			{ [ ! -e "$scratch/holders" ] && [ ! -L "$scratch/holders" ]; } || holders_arg=$scratch/holders
 			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$holders_arg KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk "$tmp_specifiers_awk$tmpfiles_fields_awk"'
@@ -3089,7 +3096,7 @@ if [ -n "$check$check0" ]; then
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
 					if (fflush() != 0) exit 2
 				}
-				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers" "$scratch/excludes-from0") || exit 2
+				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers" "$scratch/excludes-from0") || check_scratch_failed
 			if [ -n "$nested_root" ]; then
 				case "$reason" in
 					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix'|'tmpcleaner: kept by an explicit --exclude-from0 entry') ;;
@@ -3110,18 +3117,18 @@ if [ -n "$check$check0" ]; then
 						RT != "\0" { failed = 1; exit 2 }
 						index($0, prefix) != 1 { printf "%s%c", $0, 0 }
 						END { if (failed || fflush() != 0) exit 2 }
-					' "$scratch/excludes" > "$scratch/excludes-without" || exit 2
-					build_excl "$scratch/excludes-without" "$scratch/sorted-without" "$scratch/excl-without" || exit 2
+					' "$scratch/excludes" > "$scratch/excludes-without" || check_scratch_failed
+					build_excl "$scratch/excludes-without" "$scratch/sorted-without" "$scratch/excl-without" || check_scratch_failed
 					filter_rules "$scratch/sorted-without" "$scratch/excl-without" "$scratch/rules-without" || exit 2
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
 						reason=$excl_reason
 					elif [ "$verdict" -eq 1 ]; then
-						cp "$scratch/rules-without" "$scratch/rules-base" || exit 2
+						cp "$scratch/rules-without" "$scratch/rules-base" || check_scratch_failed
 						check_rules=$scratch/rules-base
 						check_index=$scratch/rules-without.keep-index
 						# Descendant exclusions are gone: even empty verdicts are the new reason.
-						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed; }
 						reason=${reason#desc-excluded-from0}
 						reason=${reason#desc-excluded}
 						reason=${reason# }
@@ -3141,7 +3148,7 @@ if [ -n "$check$check0" ]; then
 					rest=${reason#* }
 					configured=${rest%% *}
 					rule_text=${rest#* }
-					omit_keep_rules "$rule_n" "$rule_n" || exit 2
+					omit_keep_rules "$rule_n" "$rule_n" || check_scratch_failed
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
 						reason="tmpcleaner: kept by configuration rule: $rule_text"
@@ -3150,7 +3157,7 @@ if [ -n "$check$check0" ]; then
 						reason='tmpcleaner: not old enough, or kept by a configuration rule'
 						refresh_descendant_reason
 						retained_file=
-						omit_keep_rules 1 "$configured" 0 '' "$scratch/keep-ancestor-x" || exit 2
+						omit_keep_rules 1 "$configured" 0 '' "$scratch/keep-ancestor-x" || check_scratch_failed
 						judge_without
 						base_verdict=$verdict
 						if [ "$base_verdict" -eq 1 ]; then
@@ -3158,9 +3165,9 @@ if [ -n "$check$check0" ]; then
 						elif [ "$base_verdict" -ne 0 ]; then
 							exit 2
 						fi
-						active_cleanup_keep_rules "$configured" || exit 2
+						active_cleanup_keep_rules "$configured" || check_scratch_failed
 						if [ -s "$scratch/keep-drivers" ]; then
-							omit_keep_rules 1 "$configured" 0 "$scratch/keep-drivers" "$scratch/keep-ancestor-x" || exit 2
+							omit_keep_rules 1 "$configured" 0 "$scratch/keep-drivers" "$scratch/keep-ancestor-x" || check_scratch_failed
 							judge_without
 							if [ "$verdict" -eq 0 ]; then
 								retained_file=$scratch/keep-drivers
@@ -3169,15 +3176,15 @@ if [ -n "$check$check0" ]; then
 								if [ "$base_verdict" -eq 1 ]; then
 									refresh_descendant_reason
 								fi
-								driver_count=$(wc -l < "$scratch/keep-drivers") || exit 2
+								driver_count=$(wc -l < "$scratch/keep-drivers") || check_scratch_failed
 								if [ "$driver_count" -gt 1 ]; then
-									: > "$scratch/keep-retained" || exit 2
+									: > "$scratch/keep-retained" || check_scratch_failed
 									retained_count=0
 									while IFS= read -r drv; do
-										omit_keep_rules 1 "$configured" "$drv" '' "$scratch/keep-ancestor-x" || exit 2
+										omit_keep_rules 1 "$configured" "$drv" '' "$scratch/keep-ancestor-x" || check_scratch_failed
 										judge_without
 										if [ "$verdict" -eq 0 ]; then
-											printf '%s\n' "$drv" >> "$scratch/keep-retained" || exit 2
+											printf '%s\n' "$drv" >> "$scratch/keep-retained" || check_scratch_failed
 											retained_count=$((retained_count + 1))
 										elif [ "$verdict" -ne 1 ]; then
 											exit 2
@@ -3187,7 +3194,7 @@ if [ -n "$check$check0" ]; then
 										retained_file=$scratch/keep-retained
 										base_verdict=0
 									elif [ "$retained_count" -gt 1 ]; then
-										omit_keep_rules 1 "$configured" 0 "$scratch/keep-retained" "$scratch/keep-ancestor-x" || exit 2
+										omit_keep_rules 1 "$configured" 0 "$scratch/keep-retained" "$scratch/keep-ancestor-x" || check_scratch_failed
 										judge_without
 										if [ "$verdict" -eq 0 ]; then
 											retained_file=$scratch/keep-retained
@@ -3208,7 +3215,7 @@ if [ -n "$check$check0" ]; then
 								if [ -n "$retained_file" ] && grep -Fxq -- "$cand_n" "$retained_file"; then
 									continue
 								fi
-								omit_keep_rules 1 "$configured" "$cand_n" "$retained_file" "$scratch/keep-ancestor-x" || exit 2
+								omit_keep_rules 1 "$configured" "$cand_n" "$retained_file" "$scratch/keep-ancestor-x" || check_scratch_failed
 								judge_without
 								if [ "$verdict" -eq 1 ]; then
 									reason="tmpcleaner: kept by configuration rule: $cand_rule"
@@ -3235,7 +3242,7 @@ if [ -n "$check$check0" ]; then
 					BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 					NR == n && $0 != "" { print "tmpcleaner: rule source: " $0; exit }
 					END { if (failed || fflush() != 0) exit 2 }
-				' "$keep_sources" >&2 || exit 2
+				' "$keep_sources" >&2 || check_scratch_failed
 			fi
 			printf 'kept: %s\n' "$shown" || exit 2
 			exit 1
@@ -3823,7 +3830,10 @@ for arg do
 			printf "tmpcleaner: would remove %d files and %d directories (about %.0f bytes)\n", files, directories, bytes > "/dev/stderr"
 			print_top("/dev/stderr")
 		}
-		' "$scratch/stderr"
+		' "$scratch/stderr" || {
+			printf '%s\n' "${err_tag}tmpcleaner: --dry-run cannot summarize the preview" >&2
+			exit 1
+		}
 		exit "$status"
 	fi
 done

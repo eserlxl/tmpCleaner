@@ -3865,19 +3865,32 @@ fi
 printf 'f %s\0%s' "$size_root/a" "f $size_root/fresh" > "$cfg/before-trunc"
 printf '1000 f %s\0%s' "$size_root/a" "2345 f $size_root/olddir/old file" > "$cfg/sizes-trunc"
 for dry_fail_kind in before-dir before-trunc sizes-dir sizes-trunc; do
-	status=0
 	case "$dry_fail_kind" in
-		before-dir) AWK_SHIM_BEFORE=$cfg TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
-		before-trunc) AWK_SHIM_BEFORE=$cfg/before-trunc TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
-		sizes-dir) AWK_SHIM_SIZES=$cfg TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
-		sizes-trunc) AWK_SHIM_SIZES=$cfg/sizes-trunc TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" --dry-run > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$? ;;
+		before-dir) dry_fail_shim=AWK_SHIM_BEFORE=$cfg ;;
+		before-trunc) dry_fail_shim=AWK_SHIM_BEFORE=$cfg/before-trunc ;;
+		sizes-dir) dry_fail_shim=AWK_SHIM_SIZES=$cfg ;;
+		sizes-trunc) dry_fail_shim=AWK_SHIM_SIZES=$cfg/sizes-trunc ;;
 	esac
-	if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
-		grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
-		[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
-		echo "FAIL: --dry-run must fail closed without printing a summary on loader error ($dry_fail_kind)"
-		fail=1
-	fi
+	# TMPCLEANER_PREVIEW=1 wraps a plain run in the same --dry-run summary; its
+	# preview notice is not a failure diagnostic.
+	for dry_fail_mode in --dry-run TMPCLEANER_PREVIEW=1; do
+		status=0
+		if [ "$dry_fail_mode" = --dry-run ]; then
+			env "$dry_fail_shim" TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" --dry-run \
+				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+		else
+			env "$dry_fail_shim" TMPCLEANER_PREVIEW=1 TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" \
+				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+		fi
+		if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
+			grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
+			[ "$(grep '^tmpcleaner: ' "$cfg/dry-size.err" | grep -cvFx 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed')" -ne 1 ] ||
+			! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
+			[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
+			echo "FAIL: --dry-run must fail closed with one diagnostic and no summary on loader error ($dry_fail_kind, $dry_fail_mode)"
+			fail=1
+		fi
+	done
 done
 for dry_fail_kind in dir trunc; do
 	case "$dry_fail_kind" in
@@ -5838,8 +5851,12 @@ for check_fail_case in \
 			AWK_SHIM_INUSE=$cfg/check-inuse-trunc TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check "$dir/new.txt" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
 	esac
-	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
-		echo "FAIL: --check/--check0 must exit 2 without printing a verdict on scratch loader error ($check_fail_case)"
+	check_fail_mode=--check
+	case "$check_fail_case" in check0-*) check_fail_mode=--check0 ;; esac
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+		[ "$(grep -c '^tmpcleaner: ' "$cfg/check0.err")" -ne 1 ] ||
+		! grep -Fxq "tmpcleaner: $check_fail_mode cannot process its scratch files" "$cfg/check0.err"; then
+		echo "FAIL: --check/--check0 must exit 2 with one diagnostic and no verdict on scratch loader error ($check_fail_case)"
 		fail=1
 	fi
 done
