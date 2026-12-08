@@ -5554,7 +5554,10 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/olddir" ] ||
 	echo "FAIL: --check should report olddir as removable before testing descendant exclusions"
 	fail=1
 fi
-for exclusion_case in exact ancestor descendant multiple symlink dotdot unrelated in-use; do
+# An --exclude-from0 entry is named as such unless --exclude-prefix also gives a matching path.
+from0_reason='tmpcleaner: kept by an explicit --exclude-from0 entry'
+for exclusion_case in exact ancestor descendant multiple symlink dotdot unrelated in-use \
+	from0-exact from0-ancestor from0-descendant from0-and-prefix from0-and-prefix-descendant; do
 	target=$dir/old.txt
 	set -- "--exclude-prefix=$target"
 	expected_status=1
@@ -5571,6 +5574,26 @@ for exclusion_case in exact ancestor descendant multiple symlink dotdot unrelate
 			set -- "--exclude-prefix=$target"
 			expected_err="tmpcleaner: in use by a running process: PID $held_pid (sleep)"
 			;;
+		from0-exact)
+			printf '%s\0' "$target" > "$cfg/check-src.from0"
+			set -- "--exclude-from0=$cfg/check-src.from0"; expected_err=$from0_reason
+			;;
+		from0-ancestor)
+			target=$dir/olddir/f; printf '%s\0' "$dir/olddir" > "$cfg/check-src.from0"
+			set -- "--exclude-from0=$cfg/check-src.from0"; expected_err=$from0_reason
+			;;
+		from0-descendant)
+			target=$dir/olddir; printf '%s\0' "$dir/olddir/f" > "$cfg/check-src.from0"
+			set -- "--exclude-from0=$cfg/check-src.from0"; expected_err=$from0_reason
+			;;
+		from0-and-prefix)
+			printf '%s\0' "$target" > "$cfg/check-src.from0"
+			set -- "--exclude-from0=$cfg/check-src.from0" "--exclude-prefix=$target"
+			;;
+		from0-and-prefix-descendant)
+			target=$dir/olddir; printf '%s\0' "$dir/olddir/f" > "$cfg/check-src.from0"
+			set -- "--exclude-prefix=$dir/olddir/f" "--exclude-from0=$cfg/check-src.from0"
+			;;
 	esac
 	status=0
 	check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$target" "$@" 2>"$cfg/check.err") || status=$?
@@ -5582,6 +5605,7 @@ for exclusion_case in exact ancestor descendant multiple symlink dotdot unrelate
 		fail=1
 	fi
 done
+rm -f "$cfg/check-src.from0"
 desc_cause=$(mktemp -d "$dir/desc-cause.XXXXXX")
 mkdir "$desc_cause/has-young" "$desc_cause/kept" "$desc_cause/young"
 touch "$desc_cause/has-young/aaa_old" "$desc_cause/has-young/zzz_fresh" "$desc_cause/kept/old"
@@ -5984,7 +6008,7 @@ fi
 status=0
 from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check "$from0/plain" "--exclude-from0=$cfg/from0.list" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/plain" ] ||
-	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-from0 entry' ]; then
 	echo "FAIL: --check should report a path listed in --exclude-from0 as explicitly excluded"
 	fail=1
 fi
@@ -6027,7 +6051,7 @@ fi
 status=0
 from0_out=$(TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check "$from0/link/" "--exclude-from0=$cfg/from0.sym" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/link/" ] ||
-	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-from0 entry' ]; then
 	echo "FAIL: --check on symlink/ with matching --exclude-from0 trailing-slash entry should report kept"
 	fail=1
 fi
@@ -6152,7 +6176,7 @@ for stdin_mode in --print-rules --print-removable0 --suggest-exclusions --check 
 		--check)
 			from0_out=$(printf '%s\0' "$from0/plain" | TMPCLEANER_CONF=$cfg/from0.conf sh "$here/tmpcleaner" --check "$from0/plain" --exclude-from0=- 2>"$cfg/check.err") || status=$?
 			if [ "$status" -ne 1 ] || [ "$from0_out" != "kept: $from0/plain" ] ||
-				[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-prefix' ]; then
+				[ "$(cat "$cfg/check.err")" != 'tmpcleaner: kept by an explicit --exclude-from0 entry' ]; then
 				echo "FAIL: --check --exclude-from0=- should report a path read from stdin as explicitly excluded"
 				fail=1
 			fi

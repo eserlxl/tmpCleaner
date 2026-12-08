@@ -508,6 +508,8 @@ esac
 scratch=$physical_scratch
 printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths" || exit "$errstatus"
 printf '' > "$scratch/excludes" || exit "$errstatus"
+# --check names --exclude-from0 only for exclusions that came from that list alone.
+printf '' > "$scratch/excludes-from0" || exit "$errstatus"
 include_prefixes=
 add_exclusion() {
 	path=$2
@@ -530,6 +532,7 @@ add_exclusion() {
 		*) printf '%stmpcleaner: %s must be under /tmp: %s\n' "$err_tag" "$1" "$excl_shown" >&2; exit "$errstatus" ;;
 	esac
 	printf '%s\0' "$excl" >> "$scratch/excludes" || exit "$errstatus"
+	[ "$1" != --exclude-from0 ] || printf '%s\0' "$excl" >> "$scratch/excludes-from0" || exit "$errstatus"
 }
 if [ "$#" -gt 0 ]; then
 	n=$#
@@ -3022,10 +3025,13 @@ if [ -n "$check$check0" ]; then
 				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				RT != "\0" { failed = 1; exit 2 }
 				FILENAME == ARGV[2] {
-					if ($0 == path || $0 == "/" || index(path, $0 "/") == 1) excluded = 1
-					else if (index($0, prefix) == 1) desc_excluded = 1
+					if ($0 == path || $0 == "/" || index(path, $0 "/") == 1) { excluded = 1; covering[$0]++ }
+					else if (index($0, prefix) == 1) { desc_excluded = 1; below[$0]++ }
 					next
 				}
+				# Every --exclude-from0 entry is also in the excludes list; a path counted
+				# more often there was also given as --exclude-prefix.
+				FILENAME == ARGV[4] { from0[$0]++; next }
 				FILENAME == ARGV[3] {
 					if (marked == "" && ($0 == path || index(path, $0 "/") == 1 || index($0, prefix) == 1)) {
 						marked = $0
@@ -3049,18 +3055,23 @@ if [ -n "$check$check0" ]; then
 						who = holders(ancestor_raw)
 						print "tmpcleaner: inside an in-use directory: " ancestor (who != "" ? "; used by " who : "")
 					} else if (marked != "") print "tmpcleaner: kept by a .tmpcleaner-keep marker in " marked
-					else if (excluded) print "tmpcleaner: kept by an explicit --exclude-prefix"
-					else if (desc_excluded) {
+					else if (excluded) {
+						only_from0 = 1
+						for (e in covering) if (covering[e] > from0[e]) only_from0 = 0
+						print "tmpcleaner: kept by an explicit " (only_from0 ? "--exclude-from0 entry" : "--exclude-prefix")
+					} else if (desc_excluded) {
+						only_from0 = 1
+						for (e in below) if (below[e] > from0[e]) only_from0 = 0
 						rule = keep_rule(path)
-						print "desc-excluded" (rule != "" ? " " rule : "")
+						print "desc-excluded" (only_from0 ? "-from0" : "") (rule != "" ? " " rule : "")
 					} else if ((rule = keep_rule(path)) != "") print rule
 					else print "tmpcleaner: not old enough, or kept by a configuration rule"
 					if (fflush() != 0) exit 2
 				}
-				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers") || exit 2
+				' "$scratch/inuse" "$scratch/excludes" "$scratch/markers" "$scratch/excludes-from0") || exit 2
 			if [ -n "$nested_root" ]; then
 				case "$reason" in
-					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix') ;;
+					'tmpcleaner: in use'*|'tmpcleaner: holds an in-use'*|'tmpcleaner: inside an in-use'*|'tmpcleaner: kept by a .tmpcleaner-keep'*|'tmpcleaner: kept by an explicit --exclude-prefix'|'tmpcleaner: kept by an explicit --exclude-from0 entry') ;;
 					*) reason='tmpcleaner: kept because it is on a nested /tmp mount' ;;
 				esac
 			fi
@@ -3068,6 +3079,10 @@ if [ -n "$check$check0" ]; then
 			check_index=$check_rules.keep-index
 			case "$reason" in
 				desc-excluded*)
+					excl_reason='tmpcleaner: kept by an explicit --exclude-prefix'
+					case "$reason" in
+						desc-excluded-from0*) excl_reason='tmpcleaner: kept by an explicit --exclude-from0 entry' ;;
+					esac
 					CHECK=$check LC_ALL=C gawk '
 						BEGIN { RS = "\0"; prefix = ENVIRON["CHECK"] "/" }
 						BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
@@ -3079,12 +3094,13 @@ if [ -n "$check$check0" ]; then
 					filter_rules "$scratch/sorted-without" "$scratch/excl-without" "$scratch/rules-without" || exit 2
 					judge_without
 					if [ "$verdict" -eq 0 ]; then
-						reason='tmpcleaner: kept by an explicit --exclude-prefix'
+						reason=$excl_reason
 					elif [ "$verdict" -eq 1 ]; then
 						cp "$scratch/rules-without" "$scratch/rules-base" || exit 2
 						check_rules=$scratch/rules-base
 						check_index=$scratch/rules-without.keep-index
 						[ -z "$descendant_reason" ] || { descendant_reason=$(cat "$scratch/verdicts") || exit 2; }
+						reason=${reason#desc-excluded-from0}
 						reason=${reason#desc-excluded}
 						reason=${reason# }
 						[ -n "$reason" ] || reason='tmpcleaner: not old enough, or kept by a configuration rule'

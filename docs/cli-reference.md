@@ -44,6 +44,8 @@ prints one reason line to stderr (`tmpcleaner: in use by a running process: PID 
 `tmpcleaner: inside an in-use directory: ...; used by PID ... (...)`,
 `tmpcleaner: kept by a .tmpcleaner-keep marker in ...`,
 `tmpcleaner: kept by an explicit --exclude-prefix`,
+`tmpcleaner: kept by an explicit --exclude-from0 entry` (when every exclusion that
+keeps the path came from an `--exclude-from0` list),
 `tmpcleaner: kept by configuration rule: x ...` (the first configured or package
 `x`/`X` rule that keeps an otherwise-removable path; with trailing `--with-sources`,
 followed on stderr by `tmpcleaner: rule source: <label>` naming the `# source: <label>`
