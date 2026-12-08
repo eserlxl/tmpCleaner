@@ -675,8 +675,9 @@ if [ -n "\${AWK_SHIM_CHECK_KEEP_LOG:-}" ] && [ -n "\${CHECK:-}" ]; then
 		cat -- "\$keep_seen" >> "\$AWK_SHIM_CHECK_KEEP_LOG"
 	fi
 fi
-if [ -n "\${AWK_SHIM_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ] && [ -n "\${CHECK_PATH+x}" ]; then
-	export MOUNTS="\$AWK_SHIM_MOUNTS"
+if [ -n "\${AWK_SHIM_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ]; then
+	# Only the nested-mount matcher reads a *-resolved target list.
+	case "\$*" in *-resolved) export MOUNTS="\$AWK_SHIM_MOUNTS" ;; esac
 fi
 if [ -n "\${AWK_SHIM_JUDGE_MOUNTS:-}" ] && [ -n "\${MOUNTS:-}" ] && [ -n "\${CHECK_RESULT:-}" ]; then
 	export MOUNTS="\$AWK_SHIM_JUDGE_MOUNTS"

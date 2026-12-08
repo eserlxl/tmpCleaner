@@ -2523,11 +2523,10 @@ if [ "${1:-}" = --print-rules ]; then
 	exit 0
 fi
 
+# Read target, requested and shown line triples from $1 and echo each with
+# the nested /tmp mount root that holds the target (empty when none) appended.
 nested_mount_root() {
-	check_path=$1
-	shift
-	[ -z "$check_path" ] || [ -s "$scratch/nested-mounts" ] || return 0
-	CHECK_PATH=$check_path MOUNTS=$scratch/nested-mounts LC_ALL=C gawk '
+	MOUNTS=$scratch/nested-mounts LC_ALL=C gawk '
 		function mount_root(target, best, cur) {
 			best = ""
 			cur = target
@@ -2546,11 +2545,6 @@ nested_mount_root() {
 			}
 			if (got < 0 || close(mounts_file) != 0) { failed = 1; exit 2 }
 			RS = "\n"
-			if (ENVIRON["CHECK_PATH"] != "") {
-				best = mount_root(ENVIRON["CHECK_PATH"])
-				if (best != "") print best
-				exit
-			}
 		}
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		{
@@ -2559,7 +2553,7 @@ nested_mount_root() {
 			printf "%s\n%s\n%s\n%s\n", target, req, disp, mount_root(target)
 		}
 		END { if (failed || fflush() != 0) exit 2 }
-	' "$@"
+	' "$1"
 }
 
 refuse_check() {
@@ -2851,7 +2845,7 @@ if [ -n "$check$check0" ]; then
 		check0_targets=$scratch/check0-resolved
 		if [ -s "$scratch/nested-mounts" ]; then
 			# Match every target in one awk pass so large --check0 batches avoid O(N * depth) forks.
-			nested_mount_root '' "$scratch/check0-resolved" > "$scratch/check0-nested" || check_scratch_failed
+			nested_mount_root "$scratch/check0-resolved" > "$scratch/check0-nested" || check_scratch_failed
 			check0_targets=$scratch/check0-nested
 		fi
 		while IFS= read -r check && IFS= read -r requested && IFS= read -r shown &&
@@ -2863,7 +2857,14 @@ if [ -n "$check$check0" ]; then
 		cat "$scratch/verdicts" || exit 2
 		exit "$verdict"
 	fi
-	nested_root=$(nested_mount_root "$check") || check_scratch_failed
+	nested_root=
+	if [ -s "$scratch/nested-mounts" ]; then
+		printf '%s\n%s\n%s\n' "$check" "$requested" "$shown" > "$scratch/check-resolved" || check_scratch_failed
+		nested_mount_root "$scratch/check-resolved" > "$scratch/check-nested" || check_scratch_failed
+		# The matcher echoes the three input lines; the fourth is the mount root.
+		{ IFS= read -r nested_root && IFS= read -r nested_root && IFS= read -r nested_root &&
+			IFS= read -r nested_root; } < "$scratch/check-nested" || check_scratch_failed
+	fi
 	prepare_check
 	judge_check
 	# A closed output pipe can signal the shell during a verdict printf.
