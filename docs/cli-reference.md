@@ -55,7 +55,9 @@ rule is named),
 directory the preview announces but that a younger entry keeps; the first such
 entry in sorted order),
 `tmpcleaner: kept because it is on a nested /tmp mount`, or
-`tmpcleaner: not old enough, or kept by a configuration rule`). When a path
+`tmpcleaner: not old enough, or kept by a configuration rule`). The three in-use
+reasons name at most three distinct holder PIDs, in recorded order, with `?` for a
+command name that cannot be read; `--print-holders0` lists every holder. When a path
 would be removed only because a literal cleanup root at or below a literal `x`
 exclusion overrides it, `--check` also prints
 `tmpcleaner: note: ... is excluded, but the cleanup rule for ... still cleans it`
