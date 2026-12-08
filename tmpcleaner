@@ -1061,6 +1061,14 @@ path_helpers_awk='
 in_use() {
 	tmpdev=$(stat -c %d /tmp) || return 1
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
+	# maps print the superblock device, which can differ from stat's (a btrfs
+	# subvolume reports its own anonymous device). Read it from the /tmp mount;
+	# without that mount line, maps match stat's device alone.
+	sbhex=$(LC_ALL=C gawk '
+		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
+		id != "" && $1 == id && split($3, dev, ":") == 2 { printf "%02x:%02x", dev[1], dev[2]; exit }
+	' /proc/self/mountinfo < /tmp) || return 1
+	sbhex=${sbhex:-$devhex}
 	# Walk only groups, their tasks and each task's fd directory. A shell glob
 	# silently skips a directory it cannot list. Keep find's diagnostics with
 	# those from reading the links, and batch even the largest fd tables.
@@ -1086,7 +1094,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" "$path_helpers_awk"'
+		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" "$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -1233,9 +1241,9 @@ in_use() {
 			while ((got = getline line < file) > 0) {
 				readable = 1
 				# Cheap pre-check, then the device field itself: a name may hold the text.
-				if (!index(line, " " devhex " ")) continue
+				if (!index(line, " " devhex " ") && !index(line, " " sbhex " ")) continue
 				split(line, fields, " ")
-				if (fields[4] == devhex) want(fields[5], pid)
+				if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)
 			}
 			if (read_error(got)) maps_error[task] = pid
 			close(file)

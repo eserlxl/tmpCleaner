@@ -17,6 +17,7 @@ stale-snapshot-refusal	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] 
 tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path_uid)	FAIL: TMPDIR must not add protection for a directory owned by another UID
 in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
+in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)	if (fields[4] == devhex) want(fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: --print-rules must format glob, quote, backslash, percent, control-byte, and overlong exclusions directly without sed or tr
 dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
 root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible

@@ -9656,7 +9656,17 @@ old "$fresh/mapped-fallback"
 fake_tmpdev=$(stat -c %d /tmp)
 fake_devhex=$(printf '%02x:%02x' "$(((fake_tmpdev >> 8) & 0xfff))" "$(((fake_tmpdev & 0xff) | ((fake_tmpdev >> 12) & 0xfff00)))")
 fake_map_ino=$(stat -c %i "$fresh/mapped-fallback")
-printf '7f0000000000-7f0000001000 r--p 00000000 %s %s %s\n' "$fake_devhex" "$fake_map_ino" "$fresh/mapped-fallback" > "$fake_proc/999999101/task/999999102/maps"
+# maps print the superblock device from mountinfo, which a btrfs subvolume's
+# stat device need not equal; a matching inode on a third device stays unprotected.
+touch "$fresh/mapped-sbdev" "$fresh/mapped-otherdev"
+sb_mnt_id=$(LC_ALL=C gawk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
+LC_ALL=C gawk -v id="$sb_mnt_id" '$1 == id { $3 = "0:1048574"; hit = 1 } 1; END { exit !hit }' \
+	/proc/self/mountinfo > "$cfg/sbdev-mountinfo" || { echo 'FAIL: cannot build the /tmp superblock mountinfo shim'; fail=1; }
+{
+	printf '7f0000000000-7f0000001000 r--p 00000000 %s %s %s\n' "$fake_devhex" "$fake_map_ino" "$fresh/mapped-fallback"
+	printf '7f0000001000-7f0000002000 r--p 00000000 00:ffffe %s %s\n' "$(stat -c %i "$fresh/mapped-sbdev")" "$fresh/mapped-sbdev"
+	printf '7f0000002000-7f0000003000 r--p 00000000 00:ffffd %s %s\n' "$(stat -c %i "$fresh/mapped-otherdev")" "$fresh/mapped-otherdev"
+} > "$fake_proc/999999101/task/999999102/maps"
 printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
 	/proc/999999101/task/999999101/ns/mnt 'mnt:[4026539990]' \
 	/proc/999999101/task/999999101/root / \
@@ -9665,18 +9675,24 @@ printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
 status=0
 fb_rules=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
-	sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
+	MOUNTINFO_SHIM_FILE="$cfg/sbdev-mountinfo" sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$fresh/mapped-fallback\"" ||
 	grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
 	echo 'FAIL: --print-rules must protect mappings read through a sibling thread without warning'
 	fail=1
 fi
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$fresh/mapped-sbdev\"" ||
+	printf '%s\n' "$fb_rules" | grep -Fq "$fresh/mapped-otherdev"; then
+	echo 'FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device'
+	fail=1
+fi
 touch "$fresh/old"
-old "$fresh/old" "$fresh/held" "$fresh/mapped-fallback"
+old "$fresh/old" "$fresh/held" "$fresh/mapped-fallback" "$fresh/mapped-sbdev" "$fresh/mapped-otherdev"
 rm -f "$cfg/complete-scan.prom"
 status=0
 shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	MOUNTINFO_SHIM_FILE="$cfg/sbdev-mountinfo" \
 	TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/mapped-fallback" ] || [ ! -e "$fresh/held" ] ||
 	! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
@@ -9684,6 +9700,11 @@ if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/mapped-fallback"
 	echo 'FAIL: strict cleanup must succeed when a sibling thread supplies maps'
 	fail=1
 fi
+if [ "$status" -ne 0 ] || [ ! -e "$fresh/mapped-sbdev" ] || [ -e "$fresh/mapped-otherdev" ]; then
+	echo 'FAIL: cleanup must keep mappings on the /tmp superblock device and clean a matching inode on another device'
+	fail=1
+fi
+rm -f "$fresh/mapped-sbdev" "$fresh/mapped-otherdev" "$cfg/sbdev-mountinfo"
 rm -f "$fake_proc/999999101/task/999999102/maps"
 mkdir "$fake_proc/999999101/task/999999102/maps"
 for complete_scan in 1 unset ''; do

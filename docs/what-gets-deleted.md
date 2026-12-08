@@ -109,6 +109,10 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   behavior; previews do not refuse. A small limit can prevent cleanup on busy
   hosts, and the bound does not close the race for files opened after the scan
   or limit how long cleanup itself takes.
+- Memory-mapped files are matched by the `/tmp` device that `stat` reports or
+  the one its mount lists. On filesystems where `/proc/PID/maps` shows a
+  backing file's device instead, such as older overlayfs, a file that is only
+  mapped (its descriptor already closed) is not protected.
 - Socket protection can miss a socket whose own name forges a line of
   `/proc/net/unix` or whose absolute name no process can reach any more (bound,
   then chrooted away, by the last process of a private mount namespace).
