@@ -10115,7 +10115,7 @@ rm -rf "$prefix_root" "$cfg/prefix.conf" "$cfg/prefix.walks" "$cfg/prefix.expect
 mkdir "$cfg/accounting-bin"
 cat > "$cfg/accounting-bin/cat" <<SHIM
 #!/bin/sh
-case "\$ACCOUNTING_SHIM_FAIL:\${1:-}" in sizes:*/root-sizes) exit 28 ;; esac
+case "\$ACCOUNTING_SHIM_FAIL:\${1:-}" in sizes:*/root-sizes|list-write:*/list) exit 28 ;; esac
 exec "$(command -v cat)" "\$@"
 SHIM
 # A sort or comparison can produce valid records before reporting a failure.
@@ -10133,8 +10133,15 @@ cat > "$cfg/accounting-bin/comm" <<SHIM
 [ "\$ACCOUNTING_SHIM_FAIL" != comm ] || exit 28
 SHIM
 chmod +x "$cfg/accounting-bin/cat" "$cfg/accounting-bin/sort" "$cfg/accounting-bin/comm"
-for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul comm:nul report:nul report:1 report:top list:nul; do
+for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul comm:nul report:nul report:1 report:top list:nul list-write:nul; do
 	accounting_step=${accounting_case%:*} list_setting=${accounting_case#*:}
+	case "$accounting_step" in
+		sizes|sort-before) accounting_reason='the pre-cleanup snapshot failed' ;;
+		sort-after) accounting_reason='the post-cleanup snapshot failed' ;;
+		comm-empty|comm) accounting_reason='the snapshot comparison failed' ;;
+		report|list) accounting_reason='the removal report failed' ;;
+		list-write) accounting_reason='cannot write the removal list' ;;
+	esac
 	summary_setting=json
 	[ "$list_setting" != top ] || summary_setting=''
 	for backend_status in 0 42; do
@@ -10155,7 +10162,7 @@ for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul c
 			fail=1
 		fi
 		if [ -s "$cfg/summary.out" ] || grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/summary.err" ||
-			! grep -Fq 'tmpcleaner: removal counts unavailable' "$cfg/summary.err" ||
+			! grep -Fxq "tmpcleaner: removal counts unavailable: $accounting_reason" "$cfg/summary.err" ||
 			{ [ "$summary_setting" = json ] && ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false; }; then
 			echo "FAIL: accounting failure must withhold listings and report unavailable counts ($accounting_case, $backend_status)"
 			fail=1
@@ -10174,6 +10181,10 @@ for acct_loader_case in \
 	disappeared-dir:nul disappeared-trunc:nul \
 	walk-roots-dir:nul walk-roots-trunc:nul; do
 	acct_loader=${acct_loader_case%:*} list_setting=${acct_loader_case#*:}
+	case "$acct_loader" in
+		walk-roots-*) accounting_reason='the pre-cleanup snapshot failed' ;;
+		*) accounting_reason='the removal report failed' ;;
+	esac
 	for backend_status in 0 42; do
 		expected_failure=null
 		[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
@@ -10208,7 +10219,7 @@ for acct_loader_case in \
 			fail=1
 		fi
 		if [ -s "$cfg/summary.out" ] || grep -Eq '^tmpcleaner: (removed|  [0-9]+ |[0-9]+ files and )' "$cfg/summary.err" ||
-			! grep -Fq 'tmpcleaner: removal counts unavailable' "$cfg/summary.err" ||
+			! grep -Fxq "tmpcleaner: removal counts unavailable: $accounting_reason" "$cfg/summary.err" ||
 			! summary_ok "$backend_status" "$expected_failure" 0 0 0 false; then
 			echo "FAIL: accounting loader failure must withhold listings and report unavailable counts ($acct_loader_case, $backend_status)"
 			fail=1
