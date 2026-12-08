@@ -3626,7 +3626,8 @@ snapshot() {
 	IFS= read -r walk_state < "$scratch/snapshot-status"
 }
 preview_snapshot() {
-	# $1 mode, $2 before or after the preview, $3 output, $4 sizes file, $5 parent map.
+	# $1 mode, $2 before or after the preview, $3 output, $4 sizes file, $5 parent map,
+	# $6 the failure line when the after snapshot's parents cannot be compared.
 	# Only the first snapshot reads the root list.
 	if { [ "$2" = before ] && ! snapshot_roots; } || ! snapshot "$3" "$4" '' "$5"; then
 		printf '%s\n' "${err_tag}tmpcleaner: $1 cannot snapshot the cleanup trees" >&2
@@ -3634,6 +3635,16 @@ preview_snapshot() {
 	fi
 	if [ "$1" = --print-removable0 ] && [ "$walk_state" != complete ]; then
 		printf '%s\n' "${err_tag}tmpcleaner: --print-removable0 snapshot $2 the preview is incomplete" >&2
+		exit "$errstatus"
+	fi
+	[ "$2" = after ] || return 0
+	map_status=0
+	parent_mappings_unchanged "$scratch/before-roots" "$5" || map_status=$?
+	if [ "$map_status" -eq 1 ]; then
+		printf '%s\n' "${err_tag}tmpcleaner: $1 snapshot parent changed during the preview" >&2
+		exit "$errstatus"
+	elif [ "$map_status" -ne 0 ]; then
+		printf '%s\n' "${err_tag}tmpcleaner: $6" >&2
 		exit "$errstatus"
 	fi
 }
@@ -3656,16 +3667,8 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 		LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
 		exit "$errstatus"
 	fi
-	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots"
-	map_status=0
-	parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots" || map_status=$?
-	if [ "$map_status" -eq 1 ]; then
-		echo "${err_tag}tmpcleaner: --suggest-exclusions snapshot parent changed during the preview" >&2
-		exit "$errstatus"
-	elif [ "$map_status" -ne 0 ]; then
-		echo "${err_tag}tmpcleaner: cannot generate exclusion suggestions" >&2
-		exit "$errstatus"
-	fi
+	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots" \
+		'cannot generate exclusion suggestions'
 	ROOTS=$scratch/walk-roots ROOTS_MAP=$scratch/before-roots OUT=$scratch/suggest-out \
 		SIZES=$sizes_file TOP=${TMPCLEANER_TOP:-} WARN_TAG=$warn_tag LC_ALL=C gawk -v mode=--suggest-exclusions "$x_escape_awk$tmpfiles_fields_awk$removable_preview_awk"'
 	function lexical_group(path, parent, child) {
@@ -3822,16 +3825,8 @@ for arg do
 		if [ "$arg" = --print-removable0 ]; then
 			# The backend splits names at CR and LF. Skip every line that could
 			# come from such a name seen before or after the preview.
-			preview_snapshot "$arg" after "$scratch/after-preview" '' "$scratch/after-roots"
-			map_status=0
-			parent_mappings_unchanged "$scratch/before-roots" "$scratch/after-roots" || map_status=$?
-			if [ "$map_status" -eq 1 ]; then
-				echo "${err_tag}tmpcleaner: --print-removable0 snapshot parent changed during the preview" >&2
-				exit "$errstatus"
-			elif [ "$map_status" -ne 0 ]; then
-				echo "${err_tag}tmpcleaner: --print-removable0 could not verify the preview against the snapshots" >&2
-				exit "$errstatus"
-			fi
+			preview_snapshot "$arg" after "$scratch/after-preview" '' "$scratch/after-roots" \
+				'--print-removable0 could not verify the preview against the snapshots'
 			ROOTS_MAP=$scratch/before-roots WARN_TAG=$warn_tag LC_ALL=C gawk -v mode="$arg" "$removable_preview_awk"'
 			END {
 				for (path in files) printf "%s%c", path, 0
