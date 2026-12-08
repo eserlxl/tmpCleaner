@@ -2011,22 +2011,6 @@ filter_rules() {
 			for (p in includes) if (under(path, p)) return 1
 			return 0
 		}
-		function keep_included(field, path, p, cmd, status) {
-			if (!length(includes)) return 1
-			path = simple_path(field)
-			if (path != "" && path !~ /["\047\\]/ && (path = expand_tmp(path, 1)) != "") return included(path)
-			# Keep-only rules also accept C escapes and other specifiers. Let tmpfiles
-			# compare these fields. It checks the prefix before parsing the age, so
-			# only a selected path gives EX_DATAERR for the deliberately invalid age.
-			for (p in includes) {
-				cmd = "SYSTEMD_LOG_TARGET=console systemd-tmpfiles --create " quote("--prefix=" p) " - >/dev/null 2>&1"
-				print "x " field " - - - invalid-age" | cmd
-				status = close(cmd)
-				if (status == 65) return 1
-				if (status != 0) refuse("cannot select exclusion with --prefix")
-			}
-			return 0
-		}
 		function refuse(reason,    shown) {
 			refused = 1
 			shown = $0
@@ -2249,10 +2233,8 @@ filter_rules() {
 			boot_only = (action ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/)
 			split_rule_fields($0, f)
 			has_age = (6 in f) && rule_age(f[6]) != ""
-			if (boot_only || (type == "x" && !has_age)) {
-				if (keep_included(f[2])) emit($0)
-				next
-			}
+			# Exclusions apply whatever --prefix selects.
+			if (boot_only || (type == "x" && !has_age)) { emit($0); next }
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
 			mark = substr(rest, 1, 1)
 			if (mark == "\042" || mark == "\047") {
@@ -2267,6 +2249,7 @@ filter_rules() {
 			}
 			if (type ~ /^[xX]$/) {
 				raw_path = path
+				raw_field = mark ~ /^["\047]$/ ? mark raw_path mark : raw_path
 				path = expand_tmp(path, 1)
 				if (path ~ /[{}]/) refuse("ambiguous brace glob")
 			} else {
@@ -2289,13 +2272,14 @@ filter_rules() {
 				literal_targets = ntargets = 0
 				delete targets
 				x_targets("", substr(path, 2))
-				if (!selected) next
+				# An unselected rule still keeps its matches, without its age.
+				if (!selected) { emit(type " " raw_field); next }
 				if (ENVIRON["CHECKING"] != "" && noncanonical_slash && (!literal_targets || ntargets > 0))
 					refuse("noncanonical cleanup root in --check")
 				if (!literal_targets) { emit($0); next }
 				# Keep new glob matches out of parent walks until the next scan.
 				# Only the checked targets below can start independent cleanup.
-				emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
+				emit("x " raw_field)
 				if (type == "X" && ntargets) {
 					if (!(path in narrowed) || (!has_age && !narrowed_unaged[path])) narrowed[path] = $0
 					narrowed_unaged[path] = narrowed_unaged[path] || !has_age
@@ -2306,7 +2290,11 @@ filter_rules() {
 			}
 			if (type !~ /^[dDvqQC]$/ && path ~ /[[*?{}]/) refuse()
 			allowed = allowed_root(path, selected, 0, 0, (type ~ /^[rR]$/) ? "leaf" : ((type ~ /^[xX]$/) ? "x-final" : ""))
-			if (!selected) next
+			if (!selected) {
+				# Keep an unselected exclusion without its age, so it starts no cleanup walk.
+				if (type ~ /^[xX]$/) emit(type " " raw_field)
+				next
+			}
 			# First d/D/v/q/Q wins per path: 2 = aged, 1 = quoted/escaped non-dash, 0 = unaged.
 			# Record selected owners even if protected so narrowing cannot drop them.
 			if (type ~ /^[dDvqQ]$/ && action !~ /!/) {
@@ -2315,7 +2303,7 @@ filter_rules() {
 			}
 			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
-				if (type ~ /^[xX]$/) emit("x " (mark ~ /^["\047]$/ ? mark raw_path mark : raw_path))
+				if (type ~ /^[xX]$/) emit("x " raw_field)
 				next
 			}
 			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && !(lexical in active_owners))

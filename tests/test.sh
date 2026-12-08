@@ -510,9 +510,9 @@ if [ "\$*" = --cat-config ] || [ "\$*" = --tldr ]; then
 	fi
 	exit 0
 fi
-# Rule validation and keep-rule prefix selection use --create.
+# Rule validation uses --create.
 case "\$*" in
-	"--create --dry-run -"|"--create -"|"--create --prefix="*" -")
+	"--create --dry-run -"|"--create -")
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
@@ -7984,48 +7984,73 @@ if ! TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" "--prefix=$mark
 	fail=1
 fi
 # The literal prefix selects a final glob and a glob that needs narrowing.
-# Both walks need their generated child exclusions and the selected configured x.
+# Both walks need their generated child exclusions and every configured x,
+# selected or not: x "$job/old" lies outside the prefix yet still keeps old.
 prefix_root=$(mktemp -d "$dir/prefix-glob.XXXXXX")
 mkdir "$prefix_root/other"
 for suffix in '' /cache; do
 	job=$prefix_root/job-one$suffix
 	mkdir -p "$job"
-	old "$job/held" "$job/keep" "$job/configured" "$job/old" "$prefix_root/other/old"
+	old "$job/held" "$job/keep" "$job/configured" "$job/old" "$job/aged" "$job/stale" "$prefix_root/other/old"
 	{
 		printf 'X "%s/job-*%s" - - - mM:1h\n' "$prefix_root" "$suffix"
 		printf 'x "%s/j\\x6fb-*%s/configured"\nx "%s/old"\n' "$prefix_root" "$suffix" "$job"
+		printf 'x "%s/aged" - - - mM:10d\n' "$job"
 		printf 'd "%s/other" - - - mM:1h\n' "$prefix_root"
 	} > "$cfg/prefix-glob.conf"
 	if ! FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/prefix-glob.conf sh "$here/tmpcleaner" \
 		"--prefix=$prefix_root/job-*" "--exclude-prefix=$job/keep" 3< "$job/held" ||
 		[ ! -f "$job/held" ] || [ ! -f "$job/keep" ] || [ ! -f "$job/configured" ] ||
-		[ -e "$job/old" ] || [ ! -f "$prefix_root/other/old" ]; then
+		[ ! -f "$job/old" ] || [ ! -f "$job/aged" ] || [ -e "$job/stale" ] || [ ! -f "$prefix_root/other/old" ]; then
 		echo "FAIL: --prefix selecting X job-*$suffix must keep its protected children and clean only the eligible sibling"
 		fail=1
 	fi
 done
-# A failing --prefix probe for an escaped x rule must refuse before cleaning.
-old "$job/old"
+rm -rf "$prefix_root" "$cfg/prefix-glob.conf"
+# Configured exclusions stay in force when --prefix selects a deeper cleanup rule:
+# the x glob starts above the prefix, yet still keeps jobs/keep.
+keep_root=$(mktemp -d "$dir/prefix-keep.XXXXXX")
+jobs=$keep_root/jobs
+{
+	printf 'd "%s" - - - mM:1h\n' "$jobs"
+	printf 'x "%s/*/keep"\nx "%s/*/aged" - - - mM:10d\n' "$keep_root" "$keep_root"
+} > "$cfg/prefix-keep.conf"
 for mode in real dry removable0; do
 	case "$mode" in
 		real) set -- ;;
 		dry) set -- --dry-run ;;
 		removable0) set -- --print-removable0 ;;
 	esac
-	rm -f "$cfg/prefix-glob.clean"
+	rm -rf "$jobs"
+	mkdir -p "$jobs/keep" "$jobs/aged" "$jobs/cache"
+	old "$jobs/keep/f" "$jobs/aged/f" "$jobs/cache/f" "$jobs/old" "$jobs/keep" "$jobs/aged" "$jobs/cache"
 	status=0
-	KEEP_SHIM_STATUS=1 CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/prefix-glob.clean \
-		FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/prefix-glob.conf sh "$here/tmpcleaner" \
-		"$@" "--prefix=$prefix_root/job-*" > "$cfg/prefix-glob.out" 2> "$cfg/prefix-glob.err" || status=$?
-	if [ "$status" -ne 1 ] || [ -s "$cfg/prefix-glob.out" ] || [ -e "$cfg/prefix-glob.clean" ] ||
-		[ ! -f "$job/old" ] || [ ! -f "$job/configured" ] || [ ! -f "$prefix_root/other/old" ] ||
-		! grep -Fq 'cannot select exclusion with --prefix' "$cfg/prefix-glob.err" ||
-		! grep -Fq 'nothing was removed' "$cfg/prefix-glob.err"; then
-		echo "FAIL: failing keep_included --prefix probe must stop $mode before cleaning"
+	FIND_SHIM_ROOT=$dir TMPCLEANER_CONF=$cfg/prefix-keep.conf sh "$here/tmpcleaner" \
+		"$@" "--prefix=$jobs" > "$cfg/prefix-keep.out" 2> "$cfg/prefix-keep.err" || status=$?
+	if [ "$mode" = dry ]; then
+		sed -n 's/^Would remove \(file \)\{0,1\}"\(.*\)"$/\2/p' "$cfg/prefix-keep.err" |
+			tr '\n' '\0' > "$cfg/prefix-keep.out"
+	fi
+	kept=1
+	if [ "$status" -ne 0 ] || [ ! -f "$jobs/keep/f" ] || [ ! -f "$jobs/aged/f" ]; then
+		kept=0
+	elif [ "$mode" = real ]; then
+		if [ -e "$jobs/old" ] || [ -e "$jobs/cache/f" ]; then kept=0; fi
+	elif [ ! -f "$jobs/old" ] || [ ! -f "$jobs/cache/f" ] || ! JOBS=$jobs LC_ALL=C gawk '
+		BEGIN { RS = "\0"; d = ENVIRON["JOBS"] }
+		$0 == d "/old" { old_file++ }
+		$0 == d "/cache/f" { cache_file++ }
+		$0 ~ ("^" d "/(keep|aged)(/f)?$") { bad++ }
+		END { exit !(old_file == 1 && cache_file == 1 && !bad) }
+	' "$cfg/prefix-keep.out"; then
+		kept=0
+	fi
+	if [ "$kept" != 1 ]; then
+		echo "FAIL: --prefix selecting a deeper cleanup rule must keep configured x exclusions in $mode mode"
 		fail=1
 	fi
 done
-rm -rf "$prefix_root" "$cfg/prefix-glob.conf" "$cfg/prefix-glob.out" "$cfg/prefix-glob.err" "$cfg/prefix-glob.clean"
+rm -rf "$keep_root" "$cfg/prefix-keep.conf" "$cfg/prefix-keep.out" "$cfg/prefix-keep.err"
 # A literal parent retains the final globs. A wildcard for the same parent
 # forces narrowing, with the same old files eligible in both cases.
 glob_root=$(mktemp -d "$dir/glob-locale.XXXXXX")

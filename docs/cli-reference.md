@@ -22,7 +22,7 @@ Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
 - `--check PATH`: Report whether an existing absolute `/tmp` path would be removed without deleting anything (`sudo tmpcleaner --check /tmp/my-job/file`). Accepts trailing `--exclude-prefix=PATH`, `--exclude-from0=FILE`, and `--with-sources` (which adds `tmpcleaner: rule source: <label>` on stderr after a `kept by configuration rule:` reason). Run as root: without root, other users' `/proc` entries and root-only directories are invisible to the in-use scan, so `--check` can report `would be removed: PATH` (exit 0) for a readable `/tmp` path held open by another user.
 - `--check0`: Judge NUL-terminated `/tmp` paths from standard input in one scan and print `removed\0PATH\0` or `kept\0PATH\0` records without deleting anything (`find /tmp/my-job -print0 | sudo tmpcleaner --check0`). Like `--check`, run as root so other users' `/proc` entries and root-only directories are visible to protection checks.
 - `--dry-run`: Preview what would be removed without deleting anything and print a summary to stderr. See [Previews and cleanup filters](#previews-and-cleanup-filters).
-- `--prefix=PATH`: Limit cleanup to configured rule paths equal to or below PATH. See [Previews and cleanup filters](#previews-and-cleanup-filters).
+- `--prefix=PATH`: Limit cleanup to configured rule paths equal to or below PATH; configured `x`/`X` exclusions apply whatever the prefix. See [Previews and cleanup filters](#previews-and-cleanup-filters).
 - `--exclude-prefix=PATH`: Keep PATH and everything below it for this run. See [Previews and cleanup filters](#previews-and-cleanup-filters).
 - `--exclude-from0=FILE`: Keep every NUL-terminated path listed in FILE, or on standard input with `-`. See [Previews and cleanup filters](#previews-and-cleanup-filters).
 
@@ -232,6 +232,11 @@ unchanged. Only a rule that can clean under `--clean` counts: an aged `d`, `D`,
 may inherit an age. A prefix that matches only boot-only (`!`) rules, unaged
 rules other than `X`, or non-cleanup types such as `f`, `L` or `w` keeps those
 rules but selects no cleanup rule, so it warns too.
+Configured and imported `x` and `X` exclusions apply whatever the prefix: an
+exclusion outside every prefix still keeps the paths it matches, so a run with
+`--prefix` never removes, previews or exports an entry that the same
+configuration keeps without it. Such an exclusion only keeps paths: an aged
+`x` or `X` outside every prefix starts no cleanup walk of its own.
 
 `--exclude-prefix=PATH` keeps PATH and everything below it, in addition to the
 in-use protection, and never lets a path that is in use be removed

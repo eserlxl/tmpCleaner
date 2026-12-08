@@ -39,7 +39,9 @@ suggestions use the same directories.
 When a real run or preview has one or more `--prefix=PATH` arguments, it
 selects configured rule paths equal to or below any of those prefixes before
 expanding globs. For example, `--prefix=/tmp/a` selects rules for `/tmp/a`
-and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`.
+and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`. Configured `x` and `X`
+exclusions apply whatever the prefix, so a prefix only narrows cleanup and
+never removes an entry that a run without it keeps.
 Removed roots themselves count too. Overlapping roots count each path once,
 and scratch paths are skipped.
 The backend decides which rules apply, including boot-only rules and `r`/`R`
