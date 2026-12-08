@@ -869,6 +869,9 @@ tmp_age_rule() {
 	' "$1"
 }
 
+# Validate the $conf.d/*.conf drop-ins in byte order. With an argument, also
+# call "$1" "$dropin" for each accepted regular file, so the files that are
+# read are the files that were validated; a callback failure returns 1.
 dropins() {
 	if [ -e "$conf.d" ] || [ -L "$conf.d" ]; then
 		[ -d "$conf.d" ] && [ -r "$conf.d" ] && [ -x "$conf.d" ] || {
@@ -883,6 +886,10 @@ dropins() {
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
 				printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$dropin")" >&2
 				exit "$errstatus"
+			}
+			[ $# -eq 0 ] || "$1" "$dropin" || {
+				case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+				return 1
 			}
 		done
 		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
@@ -1692,65 +1699,59 @@ tmp_specifiers_awk='
 		return expanded path
 	}'
 
-configured_rules() {
-	dropins
-	set -- "$conf"
-	if [ -d "$conf.d" ]; then
-		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
-		LC_ALL=C
-		for dropin in "$conf.d"/*.conf; do
-			[ -f "$dropin" ] && set -- "$@" "$dropin"
-		done
-		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
-	fi
-	for cfgfile do
-		if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
-			# Keep quoted and partially quoted durations such as mM:"1h 30m" together in field 6.
-			# Quoted paths containing spaces keep their configured age.
-			AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$cfgfile WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
-				ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$tmpfiles_fields_awk"'
-			function unclosed(field) {
-				return field != "" && field !~ word_re
-			}
-			function age_skipped(    shown) {
-				shown = $0
-				gsub(/[\001-\037\177]/, "?", shown)
-				print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " shown > "/dev/stderr"
-			}
-			BEGIN {
-				word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
-				word_re = "^" word "$"
-				FPAT = word "[^ \t]*|[^ \t]+"
-				source = ENVIRON["CFG_SOURCE"]
-				gsub(/[[:cntrl:]]/, "?", source)
-				keep_sources = ENVIRON["KEEP_SOURCES"]
-				if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
-			}
-			{ action = decode_action($0) }
-			keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
-			ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
-			{
-				sub(/\015$/, "")
-			}
-			action !~ /^[dD][-!=~^+$?]*$/ { print; next }
-			unclosed($2) || unclosed($6) { age_skipped(); print; next }
-			{
-				age = rule_age($6)
-				if (age != "") {
-					if ($2 ~ /[ \t]/) age_skipped()
-					else {
-						# Keep "~" (spares the immediate entries of a directory) and age-by letters.
-						match(age, /^~?([abcmABCM]+:)?/)
-						$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]
-					}
+# Print one configuration file followed by a newline, applying the age
+# override and the source markers. dropins calls it for each drop-in.
+emit_config_file() {
+	if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
+		# Keep quoted and partially quoted durations such as mM:"1h 30m" together in field 6.
+		# Quoted paths containing spaces keep their configured age.
+		AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$1 WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
+			ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$tmpfiles_fields_awk"'
+		function unclosed(field) {
+			return field != "" && field !~ word_re
+		}
+		function age_skipped(    shown) {
+			shown = $0
+			gsub(/[\001-\037\177]/, "?", shown)
+			print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " shown > "/dev/stderr"
+		}
+		BEGIN {
+			word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
+			word_re = "^" word "$"
+			FPAT = word "[^ \t]*|[^ \t]+"
+			source = ENVIRON["CFG_SOURCE"]
+			gsub(/[[:cntrl:]]/, "?", source)
+			keep_sources = ENVIRON["KEEP_SOURCES"]
+			if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
+		}
+		{ action = decode_action($0) }
+		keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
+		ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
+		{
+			sub(/\015$/, "")
+		}
+		action !~ /^[dD][-!=~^+$?]*$/ { print; next }
+		unclosed($2) || unclosed($6) { age_skipped(); print; next }
+		{
+			age = rule_age($6)
+			if (age != "") {
+				if ($2 ~ /[ \t]/) age_skipped()
+				else {
+					# Keep "~" (spares the immediate entries of a directory) and age-by letters.
+					match(age, /^~?([abcmABCM]+:)?/)
+					$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]
 				}
-				print
-			}' < "$cfgfile" || return 1
-		else
-			cat < "$cfgfile" || return 1
-		fi
-		echo
-	done
+			}
+			print
+		}' < "$1" || return 1
+	else
+		cat < "$1" || return 1
+	fi
+	echo
+}
+
+configured_rules() {
+	emit_config_file "$conf" && dropins emit_config_file || return 1
 	# Packages ship their own /tmp exclusions in tmpfiles.d (display-manager
 	# X auth files, PrivateTmp). Keep the lines verbatim so specifiers and X
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
