@@ -104,19 +104,29 @@ exits 2 before configuration is read. It exits 0 when every path would be remove
 1 when at least one is kept, and 2 on any error.
 
 Retained cleanup roots with `.` or `..` components stop every mode before cleanup
-(exit 1, or 2 with `--check`/`--check0`). Checks also exit 2 when any retained
-cleanup root uses duplicate or trailing slashes or a symlink alias, including
-retained `X` and aged `x` globs. Use canonical configured roots for reliable
-preview matching. Under canonical parents, in-`/tmp` final symlinks matched by
-`x`/`X` globs or named by literal `X` or aged `x` rules (permitted once scope
-and mount checks pass because `systemd-tmpfiles` never walks them, while still
-protecting the symlink itself from parent cleanup) or named by `r`/`R` rules
-(which act on the link itself) remain permitted in checks; symlinked parents,
-outside-`/tmp` or nested-mount targets, and other symlink aliases are still
-refused. Roots removed by in-use protection,
-`--exclude-prefix`/`--exclude-from0`, or `.tmpcleaner-keep` markers do not block
-checks; other modes continue to accept duplicate/trailing slashes and symlink
-aliases under the usual safety rules.
+(exit 1, or 2 with `--check`/`--check0`). Use canonical configured roots for
+reliable preview matching.
+
+Checks also exit 2 for any retained cleanup root that uses:
+
+- duplicate or trailing slashes, including in retained `X` and aged `x` globs;
+- a symlink alias, including in retained `X` and aged `x` globs;
+- a symlinked parent;
+- an outside-`/tmp` or nested-mount target, even for a final symlink.
+
+Checks still accept:
+
+- in-`/tmp` final symlinks under canonical parents that are matched by `x`/`X`
+  globs or named by literal `X` or aged `x` rules, once scope and mount checks
+  pass: `systemd-tmpfiles` never walks them, and the symlink itself stays
+  protected from parent cleanup;
+- in-`/tmp` final symlinks under canonical parents named by `r`/`R` rules, which act on
+  the link itself;
+- roots removed by in-use protection, `--exclude-prefix`/`--exclude-from0`, or
+  `.tmpcleaner-keep` markers.
+
+Other modes continue to accept duplicate/trailing slashes and symlink aliases
+under the usual safety rules.
 
 Append repeated `--exclude-prefix=PATH` or `--exclude-from0=FILE` options to `--check`, `--check0`, `--print-rules`, `--print-removable0` (which also takes `--prefix=PATH`, as `--dry-run` does) or `--suggest-exclusions` to check or print with the same
 temporary exclusions as a real run, for example
