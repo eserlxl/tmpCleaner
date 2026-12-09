@@ -73,7 +73,7 @@ exactly one JSON completion record on stderr for each real run, including
 failed runs:
 
 ```json
-{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true}
+{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true,"pressure_active":false}
 ```
 
 The schema is fixed: `tmpcleaner` is always `"run"`, `exit_status` is the
@@ -98,6 +98,12 @@ zero removals. Failures before or during cleanup use `false` and zero counts
 and bytes, even if the backend removed some paths before failing. A successful
 run also uses `false` and zeros when either walk is incomplete or removal
 accounting fails.
+
+`pressure_active` is a JSON boolean: `true` when pressure mode selected
+`TMPCLEANER_FULL_AGE` for the aged `d` and `D` rules, even if a later step
+failed, and `false` otherwise, including usage errors that stop before the
+`/tmp` usage check. It matches `tmpcleaner_pressure_mode_active` in the same
+run's metrics.
 
 If either walk is incomplete, `TMPCLEANER_LIST=nul` leaves stdout empty.
 `TMPCLEANER_LIST=1` and `TMPCLEANER_LIST=top` withhold their removal records
@@ -337,7 +343,7 @@ With `TMPCLEANER_SUMMARY=json`, a `--dry-run` run, explicit or from
 preview record on stderr, including when it fails:
 
 ```json
-{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":3,"would_remove_directories":2,"would_remove_bytes":4096,"counts_available":true}
+{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":3,"would_remove_directories":2,"would_remove_bytes":4096,"counts_available":true,"pressure_active":false}
 ```
 
 The schema is fixed: `tmpcleaner` is always `"preview"`, so collectors that
@@ -352,6 +358,8 @@ bytes)` line, estimates read from the backend's preview. `counts_available` is
 because the backend could not open some directories; the counts then cover
 only what the backend could preview. Every other failure, including a summary
 that cannot be computed, uses `false` and zero counts.
+`pressure_active` follows the completion record: `true` when pressure mode
+selected `TMPCLEANER_FULL_AGE` for the preview, `false` otherwise.
 
 A preview record never accompanies a `"run"` record, and previews still write no
 metrics. Usage errors stop before the preview mode is known and emit no record.

@@ -3495,6 +3495,36 @@ for case_ in ' 90%     -' ' 95%     -' ' 50%   95%' ' 95%   50%' ' -   95%'; do
 		fail=1
 	fi
 done
+# The JSON run and preview records carry pressure_active, matching the metrics gauge.
+for pressure_json_case in '95%|true|1' '50%|false|0'; do
+	setdf " ${pressure_json_case%%|*}     -"
+	pressure_json_want=${pressure_json_case#*|}
+	pressure_json_gauge=${pressure_json_want#*|}
+	pressure_json_want=${pressure_json_want%|*}
+	pressure_json_tail=",\"counts_available\":true,\"pressure_active\":$pressure_json_want}"
+	rm -f "$cfg/pressure.prom"
+	status=0
+	shim env TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" >/dev/null 2>"$cfg/pressure-json.err" || status=$?
+	if [ "$status" -ne 0 ] || ! grep -Fxq "tmpcleaner_pressure_mode_active $pressure_json_gauge" "$cfg/pressure.prom" ||
+		[ "$(grep '^[{]' "$cfg/pressure-json.err")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":0,"removed_directories":0,"removed_bytes":0'"$pressure_json_tail" ]; then
+		echo "FAIL: the JSON run record must report pressure_active $pressure_json_want like the metrics gauge ($pressure_json_case)"
+		fail=1
+	fi
+	status=0
+	shim env TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/pressure-json.err" || status=$?
+	pressure_json_record=$(grep '^[{]' "$cfg/pressure-json.err" || :)
+	case "$pressure_json_record" in
+		'{"tmpcleaner":"preview","exit_status":0,"failure":null,'*"$pressure_json_tail") pressure_json_ok=1 ;;
+		*) pressure_json_ok=0 ;;
+	esac
+	if [ "$status" -ne 0 ] || [ "$pressure_json_ok" != 1 ] || [ "$(grep -c '^[{]' "$cfg/pressure-json.err")" -ne 1 ]; then
+		echo "FAIL: the JSON preview record must report pressure_active $pressure_json_want ($pressure_json_case)"
+		fail=1
+	fi
+done
+rm -f "$cfg/pressure-json.err"
 rm -rf "$lowscratch" "$cfg/low.conf"
 setdf ' 50%   95%'
 pr 2>&1 >/dev/null | grep -Fxq 'tmpcleaner: /tmp is 95% full (blocks 50%, inodes 95%), using age 30m' || {
@@ -3719,7 +3749,7 @@ for badstate in ' 50%     -|1' ' x%  y%|0'; do
 	# An unclassified failure after validation reports the documented "error" class.
 	status=0; summary_err=$(shim env TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
 	[ "$status" = 1 ] && printf '%s\n' "$summary_err" | grep -Fq '{"tmpcleaner":"run","exit_status":1,"failure":"error",' &&
-		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false}' || {
+		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false,"pressure_active":false}' || {
 		echo "FAIL: df error should report failure \"error\" in the JSON summary ($badstate)"
 		fail=1
 	}
@@ -3755,7 +3785,7 @@ expected_preview_record() {
 		}
 		END {
 			if (n == 1)
-				printf "{\"tmpcleaner\":\"preview\",\"exit_status\":%d,\"failure\":%s,\"would_remove_files\":%s,\"would_remove_directories\":%s,\"would_remove_bytes\":%s,\"counts_available\":true}\n", status, failure, files, directories, bytes
+				printf "{\"tmpcleaner\":\"preview\",\"exit_status\":%d,\"failure\":%s,\"would_remove_files\":%s,\"would_remove_directories\":%s,\"would_remove_bytes\":%s,\"counts_available\":true,\"pressure_active\":false}\n", status, failure, files, directories, bytes
 		}
 	' "$1"
 }
@@ -3810,7 +3840,7 @@ for fail_preview_mode in dry preview; do
 	esac
 	if [ "$status" -ne 65 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
 		grep -Fq 'would remove' "$cfg/preview.err" || [ -s "$cfg/preview.out" ] ||
-		[ "$(grep '^[{]' "$cfg/preview.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false}' ]; then
+		[ "$(grep '^[{]' "$cfg/preview.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ]; then
 		echo "FAIL: non-73 backend failure in $fail_preview_mode must propagate status without a zero-removal summary or metrics, and print a backend preview record without counts"
 		fail=1
 	fi
@@ -4183,7 +4213,7 @@ for dry_fail_status in 0 73; do
 		if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
 			grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
 			! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
-			[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false}' ] ||
+			[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ] ||
 			[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
 			echo "FAIL: a failed --dry-run summary must print an error preview record without counts (backend $dry_fail_status, $dry_fail_mode)"
 			fail=1
@@ -10910,7 +10940,9 @@ set --
 rm -rf "$link_root" "$cfg/tmp-link.conf" "$cfg/tmp-link.called" "$cfg/tmp-link.out" "$cfg/tmp-link.err"
 # JSON completion records are exact single-line objects, with no prose summary.
 summary_ok() {
-	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}' "$@")
+	# An optional seventh argument gives pressure_active, false by default.
+	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s}' \
+		"$1" "$2" "$3" "$4" "$5" "$6" "${7:-false}")
 	LC_ALL=C gawk -v expected="$expected" '
 		/^[{]/ { records++; if ($0 != expected) bad = 1 }
 		/^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run/ { bad = 1 }
@@ -12305,7 +12337,7 @@ done
 # With JSON summaries the prose line is dropped, the breakdown stays and the
 # single completion record follows it; every group fits in ten lines, so the
 # breakdown sums to the record's counts.
-top_json_record='{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":4,"removed_directories":1,"removed_bytes":1030,"counts_available":true}'
+top_json_record='{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":4,"removed_directories":1,"removed_bytes":1030,"counts_available":true,"pressure_active":false}'
 for top_mode in unset bytes; do
 	mkdir -p "$dir/top/sub"
 	printf '0123456789' > "$dir/top/1"
@@ -14934,7 +14966,7 @@ for act_variant in plain dquoted squoted hex dmod; do
 	sed "s#$act_sub#ROOT#g" "$cfg/act-$act_variant.list.raw" | LC_ALL=C sort > "$cfg/act-$act_variant.list"
 	if [ "$act_variant" = plain ]; then
 		if [ "$(cat "$cfg/act-plain.dry")" != 'tmpcleaner: would remove 2 files and 1 directories (about 11 bytes)' ] ||
-			[ "$(cat "$cfg/act-plain.json")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":2,"removed_directories":1,"removed_bytes":11,"counts_available":true}' ]; then
+			[ "$(cat "$cfg/act-plain.json")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":2,"removed_directories":1,"removed_bytes":11,"counts_available":true,"pressure_active":false}' ]; then
 			echo 'FAIL: plain directory action baseline did not record expected counts and bytes'
 			fail=1
 		fi

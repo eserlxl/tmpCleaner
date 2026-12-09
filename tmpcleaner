@@ -56,6 +56,9 @@ finish() {
 	exit_status=$?
 	trap - EXIT
 	trap '' HUP INT TERM
+	# Usage errors that exit before the pressure block report false.
+	pressure_json=false
+	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true
 	if [ "$previewing" = 0 ] && [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
 		if [ "$exit_status" -ne 0 ]; then
 			summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
@@ -66,8 +69,8 @@ finish() {
 		else
 			failure_json=null
 		fi
-		printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}\n' \
-			"$exit_status" "$failure_json" "$summary_files" "$summary_directories" "$summary_bytes" "$counts_available" >&2 || :
+		printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
+			"$exit_status" "$failure_json" "$summary_files" "$summary_directories" "$summary_bytes" "$counts_available" "$pressure_json" >&2 || :
 	elif [ "$dry_run_mode" = --dry-run ] && [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
 		# A --dry-run cleanup preview, explicit or from TMPCLEANER_PREVIEW=1, reports its
 		# would-remove counts; usage errors, found before the mode is set, report nothing.
@@ -81,8 +84,8 @@ finish() {
 		else
 			failure_json=null
 		fi
-		printf '{"tmpcleaner":"preview","exit_status":%d,"failure":%s,"would_remove_files":%d,"would_remove_directories":%d,"would_remove_bytes":%d,"counts_available":%s}\n' \
-			"$exit_status" "$failure_json" "$preview_files" "$preview_directories" "$preview_bytes" "$preview_counts" >&2 || :
+		printf '{"tmpcleaner":"preview","exit_status":%d,"failure":%s,"would_remove_files":%d,"would_remove_directories":%d,"would_remove_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
+			"$exit_status" "$failure_json" "$preview_files" "$preview_directories" "$preview_bytes" "$preview_counts" "$pressure_json" >&2 || :
 	fi
 	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
 		write_metrics || :

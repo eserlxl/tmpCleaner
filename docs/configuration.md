@@ -353,6 +353,8 @@ on stderr, while a real run prints nothing extra.
 With `TMPCLEANER_METRICS` enabled, `tmpcleaner_pressure_mode_active` records this
 decision: `1` if the pressure age override was selected, even if a later step
 failed; `0` if no override was selected before exit. See [run metrics](status-and-logs.md).
+With `TMPCLEANER_SUMMARY=json`, the run and preview records carry the same
+decision as `"pressure_active":true` or `false`.
 
 If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
 mode, and nothing is removed.
