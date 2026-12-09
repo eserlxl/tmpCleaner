@@ -2099,12 +2099,19 @@ rules() {
 	fi
 	in_use > "$scratch/inuse" || { scan_failed=1; return 1; }
 	set --
+	# Markers that fail the age test go to the expired list, from the same walk
+	# that protects the active ones, so a marker is never both or neither.
+	expired_markers=/dev/null
 	if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 		set -- -mmin "-$marker_age_minutes"
+		if [ "$expired_marker_warning" = 1 ]; then
+			expired_markers=$scratch/expired-markers
+			: > "$expired_markers" || return 1
+		fi
 	fi
 	# A mount at depth one must reach -prune, including in the active marker walk.
 	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
-		! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f "$@" -printf '%h\0' \
+		! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -fprint0 "$expired_markers" \) \
 		> "$scratch/markers" 2>/dev/null || {
 		[ "$?" -eq 1 ] || return 1
 		metric_partial_protection_walk=1
@@ -2112,10 +2119,8 @@ rules() {
 	}
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
 	# Name markers that TMPCLEANER_MARKER_AGE has expired; --check prints its own per-path note.
-	if [ "${TMPCLEANER_MARKER_AGE+x}" ] && [ "$expired_marker_warning" = 1 ]; then
-		walk_command env LC_ALL=C find /tmp -ignore_readdir_race -maxdepth "$((marker_depth + 1))" -xdev -regextype posix-extended -regex "$mount_re" -prune -o \
-			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f ! -mmin "-$marker_age_minutes" -print0 2>/dev/null |
-			LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
+	if [ "$expired_markers" != /dev/null ]; then
+		LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" 2>/dev/null |
 			WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
 				BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
 				{

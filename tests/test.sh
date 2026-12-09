@@ -408,6 +408,17 @@ fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
 	markers-unreadable:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 1 ;;
 esac
+# Age a marker right after each marker walk, as if its age crossed the limit mid-run.
+if [ -n "\${FIND_SHIM_MARKER_AGE_AFTER:-}" ]; then
+	case "\$*" in
+		*"! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep"*)
+			marker_rc=0
+			"$(command -v find)" "\$@" || marker_rc=\$?
+			printf 'marker walk\n' >> "\$FIND_SHIM_MARKER_LOG" || exit 2
+			"$(command -v touch)" -m -d '2 hours ago' -- "\$FIND_SHIM_MARKER_AGE_AFTER" || exit 2
+			exit "\$marker_rc" ;;
+	esac
+fi
 case "\$*" in
 	*-fprintf*) [ -z "\${FIND_SHIM_FPRINTF_MARKER:-}" ] || : > "\$FIND_SHIM_FPRINTF_MARKER" ;;
 esac
@@ -13040,6 +13051,22 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: a real cleanup run must name a .tmpcleaner-keep marker that TMPCLEANER_MARKER_AGE expired, and only that one'
 	fail=1
 fi
+# One walk splits active and expired markers: a marker whose age crosses the
+# limit mid-run is either protected or named expired, never both.
+mkdir "$expiry_root/crossing"
+touch "$expiry_root/crossing/.tmpcleaner-keep"
+rm -f "$cfg/marker-walks.log"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
+	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
+	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/crossing/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: one marker walk must split active and expired markers, so a marker crossing the age limit mid-run is not also named expired'
+	fail=1
+fi
+rm -rf "$expiry_root/crossing" "$cfg/marker-walks.log"
 # A marker file that is itself a mount point is pruned, never named as expired.
 mkdir "$expiry_root/mounted"
 touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
