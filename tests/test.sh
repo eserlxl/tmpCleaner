@@ -4366,7 +4366,9 @@ for top_mode in entries bytes; do
 		depth_expected=$(printf 'tmpcleaner:   3 under %s\ntmpcleaner:   1 under %s' "$dir/jobs/a" "$dir/jobs/b")
 	fi
 	if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.out" ] ||
-		! cmp -s "$cfg/top-depth.base" "$cfg/top-depth.one" ||
+		# Backend lines carry each run's access time, so compare only the report lines.
+		[ "$(grep '^tmpcleaner: would remove\|^tmpcleaner:   ' "$cfg/top-depth.base")" != \
+			"$(grep '^tmpcleaner: would remove\|^tmpcleaner:   ' "$cfg/top-depth.one")" ] ||
 		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.base")" != "$base_expected" ] ||
 		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.err")" != "$depth_expected" ] ||
 		[ "$(grep '^tmpcleaner: would remove' "$cfg/top-depth.err")" != "$(grep '^tmpcleaner: would remove' "$cfg/top-depth.base")" ] ||
