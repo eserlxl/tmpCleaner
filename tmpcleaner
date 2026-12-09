@@ -20,14 +20,15 @@ for arg do
 		--with-reasons) with_reasons=1 ;;
 	esac
 done
-previewing=0
-if [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then
-	previewing=1
-else
-	case "${1:-}" in
-		-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0) previewing=1 ;;
-		*) [ -z "$has_dry_run" ] || previewing=1 ;;
-	esac
+# The first argument alone decides whether this is a cleanup run, real or
+# --dry-run; every other mode only reports and never removes anything.
+cleanup_run=1
+case "${1:-}" in
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0) cleanup_run=0 ;;
+esac
+previewing=1
+if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" != 1 ]; then
+	previewing=0
 fi
 # Print $1 with every control byte shown as ?, for diagnostics that echo user input.
 mask_controls() {
@@ -372,17 +373,10 @@ case "${1:-}" in
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
 
-if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ -z "$check" ] && [ -z "$check0" ]; then
-	case "${1:-}" in
-		--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions) ;;
-		*)
-			if [ -z "$has_dry_run" ]; then
-				set -- "$@" --dry-run
-				has_dry_run=1
-				echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
-			fi
-			;;
-	esac
+if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
+	set -- "$@" --dry-run
+	has_dry_run=1
+	echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
 fi
 # The mode that previews through systemd-tmpfiles --clean --dry-run, which
 # needs systemd 256; generate_rules refuses it on an older backend.
@@ -393,14 +387,6 @@ else
 	case "${1:-}" in
 		--print-removable0|--suggest-exclusions) dry_run_mode=$1 ;;
 		*) [ -z "$has_dry_run" ] || dry_run_mode=--dry-run ;;
-	esac
-fi
-# Cleanup runs and --dry-run name expired markers; --check notes its own path.
-expired_marker_warning=0
-if [ -z "$check_one$check0" ]; then
-	case "${1:-}" in
-		-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions) ;;
-		*) expired_marker_warning=1 ;;
 	esac
 fi
 
@@ -2119,7 +2105,8 @@ rules() {
 	expired_markers=/dev/null
 	if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 		set -- -mmin "-$marker_age_minutes"
-		if [ "$expired_marker_warning" = 1 ]; then
+		# Cleanup runs and --dry-run name expired markers; --check notes its own path.
+		if [ "$cleanup_run" = 1 ]; then
 			expired_markers=$scratch/expired-markers
 			: > "$expired_markers" || return 1
 		fi
