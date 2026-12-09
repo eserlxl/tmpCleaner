@@ -336,9 +336,21 @@ if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ -z "$check" ] && [ -z "$check0" ]; the
 		*)
 			if [ -z "$has_dry_run" ]; then
 				set -- "$@" --dry-run
+				has_dry_run=1
 				echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
 			fi
 			;;
+	esac
+fi
+# The mode that previews through systemd-tmpfiles --clean --dry-run, which
+# needs systemd 256; generate_rules refuses it on an older backend.
+dry_run_mode=
+if [ -n "$check_one$check0" ]; then
+	dry_run_mode=$check_mode
+else
+	case "${1:-}" in
+		--print-removable0|--suggest-exclusions) dry_run_mode=$1 ;;
+		*) [ -z "$has_dry_run" ] || dry_run_mode=--dry-run ;;
 	esac
 fi
 
@@ -2427,12 +2439,24 @@ generate_rules() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
 	}
-	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
-	scan_failed='' walk_incomplete=''
+	# Probe the backend first, so a mode it cannot serve fails before the in-use scan.
+	# 0 means the version did not parse; such a backend keeps the generic failures.
 	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C gawk '
 		NR == 1 && $1 == "systemd" { version = int($2) }
 		END { print version + 0 }
-	') || tmpfiles_version=0
+	')
+	if [ "$tmpfiles_version" -gt 0 ]; then
+		if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then
+			printf '%s\n' "${err_tag}tmpcleaner: $dry_run_mode needs systemd-tmpfiles 256 or newer (found $tmpfiles_version)" >&2
+			exit "$errstatus"
+		fi
+		if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then
+			printf '%s\n' "${err_tag}tmpcleaner: --with-sources needs systemd-tmpfiles 255 or newer (found $tmpfiles_version)" >&2
+			exit "$errstatus"
+		fi
+	fi
+	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
+	scan_failed='' walk_incomplete=''
 	rules || {
 		if [ "$walk_incomplete" = 1 ]; then
 			protection_failed

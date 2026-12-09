@@ -8704,6 +8704,50 @@ for mode in --dry-run preview --check --check0 --print-rules rules-255 --print-i
 		fail=1
 	fi
 done
+# A backend without --dry-run (systemd 255) or --tldr (254) refuses the modes that
+# need them by name, before the in-use scan; systemd 256 still scans.
+for mode in --dry-run dry-run-last preview --check --check0 --print-removable0 --suggest-exclusions \
+	with-sources-254 check-with-sources-254 scan-256; do
+	version=255 preview_option='' want_status=1 needed=256 shown=$mode
+	set -- "$mode"
+	case "$mode" in
+		dry-run-last) set -- "--prefix=$aged_dir" --dry-run; shown=--dry-run ;;
+		preview) set --; preview_option=1 shown=--dry-run ;;
+		--check) set -- --check "$aged_dir/old"; want_status=2 ;;
+		--check0) want_status=2 ;;
+		with-sources-254) set -- --print-rules --with-sources; version=254 needed=255 shown=--with-sources ;;
+		check-with-sources-254) set -- --check "$aged_dir/old" --with-sources; version=254 want_status=2 shown=--check ;;
+		scan-256) set -- --dry-run; version=256 want_status=0 ;;
+	esac
+	rm -f "$cfg/aged-X.proc"
+	status=0
+	TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION="systemd $version" FIND_SHIM_PROC_LOG=$cfg/aged-X.proc \
+		TMPCLEANER_CONF=$cfg/aged-X.conf sh "$here/tmpcleaner" "$@" < "$cfg/aged-X.in" \
+		> "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+	if [ "$mode" = scan-256 ]; then
+		if [ "$status" -ne 0 ] || [ ! -s "$cfg/aged-X.proc" ] || grep -Fq 'or newer' "$cfg/aged-X.err"; then
+			echo 'FAIL: --dry-run on systemd 256 must still scan processes in use'
+			fail=1
+		fi
+		continue
+	fi
+	diagnostic="tmpcleaner: $shown needs systemd-tmpfiles $needed or newer (found $version)"
+	[ -z "$preview_option" ] || diagnostic=$(printf '%s\n%s' \
+		'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' "$diagnostic")
+	if [ "$status" -ne "$want_status" ] || [ -s "$cfg/aged-X.out" ] || [ -e "$cfg/aged-X.proc" ] ||
+		[ "$(cat "$cfg/aged-X.err")" != "$diagnostic" ]; then
+		echo "FAIL: $mode on systemd $version must name the version it needs before the in-use scan"
+		fail=1
+	fi
+done
+# An unparsable version keeps the preview: the backend itself decides.
+status=0
+TMPFILES_SHIM_VERSION='systemd unknown' TMPCLEANER_CONF=$cfg/aged-X.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'or newer' "$cfg/aged-X.err"; then
+	echo 'FAIL: an unparsable systemd-tmpfiles version must not refuse a preview'
+	fail=1
+fi
 # A real run on a backend without --dry-run may clean only the selected sibling.
 printf 'd "%s" - - - amM:12h\n' "$aged_root/clean" >> "$cfg/aged-X.conf"
 old "$aged_root/clean/old" "$aged_dir/old"
@@ -8723,7 +8767,7 @@ if [ "$status" -ne 1 ] || [ -e "$cfg/aged-X.clean" ] || [ ! -f "$aged_dir/old" ]
 	echo 'FAIL: a validation failure without a line number must stop cleanup'
 	fail=1
 fi
-rm -rf "$aged_root" "$cfg/aged-X.conf" "$cfg/aged-X.in" "$cfg/aged-X.out" "$cfg/aged-X.err" "$cfg/aged-X.probe" "$cfg/aged-X.clean"
+rm -rf "$aged_root" "$cfg/aged-X.conf" "$cfg/aged-X.in" "$cfg/aged-X.out" "$cfg/aged-X.err" "$cfg/aged-X.probe" "$cfg/aged-X.clean" "$cfg/aged-X.proc"
 # A non-matching probe prefix used to skip user and age checks on keep lines.
 field_root=$(mktemp -d "$dir/keep-field.XXXXXX")
 mkdir "$field_root/keep"
