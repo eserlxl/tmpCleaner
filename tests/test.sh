@@ -3363,6 +3363,47 @@ for act_kept in plain eq minus plus tilde combo dquoted squoted hex cap-x dropin
 	fi
 done
 rm -rf "$act_import_root" "$act_pkg_root" "$cfg/import-actions.conf" "$cfg/import-actions.conf.d" "$cfg/import-actions.out" "$cfg/import-actions.err"
+# Under --with-sources a "not old enough" verdict names the deepest literal cleanup
+# root above the path and the file that holds its rule; plain --check keeps one line.
+clean_src_root=$dir/clean-source
+clean_src_conf=$cfg/clean-source.conf
+clean_src_dropin=$cfg/clean-source.conf.d/50-deep.conf
+clean_src_fallback='tmpcleaner: not old enough, or kept by a configuration rule'
+mkdir -p "$clean_src_root/deep" "$clean_src_root/glob-1" "$clean_src_root/keep-x" "$dir/clean-source-none" "${clean_src_dropin%/*}"
+printf 'd %s - - - amM:12h\nX %s/keep-x\n' "$clean_src_root" "$clean_src_root" > "$clean_src_conf"
+printf 'd %s/deep - - - amM:6h\nd %s/glob-* - - - amM:6h\n' "$clean_src_root" "$clean_src_root" > "$clean_src_dropin"
+for clean_src_name in young deep/young glob-1/young keep-x/young; do
+	printf 'young\n' > "$clean_src_root/$clean_src_name"
+done
+printf 'young\n' > "$dir/clean-source-none/young"
+for clean_src_case in \
+	"young|$(printf '%s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_conf")|the shipped-style d rule" \
+	"deep/young|$(printf '%s\ntmpcleaner: cleanup rule: d %s/deep - - - amM:6h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin")|a deeper drop-in d rule" \
+	"keep-x/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_conf" "$clean_src_root" "$clean_src_conf")|an unaged X and the d rule it inherits from" \
+	"glob-1/young|$clean_src_fallback|a deeper glob root" \
+	"../clean-source-none/young|$(printf '%s\ntmpcleaner: no selected cleanup rule reaches this path' "$clean_src_fallback")|no cleanup rule"; do
+	clean_src_rel=${clean_src_case%%|*}
+	clean_src_rest=${clean_src_case#*|}
+	clean_src_err=${clean_src_rest%|*}
+	clean_src_what=${clean_src_rest##*|}
+	clean_src_target=$clean_src_root/$clean_src_rel
+	case "$clean_src_rel" in ../*) clean_src_target=$dir/${clean_src_rel#../} ;; esac
+	status=0
+	clean_src_out=$(TMPCLEANER_CONF=$clean_src_conf sh "$here/tmpcleaner" --check "$clean_src_target" --with-sources 2>"$cfg/clean-source.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$clean_src_out" != "kept: $clean_src_target" ] ||
+		[ "$(cat "$cfg/clean-source.err")" != "$clean_src_err" ]; then
+		echo "FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict ($clean_src_what)"
+		fail=1
+	fi
+	status=0
+	clean_src_out=$(TMPCLEANER_CONF=$clean_src_conf sh "$here/tmpcleaner" --check "$clean_src_target" 2>"$cfg/clean-source.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$clean_src_out" != "kept: $clean_src_target" ] ||
+		[ "$(cat "$cfg/clean-source.err")" != "$clean_src_fallback" ]; then
+		echo "FAIL: plain --check must keep the one fallback line ($clean_src_what)"
+		fail=1
+	fi
+done
+rm -rf "$clean_src_root" "$dir/clean-source-none" "$clean_src_conf" "${clean_src_dropin%/*}" "$cfg/clean-source.err"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'
@@ -12766,8 +12807,8 @@ printf 'x %s/rulekeep/*\n' "$dir" > "$overlap"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/new" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/new" ] ||
-	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
-	echo 'FAIL: --check --with-sources on a path kept by age alone must print no source line'
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: not old enough, or kept by a configuration rule\ntmpcleaner: cleanup rule: d %s/rulekeep - - - amM:12h\ntmpcleaner: rule source: %s/rulekeep.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check --with-sources on a path kept by age alone must name only its cleanup rule and source'
 	fail=1
 fi
 status=0
@@ -12866,8 +12907,8 @@ status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-standalone-aged.conf sh "$here/tmpcleaner" \
 	--check "$dir/rulekeep/job-1/fresh" --with-sources 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/fresh" ] ||
-	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
-	echo 'FAIL: --check --with-sources must stay generic for a fresh file under standalone aged x'
+	[ "$(cat "$cfg/check.err")" != "$(printf 'tmpcleaner: not old enough, or kept by a configuration rule\ntmpcleaner: cleanup rule: x %s/rulekeep/job-1 - - - amM:12h\ntmpcleaner: rule source: %s/rulekeep-standalone-aged.conf' "$dir" "$cfg")" ]; then
+	echo 'FAIL: --check --with-sources must name only the standalone aged x cleanup rule for a fresh file under it'
 	fail=1
 fi
 printf 'x %s/rulekeep/job-1/sub - - - amM:7d\nx %s/rulekeep/job-1/sub/old\n' "$dir" "$dir" > "$standalone_aged_nested"
@@ -13182,7 +13223,9 @@ for spec_case in temp-dir/old temp-xonly "boot-$spec_boot_id-svc/old" "bootx-$sp
 		expected_src=$(printf '%s\ntmpcleaner: rule source: %s' "$expected_plain" "$spec_src")
 	else
 		expected_plain='tmpcleaner: not old enough, or kept by a configuration rule'
-		expected_src=$expected_plain
+		# --with-sources also names the governing cleanup rule and its file.
+		expected_src=$(printf '%s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' \
+			"$expected_plain" "$dir/rulekeep/spec" "$cfg/rulekeep-spec.conf")
 	fi
 	status=0
 	check_out=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_ROOT="$spec_pkg_root" TMPCLEANER_CONF="$cfg/rulekeep-spec.conf" \

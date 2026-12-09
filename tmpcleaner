@@ -1111,6 +1111,15 @@ path_helpers_awk='
 	}
 	function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 '
+possible_component_awk='
+	# Literal text on either side of a wildcard can prove names disjoint
+	# without interpreting bracket expressions.
+	function possible_component(name, part, suffix) {
+		if (!match(part, /[[*?]/)) return name == part
+		if (substr(name, 1, RSTART - 1) != substr(part, 1, RSTART - 1)) return 0
+		suffix = part; sub(/^.*[][?*]/, "", suffix)
+		return suffix == "" || (length(name) >= length(suffix) && substr(name, length(name) - length(suffix) + 1) == suffix)
+	}'
 
 # Match targets by device and inode: link texts can outlive their bind mounts.
 in_use() {
@@ -1808,6 +1817,18 @@ tmp_specifiers_awk='
 		return expanded path
 	}'
 
+# The literal rule path behind a path field, or "" for globs, escapes and
+# specifiers other than %T. Needs tmpfiles_fields_awk and tmp_specifiers_awk.
+literal_path_awk='
+	function literal_path(field, path) {
+		if ((path = simple_path(field)) == "" || path ~ /[[*?]/ || index(path, "\\")) return ""
+		path = expand_tmp(path, 1)
+		if (substr(path, 1, 1) != "/" || path ~ /[[*?]/ || index(path, "\\")) return ""
+		gsub(/\/+/, "/", path)
+		if (path != "/") sub(/\/$/, "", path)
+		return path
+	}'
+
 # Print one configuration file followed by a newline, applying the age
 # override and the source markers. dropins calls it for each drop-in.
 emit_config_file() {
@@ -1815,7 +1836,7 @@ emit_config_file() {
 		# Keep quoted paths with spaces and partially quoted durations such as mM:"1h 30m"
 		# together in fields 2 and 6.
 		AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$1 WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
-			ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
+			CLEAN_SOURCES=$clean_sources ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
 		function unclosed(field) {
 			return field != "" && field !~ word_re
 		}
@@ -1828,10 +1849,13 @@ emit_config_file() {
 			FPAT = word "[^ \t]*|[^ \t]+"
 			source = masked(ENVIRON["CFG_SOURCE"])
 			keep_sources = ENVIRON["KEEP_SOURCES"]
+			clean_sources = ENVIRON["CLEAN_SOURCES"]
 			if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
 		}
 		{ action = decode_action($0) }
 		keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
+		# One line per rule that may clean, in rules-raw order, names the --check cleanup rule.
+		clean_sources != "" && action ~ /^[dDevqQCrRxX]/ { print source >> clean_sources }
 		ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
 		{
 			sub(/\015$/, "")
@@ -1866,7 +1890,7 @@ configured_rules() {
 	set -- --cat-config
 	[ -z "$with_sources" ] || set -- --tldr
 	parsed_tmpfiles "$@" > "$scratch/cat" || return 1
-	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources CLEAN_SOURCES=$clean_sources ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function path_field(line, path, quote, i, c, esc, value) {
 			if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)) return ""
 			for (i = 1; i <= length(line); i++) {
@@ -1919,8 +1943,10 @@ configured_rules() {
 		import_keep_action($0) {
 			path = expand_tmp(path_field($0))
 			if (below_tmp(path)) {
-				if (ENVIRON["KEEP_SOURCES"] != "") print source >> ENVIRON["KEEP_SOURCES"]
-				else if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
+				if (ENVIRON["KEEP_SOURCES"] != "") {
+					print source >> ENVIRON["KEEP_SOURCES"]
+					print source >> ENVIRON["CLEAN_SOURCES"]
+				} else if (ENVIRON["WITH_SOURCES"] != "" && source != "" && !source_printed++) print "# source: " source
 				print raw
 			}
 		}
@@ -2016,10 +2042,12 @@ EOF
 }
 
 rules() {
-	keep_sources=
+	keep_sources=''
+	clean_sources=''
 	if [ -n "$check" ] && [ -n "$with_sources" ]; then
 		keep_sources=$scratch/keep-sources
-		: > "$keep_sources" || return 1
+		clean_sources=$scratch/clean-sources
+		{ : > "$keep_sources" && : > "$clean_sources"; } || return 1
 	fi
 	configured_rules > "$scratch/rules-raw" || return 1
 	if ! prepare_walk "$scratch/rules-raw"; then
@@ -2078,21 +2106,13 @@ rules() {
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
 	CHECKING=$check$check0 KEEP_INDEX=${check_one:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
-	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk$nul_set_awk"'
+	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk$nul_set_awk"'
 		function normalize(path, flags, cmd, saved, result, got, status) {
 			cmd = "realpath " flags " -- " quote(path) " 2>/dev/null"
 			saved = RS; RS = "\0"
 			got = (cmd | getline result); status = close(cmd); RS = saved
 			if (got != 1 || status != 0) failed = 1
 			return result
-		}
-		# Literal text on either side of a wildcard can prove names disjoint
-		# without interpreting bracket expressions.
-		function possible_component(name, part, suffix) {
-			if (!match(part, /[[*?]/)) return name == part
-			if (substr(name, 1, RSTART - 1) != substr(part, 1, RSTART - 1)) return 0
-			suffix = part; sub(/^.*[][?*]/, "", suffix)
-			return suffix == "" || (length(name) >= length(suffix) && substr(name, length(name) - length(suffix) + 1) == suffix)
 		}
 		function possible_child(path, base, part, name) {
 			if (index(path, base "/") != 1) return 0
@@ -2941,15 +2961,7 @@ if [ -n "$check$check0" ]; then
 	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
-				function literal_path(field, path) {
-					if ((path = simple_path(field)) == "" || path ~ /[[*?]/ || index(path, "\\")) return ""
-					path = expand_tmp(path, 1)
-					if (substr(path, 1, 1) != "/" || path ~ /[[*?]/ || index(path, "\\")) return ""
-					gsub(/\/+/, "/", path)
-					if (path != "/") sub(/\/$/, "", path)
-					return path
-				}
+			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
 				function has_owner(root, p) {
 					if ((root in owners) && !owners[root]) return 0
 					p = root
@@ -3376,6 +3388,105 @@ if [ -n "$check$check0" ]; then
 					NR == n && $0 != "" { print "tmpcleaner: rule source: " $0; exit }
 					END { if (failed || fflush() != 0) exit 2 }
 				' "$keep_sources" >&2 || check_scratch_failed
+			fi
+			if [ -n "$keep_sources" ] && [ "$reason" = 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
+				# Name the deepest selected literal cleanup root at or above the path, chosen as
+				# the excluded-but-cleaned note chooses it, and the file that holds its rule.
+				# clean-sources has one line per rules-raw rule that may clean, in order.
+				CHECK=$check LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
+					function depth(path) { return path == "/" ? 0 : gsub(/\//, "/", path) }
+					function record(root, line, strict) {
+						if (!under(check, root) || (strict && check == root) || length(root) <= length(cleanup_root)) return 0
+						cleanup_root = root
+						cleanup_line = line
+						owner = ""
+						return 1
+					}
+					# The aged d/D/v/q/Q rule an unaged X inherits its age from, or "".
+					function owner_of(root, p) {
+						if ((root in owners) && !owners[root]) return ""
+						p = root
+						do {
+							if ((p in owners) && owners[p]) return owner_lines[p]
+						} while (sub(/\/[^/]*$/, "", p) && p != "")
+						return ""
+					}
+					# Remember the deepest glob root that may be the path or one of its ancestors.
+					# An escape or a specifier other than %T may root a rule anywhere.
+					function note_unparsed(field, path, n, i, parts, names) {
+						path = simple_path(field)
+						if (path != "") path = expand_tmp(path, 1)
+						if (path == "" || index(path, "\\") || substr(path, 1, 1) != "/") { unparsed_depth = depth(check); return }
+						gsub(/\/+/, "/", path)
+						if (path != "/") sub(/\/$/, "", path)
+						if ((n = depth(path)) > depth(check) || n <= unparsed_depth) return
+						split(path, parts, "/")
+						split(check, names, "/")
+						for (i = 2; i <= n + 1; i++) if (!possible_component(names[i], parts[i])) return
+						unparsed_depth = n
+					}
+					function show(line) {
+						if (!(line in ordinal) || sources[ordinal[line]] == "") return 0
+						print "tmpcleaner: cleanup rule: " masked(line)
+						print "tmpcleaner: rule source: " sources[ordinal[line]]
+						return 1
+					}
+					BEGIN { check = ENVIRON["CHECK"]; unparsed_depth = -1 }
+					BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+					ARGIND == 1 { sources[++source_n] = $0; next }
+					ARGIND == 2 {
+						# The first of identical lines is the one tmpfiles applies.
+						sub(/\015$/, "")
+						if (decode_action($0) !~ /^[dDevqQCrRxX]/) next
+						rule_n++
+						if (!($0 in ordinal)) ordinal[$0] = rule_n
+						next
+					}
+					{
+						# Mirror the excluded-but-cleaned note: an unaged rule cleans nothing,
+						# except an unaged X that inherits from an aged d/D/v/q/Q.
+						action = decode_action($0)
+						if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) next
+						split_rule_fields($0, f)
+						has_age = (6 in f) && rule_age(f[6]) != ""
+						root = literal_path(f[2])
+						if (root == "") {
+							if (has_age || action ~ /^X/) note_unparsed(f[2])
+							next
+						}
+						if (action ~ /^[dDvqQ]/ && !(root in owners)) {
+							owners[root] = has_age
+							owner_lines[root] = $0
+						}
+						if (action ~ /^[xX]/) {
+							if (!(root in first_keep)) first_keep[root] = has_age
+							if (first_keep[root] != has_age) next
+							if (action ~ /^X/ && !has_age) {
+								if (under(check, root) && check != root) {
+									inherit_x[++inherit_n] = root
+									inherit_lines[inherit_n] = $0
+								}
+								next
+							}
+							if (has_age) record(root, $0, 1)
+							next
+						}
+						if (has_age) record(root, $0, 0)
+					}
+					END {
+						if (failed) exit 2
+						for (i = 1; i <= inherit_n; i++) {
+							inherited = owner_of(inherit_x[i])
+							if (inherited != "" && record(inherit_x[i], inherit_lines[i], 1)) owner = inherited
+						}
+						# A glob that may root deeper than the literal rule leaves the answer open.
+						if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {
+							if (cleanup_line == "") print "tmpcleaner: no selected cleanup rule reaches this path"
+							else if (show(cleanup_line) && owner != "") show(owner)
+						}
+						if (fflush() != 0) exit 2
+					}
+				' "$clean_sources" "$scratch/rules-raw" "$scratch/rules" >&2 || check_scratch_failed
 			fi
 			printf 'kept: %s\n' "$shown" || exit 2
 			exit 1

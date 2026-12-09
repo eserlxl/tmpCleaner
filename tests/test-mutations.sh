@@ -47,6 +47,7 @@ tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp m
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
 held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals, metrics or JSON
 x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
+check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return 0	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return 0	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper drop-in d rule)
 socket-path-match	if (id[1] == tmpdev && id[3] == type) {	if (id[1] == tmpdev && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
 EOF
 }
