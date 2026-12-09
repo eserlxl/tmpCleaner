@@ -1075,7 +1075,6 @@ proc_batch() {
 	' sh "$1" "$scratch/proc-batch-errors" < "$scratch/proc-$1" 2>> "$scratch/proc-errors"
 }
 
-# Match targets by device and inode: link texts can outlive their bind mounts.
 # Shell-quote a path and test path prefixes the same way in every gawk program.
 path_helpers_awk='
 	function quote(s, parts, n, i, word) {
@@ -1087,6 +1086,7 @@ path_helpers_awk='
 	function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
 '
 
+# Match targets by device and inode: link texts can outlive their bind mounts.
 in_use() {
 	tmpdev=$(stat -c %d /tmp) || return 1
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
@@ -1496,7 +1496,6 @@ in_use() {
 				if (unix_fdinfo(inode) == 1) return 0
 			return 1
 		}
-		# A shell word for s: single quotes, with each quote as '\''.
 		# Keep matching entries on the /tmp filesystem among the quoted paths in
 		# args (one stat for many: a process per name would cost seconds).
 		# Distinguish confirmed missing targets, access failures, and unexplained
@@ -3938,12 +3937,6 @@ case "${1:-}" in
 		;;
 esac
 
-# Count what the run removes by comparing NUL-separated snapshots taken
-# before and after it. Names are never parsed out of systemd-tmpfiles' text,
-# where a crafted name could forge or hide a record; the run itself logs
-# natively to the journal. Deletions by other processes in the selected trees
-# count too. Scratch files sit in one private directory (mode 0700, random
-# name) that the rules exclude and the snapshots skip.
 # Print the number of NUL-terminated records in $1, failing on a truncated record.
 count_nul_records() {
 	LC_ALL=C gawk '
@@ -3976,6 +3969,12 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
 	{ [ "${TMPCLEANER_LIST:-}" = top ] && [ "${TMPCLEANER_TOP:-}" = bytes ]; }; then
 	sizes_file=$scratch/sizes
 fi
+# Count what the run removes by comparing NUL-separated snapshots taken
+# before and after it. Names are never parsed out of systemd-tmpfiles' text,
+# where a crafted name could forge or hide a record; the run itself logs
+# natively to the journal. Deletions by other processes in the selected trees
+# count too. Scratch files sit in one private directory (mode 0700, random
+# name) that the rules exclude and the snapshots skip.
 before_walk=failed
 if snapshot_roots && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths" "$scratch/before-roots"; then
 	before_walk=$walk_state
