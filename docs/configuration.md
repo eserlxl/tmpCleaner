@@ -146,8 +146,7 @@ an optional unit: `us`, `ms`, `s`, `m`, `min`, `h`, `d`, or `w` (seconds when
 omitted), below 9×10¹⁸ microseconds (about 285,000 years, at most
 `14880952w`), so systemd-tmpfiles can represent it. An empty or invalid value
 stops the run before cleaning; when unset,
-the configured ages apply. A rule whose quoted path holds spaces keeps its
-configured age, with a warning.
+the configured ages apply.
 `d` and `D` rules without an age (`-` or omitted) are left as they are.
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:

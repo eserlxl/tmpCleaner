@@ -1769,8 +1769,8 @@ tmp_specifiers_awk='
 # override and the source markers. dropins calls it for each drop-in.
 emit_config_file() {
 	if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
-		# Keep quoted and partially quoted durations such as mM:"1h 30m" together in field 6.
-		# Quoted paths containing spaces keep their configured age.
+		# Keep quoted paths with spaces and partially quoted durations such as mM:"1h 30m"
+		# together in fields 2 and 6.
 		AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$1 WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
 			ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
 		function unclosed(field) {
@@ -1798,7 +1798,8 @@ emit_config_file() {
 		{
 			age = rule_age($6)
 			if (age != "") {
-				if ($2 ~ /[ \t]/) age_skipped()
+				# A path with blanks outside one whole quoted field keeps its configured age.
+				if ($2 ~ /[ \t]/ && $2 !~ /^("[^"]*"|\047[^\047]*\047)$/) age_skipped()
 				else {
 					# Keep "~" (spares the immediate entries of a directory) and age-by letters.
 					match(age, /^~?([abcmABCM]+:)?/)

@@ -2664,10 +2664,39 @@ if ! { [ "$(printf '%s\n' "$ws_rules" | grep -c '^d')" = 1 ] &&
 	fail=1
 fi
 rm -f "$cfg/ws.conf"
-# Aged rules with spaces in quoted paths and unclosed quotes (including mid-field) warn and stay untouched.
+# Aged rules whose balanced quoted path holds spaces take the override under both TMPCLEANER_AGE and TMPCLEANER_FULL_AGE.
+space_age_root=$(mktemp -d "$dir/space-age.XXXXXX")
+mkdir -p "$space_age_root/my dir" "$space_age_root/a' b"
+printf '%s\n' \
+	"d \"$space_age_root/my dir\" - - - amM:1h" \
+	"D \"$space_age_root/a' b\" - - root amM:1h" > "$cfg/space-age.conf"
+for space_age_mode in age full; do
+	case $space_age_mode in
+		age) set -- TMPCLEANER_AGE=8h; space_age_expected_err= ;;
+		full) set -- TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=8h
+			space_age_expected_err='tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), using age 8h' ;;
+	esac
+	status=0
+	space_age_out=$(env "$@" TMPCLEANER_CONF="$cfg/space-age.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/space-age.err") || status=$?
+	space_age_rules=$(printf '%s\n' "$space_age_out" | grep '^[dD] ' || :)
+	if [ "$status" -ne 0 ] || [ "$space_age_rules" != "$(printf '%s\n' \
+		"d \"$space_age_root/my dir\" - - - amM:8h" \
+		"D \"$space_age_root/a' b\" - - root amM:8h")" ] ||
+		[ "$(cat "$cfg/space-age.err")" != "$space_age_expected_err" ]; then
+		echo "FAIL: $1 should rewrite the age of aged rules whose quoted path holds spaces"
+		fail=1
+	fi
+	status=0
+	env "$@" TMPCLEANER_CONF="$cfg/space-age.conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/space-age.err" || status=$?
+	if [ "$status" -ne 0 ] || grep -Fq 'age override skipped for:' "$cfg/space-age.err"; then
+		echo "FAIL: $1 --dry-run should accept rewritten ages on quoted paths with spaces"
+		fail=1
+	fi
+done
+set --
+rm -rf "$space_age_root" "$cfg/space-age.conf" "$cfg/space-age.err"
+# Aged rules with unclosed quotes (including mid-field) warn and stay untouched.
 for quote_line in \
-	"D \"$dir/a' b\" - - root amM:1h" \
-	"d \"$dir/my dir\" - - - amM:1h" \
 	"d \"$dir/my dir\" - - - \"-" \
 	"d $dir - - - mM:\"1h 30m" \
 	"d $dir - - - mM:'1h 30m" \
@@ -2678,7 +2707,7 @@ for quote_line in \
 	quote_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/quote.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/quote.err") || status=$?
 	if [ "$status" -ne 0 ] || ! { printf '%s\n' "$quote_rules" | grep -Fxq -- "$quote_line" &&
 		grep -Fxq -- "tmpcleaner: age override skipped for: $quote_line" "$cfg/quote.err"; }; then
-		echo "FAIL: age override should leave quoted-space or unclosed rule unchanged and warn: $quote_line"
+		echo "FAIL: age override should leave unclosed rule unchanged and warn: $quote_line"
 		fail=1
 	fi
 done
@@ -7660,7 +7689,7 @@ for control_record in cleanup-cr cleanup-ff cleanup-vt before-comment within-com
 done
 for control_override in age pressure age-quoted; do
 	case "$control_override" in
-		age-quoted) printf 'd "%s/keep\fin side" - - - amM:12h\n' "$filter_root" ;;
+		age-quoted) printf 'd %s/"keep\fin side" - - - amM:12h\n' "$filter_root" ;;
 		*) printf 'd %s/keep\finside - - - amM:12h\n' "$filter_root" ;;
 	esac > "$cfg/root-filter.conf"
 	case "$control_override" in
@@ -7677,9 +7706,9 @@ for control_override in age pressure age-quoted; do
 		echo "FAIL: $control_override must reject raw controls before rewriting fields and mask them in diagnostics"
 		fail=1
 	fi
-	# The skipped age override quotes the rule with its control byte masked.
+	# The age override skips a partly quoted path and quotes the rule with its control byte masked.
 	if [ "$control_override" = age-quoted ] &&
-		! grep -Fxq "tmpcleaner: age override skipped for: d \"$filter_root/keep?in side\" - - - amM:12h" "$cfg/control.err"; then
+		! grep -Fxq "tmpcleaner: age override skipped for: d $filter_root/\"keep?in side\" - - - amM:12h" "$cfg/control.err"; then
 		echo 'FAIL: age override warning must mask control bytes in the quoted rule'
 		fail=1
 	fi
