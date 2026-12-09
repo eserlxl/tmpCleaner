@@ -288,8 +288,10 @@ Publication uses the shell's exit handler: `SIGHUP`, `SIGINT`, and `SIGTERM`
 publish exit status `129`, `130`, and `143`, while `SIGKILL` leaves the
 previous file in place.
 
-The service runs with `ProtectSystem=strict`, which leaves only `/tmp`
-and the runtime directory `/run/tmpcleaner` writable, so the drop-in must allow
+The service runs with `ProtectSystem=strict`, which makes the file system
+read-only except `/tmp`, the runtime directory `/run/tmpcleaner` and the API
+file systems (`/dev`, which holds the `/dev/shm` scratch fallback, `/proc` and
+`/sys`), so the drop-in must allow
 the whole collector directory (`sudo systemctl edit tmpcleaner.service`), not
 just the `.prom` file, for the staged temporary file and the persistent
 `<name>.lck` lock directory described above:
