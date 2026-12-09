@@ -4452,6 +4452,30 @@ for top_mode in entries bytes; do
 		fail=1
 	fi
 done
+# A preview path the owner snapshot never recorded falls into the "with an unknown owner" group.
+ghost_line=$(printf 'Would remove "%s/jobs/ghost"' "$dir")
+for top_mode in entries bytes; do
+	status=0
+	CLEAN_SHIM_STDERR=$ghost_line TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf sh "$here/tmpcleaner" --dry-run \
+		> /dev/null 2> "$cfg/top-group.base" || status=$?
+	CLEAN_SHIM_STDERR=$ghost_line TMPCLEANER_TOP_GROUP=owner TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf \
+		sh "$here/tmpcleaner" --dry-run > "$cfg/top-group.out" 2> "$cfg/top-group.err" || status=$?
+	group_summary=$(grep '^tmpcleaner: would remove' "$cfg/top-group.err")
+	group_n=$(printf '%s\n' "$group_summary" | sed -n 's/^tmpcleaner: would remove \([0-9]*\) files and \([0-9]*\) directories .*/\1 \2/p' |
+		gawk '{ print $1 + $2 - 1 }')
+	if [ "$top_mode" = bytes ]; then
+		group_expected=$(printf 'tmpcleaner:   %s (12 bytes) owned by %s\ntmpcleaner:   1 (0 bytes) with an unknown owner' "$group_n" "$owner_name")
+	else
+		group_expected=$(printf 'tmpcleaner:   %s owned by %s\ntmpcleaner:   1 with an unknown owner' "$group_n" "$owner_name")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-group.out" ] || [ "${group_n:-0}" -lt 3 ] ||
+		[ "$group_summary" != "$(grep '^tmpcleaner: would remove' "$cfg/top-group.base")" ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-group.err")" != "$group_expected" ] ||
+		[ -e "$dir/jobs/ghost" ] || [ ! -f "$dir/jobs/a/1" ] || [ ! -f "$dir/jobs/b/1" ]; then
+		echo "FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
 rm -rf "$dir/jobs" "$cfg/top-group.conf" "$cfg/top-group.base" "$cfg/top-group.out" "$cfg/top-group.err"
 suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
