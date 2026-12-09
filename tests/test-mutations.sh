@@ -44,6 +44,9 @@ check-newline-names	\( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit	-fals
 inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1 { printf	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
 tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp must refuse
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
+held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals, metrics or JSON
+x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
+socket-path-match	if (id[1] == tmpdev && id[3] == type) {	if (id[1] == tmpdev && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
 EOF
 }
 
