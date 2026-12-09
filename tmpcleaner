@@ -2075,6 +2075,21 @@ EOF
 	walk_command true 2>/dev/null
 }
 
+# Warn about the NUL-separated paths on stdin as "PREFIX: path", naming at
+# most five and summing up the rest.
+warn_capped_paths() {
+	WARN_PREFIX=$1 WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
+		BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"]; prefix = ENVIRON["WARN_PREFIX"] }
+		{
+			if (++count <= 5)
+				print warn_tag "tmpcleaner: " prefix ": " masked($0) > "/dev/stderr"
+		}
+		END {
+			if (count > 5) print warn_tag "tmpcleaner: ... and " (count - 5) " more" > "/dev/stderr"
+		}
+	'
+}
+
 rules() {
 	keep_sources=''
 	clean_sources=''
@@ -2121,16 +2136,7 @@ rules() {
 	# Name markers that TMPCLEANER_MARKER_AGE has expired; --check prints its own per-path note.
 	if [ "$expired_markers" != /dev/null ]; then
 		LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" 2>/dev/null |
-			WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
-				BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
-				{
-					if (++count <= 5)
-						print warn_tag "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: " masked($0) > "/dev/stderr"
-				}
-				END {
-					if (count > 5) print warn_tag "tmpcleaner: ... and " (count - 5) " more" > "/dev/stderr"
-				}
-			' || :
+			warn_capped_paths '.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE' || :
 	fi
 	# Warn about markers deeper than the configured depth; * also matches /.
 	deep_marker='/tmp/*'
@@ -2142,16 +2148,7 @@ rules() {
 	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 6 -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
 		\( -path /tmp/.tmpcleaner-keep -o -path "$deep_marker/.tmpcleaner-keep" \) -print0 2>/dev/null |
 		LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
-		WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
-			BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
-			{
-				if (++count <= 5)
-					print warn_tag "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: " masked($0) > "/dev/stderr"
-			}
-			END {
-				if (count > 5) print warn_tag "tmpcleaner: ... and " (count - 5) " more" > "/dev/stderr"
-			}
-		' || :
+		warn_capped_paths 'ignored .tmpcleaner-keep at unsupported depth' || :
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || return 1
 	if [ -n "$with_sources" ] && [ -z "$check" ]; then
 		printf '# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)\n' >> "$scratch/rules-raw" || return 1
