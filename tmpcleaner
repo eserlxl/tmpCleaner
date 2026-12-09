@@ -193,7 +193,8 @@ Environment variables:
                             (e.g. 6h, 30m)
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
                             Positive integer of at most six digits with m, min,
-                            h, d or w (e.g. 1h)
+                            h, d or w (e.g. 1h); expired markers are named on
+                            stderr
   TMPCLEANER_MARKER_DEPTH   Deepest directory level below /tmp a .tmpcleaner-keep
                             marker keeps (2-5; unset or empty: 2)
   TMPCLEANER_PROTECT_TMPDIR Set to 1 to protect live processes' TMPDIR directories
@@ -204,9 +205,10 @@ Environment variables:
                             (unset or empty: tolerate partial scans)
   TMPCLEANER_PREVIEW        Set to 1 to preview cleanup without deleting
                             (unset or empty: normal cleanup)
-  TMPCLEANER_MAX_SCAN_AGE   Refuse real cleanup if the in-use scan is older than
-                            this many seconds (positive integer, at most six
-                            digits; unset or empty: no limit; previews unaffected)
+  TMPCLEANER_MAX_SCAN_AGE   Refuse real cleanup if the in-use scan and snapshot
+                            walk took longer than this many seconds (positive
+                            integer, at most six digits; unset or empty: no
+                            limit; previews unaffected)
   TMPCLEANER_FULL_PERCENT   Threshold percentage of /tmp usage (1-100); the
                             larger of block and inode usage counts ('-' = 0).
                             If df fails or prints unexpected output, the run

@@ -241,7 +241,7 @@ config file) exits 2 before any config is read or anything is cleaned.
 `--dry-run` previews what would be removed without deleting and prints a summary
 to stderr: `tmpcleaner: would remove N files and M directories (about B bytes)`,
 where B estimates the summed apparent size of non-directory entries that would
-be removed. Up to 10 top-level `/tmp` entries follow, ordered by descending count
+be removed. Up to 10 groups follow, by default top-level `/tmp` entries, ordered by descending count
 then name, as `tmpcleaner:   <count> under <path>`. With `TMPCLEANER_TOP=bytes`
 they are ordered by descending summed apparent bytes and printed as
 `tmpcleaner:   <count> (<B> bytes) under <path>`. `TMPCLEANER_TOP_DEPTH=N`
@@ -250,11 +250,15 @@ instead of the top-level entry. `TMPCLEANER_TOP_GROUP=owner` groups by the
 user that owned each entry in the pre-preview snapshot instead, printed as
 `tmpcleaner:   <count> owned by <user>` (or `<count> (<B> bytes) owned by <user>`;
 `<user>` is a numeric ID when it has no name, and an entry missing from the
-snapshot counts as `<count> with an unknown owner`). Control bytes in `<path>`
+snapshot counts as `<count> with an unknown owner`; ties order owners by name,
+with the unknown-owner group last). Control bytes in `<path>`
 and `<user>` are printed as `?`. A directory that keeps an entry the preview does not remove is
 announced by the preview but left out of the counts. Run it as root: without
 root, other users' `/proc` entries and root-only directories are omitted, and
-`--dry-run` exits `73` if any directory cannot be opened.
+`--dry-run` exits `73` if any directory cannot be opened. With
+`TMPCLEANER_MARKER_AGE` set, `--dry-run` and real runs also warn
+`tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH` for up
+to five expired markers, then `tmpcleaner: ... and N more`.
 
 `--prefix=PATH` selects configured rule paths equal to or below any supplied
 prefix, comparing whole path components literally. PATH must be an absolute

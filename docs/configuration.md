@@ -100,7 +100,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
 - `TMPCLEANER_TOP_DEPTH`: Set to `1`-`5` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the first that many path components below `/tmp`, so a job-root rule such as `d /tmp/jobs 1d` shows each job instead of one `/tmp/jobs` line (unset or empty: `1`, the top-level entry; `--suggest-exclusions` keeps its cleanup-root grouping; any other value stops before cleaning).
-- `TMPCLEANER_TOP_GROUP`: Set to `owner` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the user that owned each entry, as `N owned by USER` lines, to see whose files a run reclaims on a shared host (unset, empty or `path`: group by path; `TMPCLEANER_TOP_DEPTH` is then ignored; `--suggest-exclusions` is unaffected; any other value stops before cleaning).
+- `TMPCLEANER_TOP_GROUP`: Set to `owner` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the user that owned each entry, as `N owned by USER` lines, to see whose files a run reclaims on a shared host (unset, empty or `path`: group by path; under `owner`, `TMPCLEANER_TOP_DEPTH` is ignored; `--suggest-exclusions` is unaffected; any other value stops before cleaning).
 - `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run, or one JSON preview record per `--dry-run` or `TMPCLEANER_PREVIEW=1` run (unset or empty: usual prose; any other value stops before cleaning).
 - `TMPCLEANER_METRICS`: Absolute path of a `*.prom` file for the `node_exporter` textfile collector (real runs only).
 
@@ -388,7 +388,9 @@ owned each entry when the pre-cleanup (or pre-preview) snapshot was taken, as
 run reclaims. USER is the user name, or the numeric ID when it has no name, with
 control bytes shown as `?`; an entry the snapshot did not record counts as
 `tmpcleaner:   N with an unknown owner`. `TMPCLEANER_TOP_DEPTH` is ignored
-under owner grouping and `--suggest-exclusions` is unaffected. Unset, empty or
+under owner grouping and `--suggest-exclusions` is unaffected. Owner groups tie
+on count (or bytes) in owner byte order, with the unknown-owner group last.
+Unset, empty or
 `path` keeps the path grouping, and any other value stops the run before
 cleaning.
 Set `TMPCLEANER_TOP=bytes` to rank the `--dry-run`,
