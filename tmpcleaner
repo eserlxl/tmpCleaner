@@ -392,6 +392,14 @@ else
 		*) [ -z "$has_dry_run" ] || dry_run_mode=--dry-run ;;
 	esac
 fi
+# Cleanup runs and --dry-run name expired markers; --check notes its own path.
+expired_marker_warning=0
+if [ -z "$check_one$check0" ]; then
+	case "${1:-}" in
+		-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions) ;;
+		*) expired_marker_warning=1 ;;
+	esac
+fi
 
 case "${TMPCLEANER_METRICS:-}" in
 	'') ;;
@@ -2100,6 +2108,22 @@ rules() {
 		[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
 	}
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
+	# Name markers that TMPCLEANER_MARKER_AGE has expired; --check prints its own per-path note.
+	if [ "${TMPCLEANER_MARKER_AGE+x}" ] && [ "$expired_marker_warning" = 1 ]; then
+		walk_command env LC_ALL=C find /tmp -ignore_readdir_race -maxdepth "$((marker_depth + 1))" -xdev -regextype posix-extended -regex "$mount_re" -prune -o \
+			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f ! -mmin "-$marker_age_minutes" -print0 2>/dev/null |
+			LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
+			WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
+				BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
+				{
+					if (++count <= 5)
+						print warn_tag "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: " masked($0) > "/dev/stderr"
+				}
+				END {
+					if (count > 5) print warn_tag "tmpcleaner: ... and " (count - 5) " more" > "/dev/stderr"
+				}
+			' || :
+	fi
 	# Warn about markers deeper than the configured depth; * also matches /.
 	deep_marker='/tmp/*'
 	marker_level=0

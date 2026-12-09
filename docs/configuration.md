@@ -198,6 +198,12 @@ other protections still apply. This affects real runs and all previews and
 checks. Unset preserves markers regardless of age; an empty or invalid value
 stops the run before cleaning.
 
+Real runs and `--dry-run` warn on stderr, and so in the journal, about each
+expired marker as
+`tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH`,
+for up to 5 paths, then `tmpcleaner: ... and N more`. The warning does not change the exit status. `--check` instead prints a
+note when the checked path's own marker has expired.
+
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 
 ```ini

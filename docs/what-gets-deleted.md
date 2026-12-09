@@ -197,7 +197,9 @@ that name keeps nothing. For deeper job trees, `TMPCLEANER_MARKER_DEPTH` raises
 the deepest marked level
 ([configuration.md](configuration.md#mark-deeper-job-directories)). When `TMPCLEANER_MARKER_AGE` is set, touch the marker
 before that duration elapses to renew protection; abandoned markers expire
-automatically. Unset keeps markers effective regardless of age
+automatically, and real runs and `--dry-run` warn
+`tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH` for
+up to 5 of them, then `tmpcleaner: ... and N more`. Unset keeps markers effective regardless of age
 ([configuration.md](configuration.md#expire-abandoned-markers)).
 Only tmpCleaner reads the marker: the distribution's own
 cleaner does not, so work that must outlive the distribution's `/tmp` age still

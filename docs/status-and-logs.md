@@ -197,7 +197,9 @@ that keeps growing means markers were left behind; `sudo tmpcleaner --print-mark
 directories the gauge counts (active markers only, symlinks and nested mounts
 skipped).
 With `TMPCLEANER_MARKER_AGE` set, only markers modified within that duration
-count; expired markers no longer protect their directories. Jobs can renew
+count; expired markers no longer protect their directories, and the run
+logs the warning `.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH`
+for up to 5 of them, then `... and N more`. Jobs can renew
 protection by touching the marker; see
 [marker expiry](configuration.md#expire-abandoned-markers).
 
