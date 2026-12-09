@@ -3122,6 +3122,51 @@ if ! TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/impor
 	fail=1
 fi
 rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
+# A failed %T lookup names its cause once, and filter_rules adds no END diagnostics
+# computed from the rules it had not read yet.
+spec_fail_bin=$cfg/spec-fail-bin
+spec_fail_root=$dir/spec-fail
+spec_fail_line='tmpcleaner: cannot resolve %T: systemd-path temporary failed'
+mkdir "$spec_fail_bin" "$spec_fail_root"
+printf '#!/bin/sh\nexit 1\n' > "$spec_fail_bin/systemd-path"
+chmod +x "$spec_fail_bin/systemd-path"
+printf 'X %%T/job-*\n' > "$cfg/spec-fail.conf"
+status=0
+PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" \
+	--dry-run "--prefix=$spec_fail_root" > /dev/null 2> "$cfg/spec-fail.err" || status=$?
+if [ "$status" -ne 1 ] || [ "$(grep -Fxc -- "$spec_fail_line" "$cfg/spec-fail.err")" != 1 ] ||
+	grep -Fq -e '--prefix selected no cleanup rule' -e 'cannot narrow' "$cfg/spec-fail.err"; then
+	echo 'FAIL: --dry-run --prefix must name a failed %T lookup once without END diagnostics'
+	fail=1
+fi
+touch "$spec_fail_root/old"
+old "$spec_fail_root/old"
+printf 'd %s - - - amM:12h\nX %%T/job-* - - - amM:1h\n' "$spec_fail_root" > "$cfg/spec-fail.conf"
+status=0
+PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" \
+	> /dev/null 2> "$cfg/spec-fail.err" || status=$?
+if [ "$status" -ne 1 ] || [ "$(grep -Fxc -- "$spec_fail_line" "$cfg/spec-fail.err")" != 1 ] ||
+	[ ! -e "$spec_fail_root/old" ]; then
+	echo 'FAIL: a cleanup run must name a failed %T lookup once, exit 1 and remove nothing'
+	fail=1
+fi
+status=0
+check_out=$(PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" \
+	--check "$spec_fail_root/old" 2> "$cfg/spec-fail.err") || status=$?
+if [ "$status" -ne 2 ] || [ -n "$check_out" ] || [ "$(grep -Fxc -- "$spec_fail_line" "$cfg/spec-fail.err")" != 1 ] ||
+	[ ! -e "$spec_fail_root/old" ]; then
+	echo 'FAIL: --check must name a failed %T lookup once and exit 2 without a verdict'
+	fail=1
+fi
+status=0
+check_out=$(printf '%s\0' "$spec_fail_root/old" | PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=/dev/null \
+	TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" --check0 2> "$cfg/spec-fail.err") || status=$?
+if [ "$status" -ne 2 ] || [ -n "$check_out" ] || [ "$(grep -Fxc -- "$spec_fail_line" "$cfg/spec-fail.err")" != 1 ] ||
+	[ ! -e "$spec_fail_root/old" ]; then
+	echo 'FAIL: --check0 must name a failed %T lookup once and exit 2 without a verdict'
+	fail=1
+fi
+rm -rf "$spec_fail_bin" "$spec_fail_root" "$cfg/spec-fail.conf" "$cfg/spec-fail.err"
 # Service runs keep scratch under RUNTIME_DIRECTORY without changing %T exclusions,
 # while manual callers retain their explicit TMPDIR behavior.
 has_scratch_under() {

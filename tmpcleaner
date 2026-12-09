@@ -864,7 +864,7 @@ x_escape_awk="$mask_awk"'
 	}'
 
 tmp_age_rule() {
-	WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
@@ -1747,7 +1747,11 @@ tmp_specifiers_awk='
 				if (tmpdir == "") {
 					cmd = "systemd-path temporary"
 					saved = RS; RS = "\0"; got = (cmd | getline tmpdir); RS = saved
-					if (close(cmd) != 0 || got != 1 || !sub(/\n$/, "", tmpdir)) exit 1
+					if (close(cmd) != 0 || got != 1 || !sub(/\n$/, "", tmpdir)) {
+						print ENVIRON["ERR_TAG"] "tmpcleaner: cannot resolve %T: systemd-path temporary failed" > "/dev/stderr"
+						specifier_failed = 1
+						exit 1
+					}
 				}
 				spec = tmpdir
 			} else if (strict && spec == "%b") {
@@ -1756,7 +1760,11 @@ tmp_specifiers_awk='
 					saved = RS; RS = "\0"; got = (getline boot_id < cmd); status = close(cmd); RS = saved
 					sub(/\n$/, "", boot_id)
 					gsub(/-/, "", boot_id)
-					if (got != 1 || status != 0 || boot_id !~ /^[0-9a-f]{32}$/) exit 1
+					if (got != 1 || status != 0 || boot_id !~ /^[0-9a-f]{32}$/) {
+						print ENVIRON["ERR_TAG"] "tmpcleaner: cannot resolve %b: cannot read the boot ID" > "/dev/stderr"
+						specifier_failed = 1
+						exit 1
+					}
 				}
 				spec = boot_id
 			} else if (strict) return ""
@@ -1823,7 +1831,7 @@ configured_rules() {
 	set -- --cat-config
 	[ -z "$with_sources" ] || set -- --tldr
 	parsed_tmpfiles "$@" > "$scratch/cat" || return 1
-	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function path_field(line, path, quote, i, c, esc, value) {
 			if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)) return ""
 			for (i = 1; i <= length(line); i++) {
@@ -2384,7 +2392,7 @@ filter_rules() {
 			}
 		}
 		END {
-			if (refused) exit 1
+			if (refused || specifier_failed) exit 1
 			if (length(includes) && !selected_rules)
 				print ENVIRON["WARN_TAG"] "tmpcleaner: --prefix selected no cleanup rule" > "/dev/stderr"
 			for (pattern in narrowed) for (root in owners) if (ambiguous_owner(pattern, root, owners[root], narrowed_unaged[pattern])) {
@@ -2879,7 +2887,7 @@ if [ -n "$check$check0" ]; then
 	trap 'exit 2' PIPE
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
+			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 				function literal_path(field, path) {
 					if ((path = simple_path(field)) == "" || path ~ /[[*?]/ || index(path, "\\")) return ""
 					path = expand_tmp(path, 1)
@@ -2977,7 +2985,7 @@ if [ -n "$check$check0" ]; then
 			;;
 		1)
 			descendant_reason=$(cat "$scratch/verdicts") || check_scratch_failed
-			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk$holders_loader_awk"'
+			reason=$(CANDIDATES=$scratch/keep-candidates ANCESTOR_X=$scratch/keep-ancestor-x CHECK=$check HOLDERS=$scratch/holders KEEP_RULES=$scratch/keep-rules ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk$holders_loader_awk"'
 				function holders(target, n, pid_list, i, pid, comm_file, comm, who) {
 					load_holders(2)
 					n = split(pids[target], pid_list, " ")
