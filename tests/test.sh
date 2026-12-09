@@ -866,6 +866,11 @@ cat > "$shimdir/realpath" <<SHIM
 if [ -n "\${REALPATH_SHIM_LOG:-}" ] && [ "\${1:-}" = -e ]; then
 	printf '%s\n' "\$*" >> "\$REALPATH_SHIM_LOG"
 fi
+# REALPATH_SHIM_TMP_LINK=1 reports /tmp as a symlink to /private/tmp.
+if [ "\${REALPATH_SHIM_TMP_LINK:-}" = 1 ] && [ "\$*" = '-ez -- /tmp' ]; then
+	printf '/private/tmp\0'
+	exit 0
+fi
 exec "$(command -v realpath)" "\$@"
 SHIM
 chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/gawk" "$shimdir/realpath"
@@ -10517,6 +10522,33 @@ for scan_setting in unset empty bounded; do
 	fi
 done
 rm -rf "$scan_root" "$cfg/scan-age.prom"
+# A symlinked /tmp is a setup failure, so its diagnostic quotes no rule.
+link_root=$(mktemp -d "$dir/tmp-link.XXXXXX")
+printf 'd %s - - - amM:12h\n' "$link_root" > "$cfg/tmp-link.conf"
+touch "$link_root/old"
+old "$link_root/old"
+link_expected_err=$(printf '%s\n' 'tmpcleaner: /tmp must not be a symlink' \
+	'tmpcleaner: cannot apply path protections; nothing was removed')
+for link_mode in real --print-rules --check; do
+	set --
+	expected_status=1
+	case "$link_mode" in
+		--print-rules) set -- --print-rules ;;
+		--check) set -- --check "$link_root/old"; expected_status=2 ;;
+	esac
+	rm -f "$cfg/tmp-link.called"
+	status=0
+	REALPATH_SHIM_TMP_LINK=1 CLEAN_SHIM_MARKER=$cfg/tmp-link.called TMPCLEANER_CONF=$cfg/tmp-link.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/tmp-link.out" 2> "$cfg/tmp-link.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/tmp-link.out" ] || [ ! -e "$link_root/old" ] ||
+		[ -e "$cfg/tmp-link.called" ] || [ "$(cat "$cfg/tmp-link.err")" != "$link_expected_err" ]; then
+		cat "$cfg/tmp-link.err"
+		echo "FAIL: a symlinked /tmp must refuse $link_mode with only the setup diagnostic and no backend call"
+		fail=1
+	fi
+done
+set --
+rm -rf "$link_root" "$cfg/tmp-link.conf" "$cfg/tmp-link.called" "$cfg/tmp-link.out" "$cfg/tmp-link.err"
 # JSON completion records are exact single-line objects, with no prose summary.
 summary_ok() {
 	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s}' "$@")

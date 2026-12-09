@@ -2083,6 +2083,12 @@ filter_rules() {
 			print ENVIRON["ERR_TAG"] "tmpcleaner: cannot safely interpret rule with in-use protection: " (reason ? reason ": " : "") masked($0) > "/dev/stderr"
 			exit 1
 		}
+		# Setup failures concern no rule, so they must not quote $0.
+		function setup_failed(reason) {
+			refused = 1
+			print ENVIRON["ERR_TAG"] "tmpcleaner: " reason > "/dev/stderr"
+			exit 1
+		}
 		function emit(line) {
 			print line
 			if (keep_index != "" && keep_action(line)) print (is_keep ? original : 0) > keep_index
@@ -2239,37 +2245,37 @@ filter_rules() {
 		}
 		BEGIN {
 			init_controls()
-			if (!load_nul_set(ENVIRON["PROTECTED"], prefixes) || !length(prefixes)) refuse("cannot read protected paths")
+			if (!load_nul_set(ENVIRON["PROTECTED"], prefixes) || !length(prefixes)) setup_failed("cannot read protected paths")
 			# Mount points are distinct and never empty, so a set loses nothing.
-			if (!load_nul_set(ENVIRON["MOUNTS"], mounts)) refuse("cannot read nested mounts")
+			if (!load_nul_set(ENVIRON["MOUNTS"], mounts)) setup_failed("cannot read nested mounts")
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
 			while ((got = (getline point < link_file)) > 0) {
-				if (RT != "\0") refuse("cannot read symlink paths")
+				if (RT != "\0") setup_failed("cannot read symlink paths")
 				if (point == "/tmp") { links_scanned = 1; continue }
 				if (sub(/^!/, "", point)) { unscanned[point] = 1; continue }
 				parent = point; sub(/\/[^/]*$/, "", parent)
 				links[parent][substr(point, length(parent) + 2)] = 1
 			}
-			if (got < 0 || close(link_file) != 0) refuse("cannot read symlink paths")
+			if (got < 0 || close(link_file) != 0) setup_failed("cannot read symlink paths")
 			include_file = ENVIRON["INCLUDE_PREFIXES"]
 			if (include_file != "") {
 				while ((got = (getline p < include_file)) > 0) {
-					if (RT != "\0") refuse("cannot read --prefix filters")
+					if (RT != "\0") setup_failed("cannot read --prefix filters")
 					includes[simplify(p)] = 1
 				}
-				if (got < 0 || close(include_file) != 0) refuse("cannot read --prefix filters")
+				if (got < 0 || close(include_file) != 0) setup_failed("cannot read --prefix filters")
 			}
 			RS = "\n"
 			canonical_tmp = normalize("/tmp", "-ez")
-			if (failed) refuse()
-			if (canonical_tmp != "/tmp") refuse("/tmp must not be a symlink")
+			if (failed) setup_failed("cannot canonicalize /tmp")
+			if (canonical_tmp != "/tmp") setup_failed("/tmp must not be a symlink")
 			walk_roots = ENVIRON["WALK_ROOTS"]
 			if (walk_roots != "") printf "" > walk_roots
 			keep_index = ENVIRON["KEEP_INDEX"]
 			if (keep_index != "") printf "" > keep_index
 		}
-		BEGINFILE { if (ERRNO != "") refuse("cannot read rules") }
+		BEGINFILE { if (ERRNO != "") setup_failed("cannot read rules") }
 		{
 			sub(/\015$/, "")
 			# tmpfiles also treats a raw NUL as a line ending.
@@ -2374,7 +2380,7 @@ filter_rules() {
 			if (ARGIND == 1 && length(alias_rules)) {
 				n = asorti(alias_rules)
 				for (i = 1; i <= n; i++) print alias_rules[i] >> ARGV[2]
-				if (close(ARGV[2]) != 0) refuse("cannot write aliased exclusions")
+				if (close(ARGV[2]) != 0) setup_failed("cannot write aliased exclusions")
 			}
 		}
 		END {

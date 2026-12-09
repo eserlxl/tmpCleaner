@@ -42,6 +42,7 @@ symlink-terminator	if (walked && (!status || (status == 1 && link_walk_denials(E
 snapshot-parent-change	if (p1 != p2 || s1 == "outside"	if (0 || s1 == "outside"	FAIL: redirecting a parent symlink
 check-newline-names	\( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit	-false -printf '!' -quit	FAIL: --check must reject directories holding control newline/CR filenames
 inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1 { printf	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
+tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp must refuse
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
 EOF
 }
