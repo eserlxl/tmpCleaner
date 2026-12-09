@@ -13027,6 +13027,57 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must cap expired marker warnings at five paths and count the rest'
 	fail=1
 fi
+rm -rf "$expiry_root"/stale*
+mkdir "$expiry_root/stale"
+touch -m -d '2 hours ago' "$expiry_root/stale/.tmpcleaner-keep"
+# A real cleanup run names an expired marker too, not only the preview.
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/fresh/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: a real cleanup run must name a .tmpcleaner-keep marker that TMPCLEANER_MARKER_AGE expired, and only that one'
+	fail=1
+fi
+# A marker file that is itself a mount point is pruned, never named as expired.
+mkdir "$expiry_root/mounted"
+touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
+cat /proc/self/mountinfo > "$cfg/mount.expiry"
+printf '999 1 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/mounted/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --dry-run must not name a mounted .tmpcleaner-keep marker as expired'
+	fail=1
+fi
+rm -rf "$expiry_root/mounted" "$cfg/mount.expiry"
+# A marker one level deeper than TMPCLEANER_MARKER_DEPTH protects nothing, so it never expires.
+mkdir -p "$expiry_root/outer/inner"
+touch -m -d '2 hours ago' "$expiry_root/outer/inner/.tmpcleaner-keep"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/outer/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --dry-run must not name an expired marker deeper than TMPCLEANER_MARKER_DEPTH'
+	fail=1
+fi
+rm -rf "$expiry_root/outer"
+# Rule and exclusion printers stay silent about expired markers.
+for expiry_mode in --print-rules --suggest-exclusions; do
+	status=0
+	shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+		sh "$here/tmpcleaner" "$expiry_mode" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+	if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
+		echo "FAIL: $expiry_mode must not warn about expired markers"
+		fail=1
+	fi
+done
 rm -rf "$expiry_root" "$cfg/marker-expiry.conf" "$cfg/marker-expiry.out" "$cfg/marker-expiry.err"
 # --check names the first x/X rule that keeps a path or one of its ancestors,
 # only when the preview without that rule removes the path: a fresh file, a
