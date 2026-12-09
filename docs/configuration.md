@@ -90,6 +90,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it).
 - `TMPCLEANER_AGE`: Override duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
+- `TMPCLEANER_MARKER_DEPTH`: Deepest directory level below `/tmp` whose `.tmpcleaner-keep` marker keeps it (`2` to `5`; unset or empty: `2`, so `/tmp/<a>` and `/tmp/<a>/<b>`). Other values stop before cleaning.
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`; unset or empty keeps normal cleanup. Other values stop before cleaning.
@@ -196,6 +197,26 @@ For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 ```ini
 [Service]
 Environment=TMPCLEANER_MARKER_AGE=1h
+```
+
+## Mark deeper job directories
+
+By default a `.tmpcleaner-keep` marker keeps its directory only one or two
+levels below `/tmp` (`/tmp/<a>` or `/tmp/<a>/<b>`). For nested job trees such
+as `/tmp/ci/<runner>/<job>`, set `TMPCLEANER_MARKER_DEPTH` to the deepest level
+a marker may keep, from `2` to `5`; `3` lets `/tmp/ci/<runner>/<job>` be marked
+directly. A marker directly in `/tmp` or in a directory deeper than the
+configured level keeps nothing and is reported as `ignored .tmpcleaner-keep at unsupported depth`.
+The setting only adds protection and applies to real runs, previews,
+`--check`, `--check0`, `--print-markers0` and the marked-directories metric.
+Unset or empty keeps the default of `2`; any other value stops the run before
+cleaning with exit status 1 (2 for `--check` and `--check0`).
+
+For the service, run `sudo systemctl edit tmpcleaner.service` and add:
+
+```ini
+[Service]
+Environment=TMPCLEANER_MARKER_DEPTH=3
 ```
 
 ## Protect live jobs' TMPDIR directories

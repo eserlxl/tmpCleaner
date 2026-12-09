@@ -385,13 +385,13 @@ if [ "\$1" = /tmp ]; then
 				device=\$($(command -v stat) -c %d /tmp)
 				set -- -nowarn -path "\$FIND_SHIM_FOREIGN_PATH" -printf "\$((device + 1)):%i %y %p\0" -o "\$@"
 			fi ;;
-		*"-maxdepth 3 "*"-name .tmpcleaner-keep"*)
+		*"-maxdepth "[3-6]" "*"! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep"*)
 			walk_root=\${FIND_SHIM_ROOT:-/tmp}
 			# A fixture root is already one level below /tmp.
 			previous=
 			for arg do
 				case "\$previous" in
-					-maxdepth) [ "\$walk_root" = /tmp ] || arg=2 ;;
+					-maxdepth) [ "\$walk_root" = /tmp ] || arg=\$((arg - 1)) ;;
 				esac
 				previous=\$arg
 				shift; set -- "\$@" "\$arg"
@@ -13198,6 +13198,106 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must still warn on misplaced markers when markers_warned=1 is set in the environment'
 	fail=1
 fi
+# TMPCLEANER_MARKER_DEPTH=3 lets a marker one level deeper keep its directory
+# in every mode, while the default still warns about it and cleans below it.
+status=0
+shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker.err" ||
+	grep -Fq "Would remove \"$dir/job/deep/old\"" "$cfg/marker.err" ||
+	grep -Fq "Would remove \"$marker_top/old\"" "$cfg/marker.err"; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --dry-run must keep a depth-3 marked directory without a misplaced-marker warning'
+	fail=1
+fi
+for marker_depth_value in 3 ''; do
+	status=0
+	shim env TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
+		sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
+	if [ "$status" -ne 0 ] ||
+		! DEPTH=$marker_depth_value DEEP=$dir/job/deep TOP=$marker_top LC_ALL=C gawk '
+			BEGIN { RS = "\0" }
+			$0 == ENVIRON["DEEP"] { deep++ }
+			$0 == ENVIRON["TOP"] { top++ }
+			END { exit !(deep == (ENVIRON["DEPTH"] == 3) && top == 1) }
+		' "$cfg/marker.markers0"; then
+		echo 'FAIL: --print-markers0 must export a depth-3 marker directory only under TMPCLEANER_MARKER_DEPTH=3'
+		fail=1
+	fi
+done
+status=0
+check_out=$(shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/job/deep/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by a .tmpcleaner-keep marker in $dir/job/deep" ]; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --check must name a depth-3 .tmpcleaner-keep marker'
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/job/deep/old" | shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --check0 > "$cfg/marker.check0" 2>"$cfg/check.err" || status=$?
+if [ "$status" -ne 1 ] || ! printf 'kept\0%s\0' "$dir/job/deep/old" | cmp -s - "$cfg/marker.check0"; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --check0 must keep a depth-3 marked directory'
+	fail=1
+fi
+status=0
+check_out=$(shim env TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old" ]; then
+	echo 'FAIL: --check must report a file below a depth-3 marker as removable by default'
+	fail=1
+fi
+# The marker is 13 hours old, so a 1h expiry lapses it and the note names it.
+status=0
+check_out=$(shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $dir/job/deep expired under TMPCLEANER_MARKER_AGE" ]; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --check must note an expired depth-3 .tmpcleaner-keep marker'
+	fail=1
+fi
+for marker_depth_value in 1 6 0 x ' ' '3 ' "3${nl}"; do
+	for marker_depth_mode in real --check; do
+		set --
+		expected_status=1
+		[ "$marker_depth_mode" != --check ] || { set -- --check "$dir/job/deep/old"; expected_status=2; }
+		status=0
+		shim env TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
+			sh "$here/tmpcleaner" "$@" > /dev/null 2>"$cfg/marker.err" || status=$?
+		if [ "$status" -ne "$expected_status" ] || [ ! -e "$dir/job/deep/old" ] || [ ! -e "$marker_top/old" ] ||
+			[ "$(cat "$cfg/marker.err")" != "tmpcleaner: invalid TMPCLEANER_MARKER_DEPTH: $(printf '%s' "$marker_depth_value" | tr '\n' '?')" ]; then
+			echo 'FAIL: invalid TMPCLEANER_MARKER_DEPTH must stop before cleaning with the usual error status'
+			fail=1
+		fi
+	done
+done
+status=0
+shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-with.prom \
+	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker.err" || status=$?
+kept_deep=0
+[ ! -e "$dir/job/deep/old" ] || kept_deep=1
+marked_with=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-with.prom" 2>/dev/null || :)
+status_without=0
+shim env TMPCLEANER_MARKER_DEPTH= TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-without.prom \
+	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-default.err" || status_without=$?
+marked_without=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-without.prom" 2>/dev/null || :)
+case "$marked_with" in ''|*[!0-9]*) marked_with=-1 ;; esac
+case "$marked_without" in ''|*[!0-9]*) marked_without=-1 ;; esac
+if [ "$status" -ne 0 ] || [ "$kept_deep" -ne 1 ] || [ "$((marked_with - marked_without))" -ne 1 ] ||
+	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker.err"; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 real run must keep a depth-3 marked directory and count it'
+	fail=1
+fi
+if [ "$status_without" -ne 0 ] || [ -e "$dir/job/deep/old" ] || [ ! -e "$marker_top/old" ] ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker-default.err"; then
+	echo 'FAIL: an empty TMPCLEANER_MARKER_DEPTH must warn about a depth-3 marker and clean its old file'
+	fail=1
+fi
+rm -f "$cfg/marker-default.err" "$cfg/marker.check0"
+# Restore the depth-3 fixture the default run cleaned for the checks below.
+mkdir -p "$dir/job/deep"
+touch "$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old"
+old "$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old" "$dir/job/deep" "$dir/job"
 # More than 5 misplaced markers cap individual warnings at 5 (masking control
 # bytes as ?) and append the "... and N more" summary; depth > 6 is not scanned.
 ctrl_misplaced="$dir/job/$(printf 'd\001\t\177')/.tmpcleaner-keep"

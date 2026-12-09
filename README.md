@@ -143,7 +143,9 @@ gets no rule either. See [docs/cli-reference.md](docs/cli-reference.md#options).
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades (see [docs/configuration.md](docs/configuration.md)).
 Without root, a job can instead create a regular `.tmpcleaner-keep` file in its
-`/tmp/<dir>` or `/tmp/<dir>/<subdir>` directory and remove it when done.
+`/tmp/<dir>` or `/tmp/<dir>/<subdir>` directory and remove it when done
+(`TMPCLEANER_MARKER_DEPTH` allows deeper job directories; see
+[docs/configuration.md](docs/configuration.md#mark-deeper-job-directories)).
 
 > [!WARNING]
 > Exclusions, `.tmpcleaner-keep` markers and in-use protection apply only to

@@ -148,7 +148,8 @@ Cleanup options (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting
   --prefix=PATH            Select configured rule paths by absolute literal prefix before glob expansion
 
-A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory.
+A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory
+(TMPCLEANER_MARKER_DEPTH extends this to deeper directories).
 When the in-use scan fails, nothing is removed and every mode exits non-zero.
 
 Environment variables:
@@ -160,6 +161,8 @@ Environment variables:
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
                             Positive integer of at most six digits with m, min,
                             h, d or w (e.g. 1h)
+  TMPCLEANER_MARKER_DEPTH   Deepest directory level below /tmp a .tmpcleaner-keep
+                            marker keeps (2-5; unset or empty: 2)
   TMPCLEANER_PROTECT_TMPDIR Set to 1 to protect live processes' TMPDIR directories
                             strictly below /tmp and owned by that process's
                             real UID (default: off)
@@ -963,6 +966,12 @@ if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 			printf "%.0f", minutes
 		}
 	') || exit "$errstatus"
+fi
+# The active marker walk reads files one level below the deepest marked directory.
+marker_depth=2
+if [ -n "${TMPCLEANER_MARKER_DEPTH:-}" ]; then
+	env_value_ok TMPCLEANER_MARKER_DEPTH "$TMPCLEANER_MARKER_DEPTH" '^[2-5]$'
+	marker_depth=$TMPCLEANER_MARKER_DEPTH
 fi
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ]; then
 	env_value_ok TMPCLEANER_FULL_PERCENT "$TMPCLEANER_FULL_PERCENT" '^([1-9][0-9]?|100)$'
@@ -2015,7 +2024,7 @@ rules() {
 		set -- -mmin "-$marker_age_minutes"
 	fi
 	# A mount at depth one must reach -prune, including in the active marker walk.
-	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 3 -regextype posix-extended -regex "$mount_re" -prune -o \
+	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
 		! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f "$@" -printf '%h\0' \
 		> "$scratch/markers" 2>/dev/null || {
 		[ "$?" -eq 1 ] || return 1
@@ -2023,8 +2032,15 @@ rules() {
 		[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
 	}
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
+	# Warn about markers deeper than the configured depth; * also matches /.
+	deep_marker='/tmp/*'
+	marker_level=0
+	while [ "$marker_level" -lt "$marker_depth" ]; do
+		deep_marker="$deep_marker/*"
+		marker_level=$((marker_level + 1))
+	done
 	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 6 -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
-		\( -path /tmp/.tmpcleaner-keep -o -path '/tmp/*/*/*/.tmpcleaner-keep' \) -print0 2>/dev/null |
+		\( -path /tmp/.tmpcleaner-keep -o -path "$deep_marker/.tmpcleaner-keep" \) -print0 2>/dev/null |
 		LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
 		WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
 			BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"] }
@@ -2981,24 +2997,25 @@ if [ -n "$check$check0" ]; then
 				' "$scratch/keep-rules" "$scratch/rules") || check_scratch_failed
 			[ -z "$override_note" ] || printf '%s\n' "$override_note" >&2 || exit 2
 			if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
+				# Find the deepest ancestor a marker may keep, then visit nearest first.
 				rest=${check#/tmp/}
-				d2=/tmp/${rest%%/*}
-				d3=
-				case "$rest" in
-					*/*)
-						sub=${rest#*/}
-						d3=$d2/${sub%%/*}
-						;;
-				esac
-				for mdir in ${d3:+"$d3"} "$d2"; do
+				mdir=/tmp
+				marker_level=0
+				while [ "$marker_level" -lt "$marker_depth" ]; do
+					mdir=$mdir/${rest%%/*}
+					marker_level=$((marker_level + 1))
+					case "$rest" in */*) rest=${rest#*/} ;; *) break ;; esac
+				done
+				while [ "$mdir" != /tmp ]; do
 					# Apply the marker walk's exclusions to the expiry diagnostic too.
-					if [ -s "$scratch/nested-mounts" ] && grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; then continue; fi
-					[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] || continue
-					if ! grep -Fzxq -- "$mdir" "$scratch/markers"; then
+					if { [ ! -s "$scratch/nested-mounts" ] || ! grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; } &&
+						[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] &&
+						! grep -Fzxq -- "$mdir" "$scratch/markers"; then
 						mdir_shown=$(mask_controls "$mdir")
 						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2 || exit 2
 						break
 					fi
+					mdir=${mdir%/*}
 				done
 			fi
 			printf 'would be removed: %s\n' "$shown" || exit 2
