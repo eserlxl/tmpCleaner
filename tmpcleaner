@@ -126,11 +126,9 @@ Options:
   --check PATH     Report whether an existing absolute /tmp path would be removed
                    Accepts trailing --exclude-prefix=PATH,
                    --exclude-from0=FILE and --with-sources
-                   Exit 0 if removed, 1 if kept (only), 2 for an error (invalid
-                   path or usage, unreadable config, invalid TMPCLEANER_* value,
-                   missing /proc, a refused cleanup rule, unreadable /tmp usage
-                   in pressure mode, an access-time refusal, a failed in-use
-                   scan, a scratch failure, or a backend failure).
+                   Exit 0 if removed, 1 if kept (only), 2 for any error
+                   (invalid path or usage, configuration, protection, scratch
+                   or backend failure; see the CLI reference).
                    With backend exit 73, checks still judge paths kept by a
                    nested mount or unaffected by directory permission denials.
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and
