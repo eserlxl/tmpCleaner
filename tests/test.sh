@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -4341,6 +4341,42 @@ if [ "$(printf '%s\n' "$breakdown_out" | grep -c '^tmpcleaner: would remove')" -
 	echo "FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes"
 	fail=1
 fi
+# TMPCLEANER_TOP_DEPTH regroups the preview breakdown below a job root; totals stay the same.
+mkdir -p "$dir/jobs/a" "$dir/jobs/b"
+printf 'x' > "$dir/jobs/a/1"
+printf 'x' > "$dir/jobs/a/2"
+printf 'x' > "$dir/jobs/a/3"
+printf '0123456789' > "$dir/jobs/b/1"
+old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/a/3" "$dir/jobs/b/1"
+printf 'd "%s/jobs" - - - amM:12h\n' "$dir" > "$cfg/top-depth.conf"
+# $dir is one component below /tmp, so its job directories sit at depth 3.
+for top_mode in entries bytes; do
+	status=0
+	TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> /dev/null 2> "$cfg/top-depth.base" || status=$?
+	TMPCLEANER_TOP_DEPTH=1 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> /dev/null 2> "$cfg/top-depth.one" || status=$?
+	TMPCLEANER_TOP_DEPTH=3 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+	if [ "$top_mode" = bytes ]; then
+		base_expected=$(printf 'tmpcleaner:   4 (13 bytes) under %s' "$dir")
+		depth_expected=$(printf 'tmpcleaner:   1 (10 bytes) under %s\ntmpcleaner:   3 (3 bytes) under %s' "$dir/jobs/b" "$dir/jobs/a")
+	else
+		base_expected=$(printf 'tmpcleaner:   4 under %s' "$dir")
+		depth_expected=$(printf 'tmpcleaner:   3 under %s\ntmpcleaner:   1 under %s' "$dir/jobs/a" "$dir/jobs/b")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.out" ] ||
+		! cmp -s "$cfg/top-depth.base" "$cfg/top-depth.one" ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.base")" != "$base_expected" ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.err")" != "$depth_expected" ] ||
+		[ "$(grep '^tmpcleaner: would remove' "$cfg/top-depth.err")" != "$(grep '^tmpcleaner: would remove' "$cfg/top-depth.base")" ] ||
+		[ "$(grep -c '^Would remove' "$cfg/top-depth.err")" -ne 4 ] ||
+		[ ! -f "$dir/jobs/a/1" ] || [ ! -f "$dir/jobs/b/1" ]; then
+		echo "FAIL: TMPCLEANER_TOP_DEPTH should regroup the --dry-run breakdown by job directory with unchanged totals (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
+rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.base" "$cfg/top-depth.one" "$cfg/top-depth.out" "$cfg/top-depth.err"
 suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
 suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
@@ -12073,6 +12109,43 @@ for bad_top in bogus 0 1 "bytes${nl}"; do
 	fi
 done
 rm -f "$cfg/summary.err"
+# TMPCLEANER_LIST=top groups by TMPCLEANER_TOP_DEPTH components too; invalid depths stop before cleaning.
+mkdir -p "$dir/jobs/a" "$dir/jobs/b"
+printf 'd "%s/jobs" - - - amM:12h\n' "$dir" > "$cfg/top-depth.conf"
+for bad_depth in 0 6 x 10 "3${nl}"; do
+	printf 'x' > "$dir/jobs/a/1"
+	old "$dir/jobs/a/1"
+	rm -f "$cfg/top-depth.called"
+	status=0
+	shim env CLEAN_SHIM_MARKER=$cfg/top-depth.called TMPCLEANER_LIST=top TMPCLEANER_TOP_DEPTH="$bad_depth" \
+		TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" > "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/top-depth.out" ] || [ -e "$cfg/top-depth.called" ] || [ ! -f "$dir/jobs/a/1" ] ||
+		! grep -q '^tmpcleaner: invalid TMPCLEANER_TOP_DEPTH: ' "$cfg/top-depth.err"; then
+		echo "FAIL: invalid TMPCLEANER_TOP_DEPTH must fail with a config error before cleanup ($bad_depth)"
+		fail=1
+	fi
+done
+for top_mode in entries bytes; do
+	printf 'x' > "$dir/jobs/a/1"
+	printf 'x' > "$dir/jobs/a/2"
+	printf 'x' > "$dir/jobs/a/3"
+	printf '0123456789' > "$dir/jobs/b/1"
+	old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/a/3" "$dir/jobs/b/1"
+	status=0
+	TMPCLEANER_LIST=top TMPCLEANER_TOP_DEPTH=3 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf \
+		sh "$here/tmpcleaner" > "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+	if [ "$top_mode" = bytes ]; then
+		top_depth_expected=$(printf 'tmpcleaner: 4 files and 0 directories disappeared during the run\ntmpcleaner:   1 (10 bytes) under %s\ntmpcleaner:   3 (3 bytes) under %s' "$dir/jobs/b" "$dir/jobs/a")
+	else
+		top_depth_expected=$(printf 'tmpcleaner: 4 files and 0 directories disappeared during the run\ntmpcleaner:   3 under %s\ntmpcleaner:   1 under %s' "$dir/jobs/a" "$dir/jobs/b")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.out" ] || [ "$(cat "$cfg/top-depth.err")" != "$top_depth_expected" ] ||
+		[ -e "$dir/jobs/a/1" ] || [ -e "$dir/jobs/b/1" ] || [ ! -d "$dir/jobs/a" ] || [ ! -d "$dir/jobs/b" ]; then
+		echo "FAIL: TMPCLEANER_LIST=top should group removals by TMPCLEANER_TOP_DEPTH components (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
+rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.called" "$cfg/top-depth.out" "$cfg/top-depth.err"
 top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
 top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
 ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C gawk '
@@ -12338,6 +12411,10 @@ printf '%s\n' "$help_out" | grep -Fq 'Positive integer of at most six digits wit
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_LIST' || {
 	echo "FAIL: help should mention TMPCLEANER_LIST"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_TOP_DEPTH' || {
+	echo "FAIL: help should mention TMPCLEANER_TOP_DEPTH"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_METRICS' || {

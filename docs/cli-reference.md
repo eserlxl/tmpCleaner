@@ -244,7 +244,9 @@ where B estimates the summed apparent size of non-directory entries that would
 be removed. Up to 10 top-level `/tmp` entries follow, ordered by descending count
 then name, as `tmpcleaner:   <count> under <path>`. With `TMPCLEANER_TOP=bytes`
 they are ordered by descending summed apparent bytes and printed as
-`tmpcleaner:   <count> (<B> bytes) under <path>`. Control bytes in `<path>` are
+`tmpcleaner:   <count> (<B> bytes) under <path>`. `TMPCLEANER_TOP_DEPTH=N`
+(`1`-`5`, default `1`) groups by the first N path components below `/tmp`
+instead of the top-level entry. Control bytes in `<path>` are
 printed as `?`. A directory that keeps an entry the preview does not remove is
 announced by the preview but left out of the counts. Run it as root: without
 root, other users' `/proc` entries and root-only directories are omitted, and

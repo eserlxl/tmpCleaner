@@ -215,6 +215,9 @@ Environment variables:
                             paths on stdout (real runs only; default: off)
   TMPCLEANER_TOP            Set to bytes to rank the top-10 breakdowns and
                             --suggest-exclusions by bytes (default: entries)
+  TMPCLEANER_TOP_DEPTH      Group the top-10 breakdowns by the first 1-5 path
+                            components below /tmp (default: 1, the top-level
+                            entry; --suggest-exclusions is unaffected)
   TMPCLEANER_SUMMARY        Set to json for one JSON completion record on stderr
                             per real run, or one preview record per --dry-run
                             (default: prose)
@@ -979,6 +982,9 @@ conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 dropins
 env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul
 env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
+if [ -n "${TMPCLEANER_TOP_DEPTH:-}" ]; then
+	env_value_ok TMPCLEANER_TOP_DEPTH "$TMPCLEANER_TOP_DEPTH" '^[1-5]$'
+fi
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
 	age_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE"
@@ -3714,12 +3720,20 @@ END {
 	if (unverified) printf "%stmpcleaner: %s skipped %d preview line(s) whose path could not be verified against the pre-preview snapshot\n", ENVIRON["WARN_TAG"], mode, unverified > "/dev/stderr"
 }'
 breakdown_awk="$mask_awk"'
-function track(path, size, rest, slash, key) {
+# Group under the first TOP_DEPTH components below /tmp; a shallower path is its own group.
+function track(path, size, rest, slash, key, depth, i) {
 	if (index(path, "/tmp/") != 1) return
 	rest = substr(path, 6)
 	if (rest == "") return
-	slash = index(rest, "/")
-	key = slash ? "/tmp/" substr(rest, 1, slash - 1) : path
+	depth = ENVIRON["TOP_DEPTH"] + 0
+	if (depth < 1) depth = 1
+	key = "/tmp"
+	for (i = 1; i <= depth; i++) {
+		slash = index(rest, "/")
+		if (!slash) { key = path; break }
+		key = key "/" substr(rest, 1, slash - 1)
+		rest = substr(rest, slash + 1)
+	}
 	group[key]++
 	group_bytes[key] += size
 }
@@ -4109,7 +4123,7 @@ case "${1:-}" in
 		# Preview lines are text a crafted name could inflate, so the count is an
 		# estimate, like the --check preview parser.
 		BEFORE=$scratch/before ROOTS_MAP=$scratch/before-roots SIZES=$scratch/sizes PREVIEW_COUNTS=$scratch/preview-counts \
-			TOP=${TMPCLEANER_TOP:-} LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
+			TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
 		BEGIN {
 			RS = "\0"
 			load_roots(ENVIRON["ROOTS_MAP"])
@@ -4266,7 +4280,7 @@ if [ -n "$walk_failure" ]; then
 fi
 # Stage both output streams until the formatter has written the counts and closed its files.
 REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$scratch/before SIZES=$sizes_file \
-	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} LC_ALL=C gawk -v list="$list_mode" "$size_loader_awk$breakdown_awk"'
+	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} LC_ALL=C gawk -v list="$list_mode" "$size_loader_awk$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
 		bytes = 0
