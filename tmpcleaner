@@ -12,10 +12,12 @@ failure=config
 
 has_dry_run=
 with_sources=
+with_reasons=
 for arg do
 	case "$arg" in
 		--dry-run) has_dry_run=1 ;;
 		--with-sources) with_sources=1 ;;
+		--with-reasons) with_reasons=1 ;;
 	esac
 done
 previewing=0
@@ -105,6 +107,10 @@ if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --ch
 	echo "${err_tag}tmpcleaner: --with-sources requires --print-rules or --check" >&2
 	exit 2
 fi
+if [ -n "$with_reasons" ] && [ "${1:-}" != --check0 ]; then
+	echo "${err_tag}tmpcleaner: --with-reasons requires --check0" >&2
+	exit 2
+fi
 
 case "${1:-}" in
 	-h|--help)
@@ -152,8 +158,12 @@ Options:
                    nested mount or unaffected by directory permission denials.
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and
                    print removed\0PATH\0 or kept\0PATH\0 records
-                   Accepts trailing --exclude-prefix=PATH and
-                   --exclude-from0=FILE filters
+                   Accepts trailing --exclude-prefix=PATH,
+                   --exclude-from0=FILE and --with-reasons
+                   (--with-reasons adds a third REASON field: empty for
+                   removed, else in-use, holds-in-use, inside-in-use,
+                   marker, exclude-prefix, exclude-from0, nested-mount,
+                   holds-mount or other; --check0 only)
                    Exit 0 if all removed, 1 if any kept, 2 for an error
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0):
@@ -315,7 +325,7 @@ validate_mode_args() {
 			# relative prefix or a .. component could never select one; . goes too.
 			--prefix=/*)
 				case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;
-			--with-sources|--dry-run) flag=$arg ;;
+			--with-sources|--with-reasons|--dry-run) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0)
 				case "$allowed" in *" standalone "*)
@@ -349,7 +359,7 @@ case "${1:-}" in
 		canonicalize_check ;;
 	--check0)
 		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
-		validate_mode_args '' "$@" ;;
+		validate_mode_args '--with-reasons' "$@" ;;
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
 
@@ -2930,6 +2940,64 @@ active_cleanup_keep_rules() {
 	' "$check_index" "$check_rules" > "$scratch/keep-drivers"
 }
 
+# --check0 --with-reasons: pair each verdict record with the first protection
+# class that --check names for the same path, in --check's order, from the sets
+# this run already loaded. Each in-use and marker path adds its ancestors once,
+# so holds-in-use needs no prefix scan per checked path. A directory that keeps
+# only because it holds an excluded or young entry reports other: --check
+# needs a second preview to tell those apart.
+check0_reasons() {
+	VERDICTS=$scratch/verdicts LC_ALL=C gawk '
+		# Add every strict ancestor of path to set[], stopping at one already there.
+		function add_ancestors(path, set) {
+			while (sub(/\/[^/]*$/, "", path) && !(path in set)) set[path] = 1
+		}
+		function inside(path, set) {
+			while (sub(/\/[^/]*$/, "", path)) if (path in set) return 1
+			return 0
+		}
+		# Every --exclude-from0 entry is also in the excludes list; a path counted
+		# more often there was also given as --exclude-prefix.
+		function exclusion(path, covered, only_from0) {
+			only_from0 = 1
+			do {
+				if (path in excluded) {
+					covered = 1
+					if (excluded[path] > from0[path]) only_from0 = 0
+				}
+			} while (sub(/\/[^/]*$/, "", path))
+			return covered ? (only_from0 ? "exclude-from0" : "exclude-prefix") : ""
+		}
+		BEGIN { RS = "\0"; verdicts = ENVIRON["VERDICTS"] }
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
+		RT != "\0" { failed = 1; exit 2 }
+		FILENAME == ARGV[1] { inuse[$0] = 1; add_ancestors($0, holds_inuse); next }
+		FILENAME == ARGV[2] { markers[$0] = 1; add_ancestors($0, holds_marker); next }
+		FILENAME == ARGV[3] { excluded[$0]++; next }
+		FILENAME == ARGV[4] { from0[$0]++; next }
+		{
+			path = $0
+			if ((getline requested) != 1 || RT != "\0" || (getline entries) != 1 || RT != "\0" ||
+				(getline verdict < verdicts) != 1 || RT != "\0" ||
+				(getline judged < verdicts) != 1 || RT != "\0" || judged != requested) { failed = 1; exit 2 }
+			if (verdict == "removed") reason = ""
+			else if (verdict != "kept") { failed = 1; exit 2 }
+			else if (path in inuse) reason = "in-use"
+			else if (path in holds_inuse) reason = "holds-in-use"
+			else if (inside(path, inuse)) reason = "inside-in-use"
+			else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"
+			else if ((reason = exclusion(path)) != "") ;
+			else if (entries == "nested") reason = "nested-mount"
+			else if (entries == "contains-mount") reason = "holds-mount"
+			else reason = "other"
+			printf "%s%c%s%c%s%c", verdict, 0, requested, 0, reason, 0
+		}
+		END {
+			if (failed || (getline verdict < verdicts) != 0 || close(verdicts) != 0 || fflush() != 0) exit 2
+		}
+	' "$scratch/inuse" "$scratch/markers" "$scratch/excludes" "$scratch/excludes-from0" "$scratch/check-entries"
+}
+
 if [ -n "$check$check0" ]; then
 	generate_rules
 	check_preview "$scratch/rules"
@@ -2947,7 +3015,12 @@ if [ -n "$check$check0" ]; then
 			printf '%s\0%s\0%s\0' "$check" "$requested" "$entries" || check_scratch_failed
 		done < "$check0_targets" > "$scratch/check-entries" || check_scratch_failed
 		judge_check
-		cat "$scratch/verdicts" || exit 2
+		if [ -n "$with_reasons" ]; then
+			check0_reasons > "$scratch/reasons" || check_scratch_failed
+			cat "$scratch/reasons" || exit 2
+		else
+			cat "$scratch/verdicts" || exit 2
+		fi
 		exit "$verdict"
 	fi
 	nested_root=

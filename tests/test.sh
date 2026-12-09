@@ -4670,6 +4670,19 @@ for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --pri
 		fail=1
 	fi
 done
+for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
+	case "$reasons_mode" in
+		clean) set -- ;;
+		--check) set -- --check "$dir/old.txt" ;;
+		*) set -- "$reasons_mode" ;;
+	esac
+	status=0
+	reasons_err=$(MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" "$@" --with-reasons 2>&1) || status=$?
+	if [ "$status" -ne 2 ] || [ "$reasons_err" != 'tmpcleaner: --with-reasons requires --check0' ]; then
+		echo "FAIL: $reasons_mode should reject --with-reasons with exit 2 before config or scratch setup"
+		fail=1
+	fi
+done
 
 argdir=$(mktemp -d "$dir/args.XXXXXX")
 touch "$argdir/old.txt" "$argdir/held.txt"
@@ -6124,6 +6137,68 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	echo "FAIL: --check0 should emit removed/kept records in input order and exit 1 when any path is kept"
 	fail=1
 fi
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" --with-reasons \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'removed\0%s\0\0kept\0%s\0in-use\0kept\0%s\0exclude-prefix\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ] ||
+	[ ! -e "$dir/old.txt" ] || [ ! -e "$dir/open a%b.txt" ] || [ ! -e "$dir/olddir/f" ]; then
+	echo "FAIL: --check0 --with-reasons should add an empty reason to removed records and a reason token to kept ones"
+	fail=1
+fi
+# Every --check0 --with-reasons token must name the class of the reason --check gives the same path.
+mkdir "$dir/reasons-hold" "$dir/reasons-marked"
+touch "$dir/reasons-hold/held" "$dir/reasons-marked/.tmpcleaner-keep" "$dir/reasons-marked/f" \
+	"$dir/reasons-prefix.txt" "$dir/reasons-from0.txt"
+old "$dir/reasons-hold/held" "$dir/reasons-hold" "$dir/reasons-marked/f" "$dir/reasons-marked" \
+	"$dir/reasons-prefix.txt" "$dir/reasons-from0.txt"
+# shellcheck disable=SC2217 # sleep only holds the file open for the in-use scan
+sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
+pids="$pids $reasons_pid"
+waited=0
+until [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ] || [ "$waited" -ge 100 ]; do
+	waited=$((waited + 1))
+	sleep 0.1
+done
+printf '%s\0' "$dir/reasons-from0.txt" > "$cfg/reasons.from0"
+set -- "--exclude-prefix=$dir/reasons-prefix.txt" "--exclude-from0=$cfg/reasons.from0"
+: > "$cfg/reasons.parity"
+for reasons_path in "$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
+	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt"; do
+	status=0
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$reasons_path" "$@" > /dev/null 2> "$cfg/check.err" || status=$?
+	case "$status:$(head -n 1 "$cfg/check.err")" in
+		0:*) verdict=removed reason_class= ;;
+		1:'tmpcleaner: in use by a running process'*) verdict=kept reason_class=in-use ;;
+		1:'tmpcleaner: holds an in-use path: '*) verdict=kept reason_class=holds-in-use ;;
+		1:'tmpcleaner: inside an in-use directory: '*) verdict=kept reason_class=inside-in-use ;;
+		1:'tmpcleaner: kept by a .tmpcleaner-keep marker in '*) verdict=kept reason_class=marker ;;
+		1:'tmpcleaner: kept by an explicit --exclude-prefix') verdict=kept reason_class=exclude-prefix ;;
+		1:'tmpcleaner: kept by an explicit --exclude-from0 entry') verdict=kept reason_class=exclude-from0 ;;
+		1:'tmpcleaner: kept because it is on a nested /tmp mount') verdict=kept reason_class=nested-mount ;;
+		1:*) verdict=kept reason_class=other ;;
+		*) verdict=error reason_class=error ;;
+	esac
+	printf '%s\0%s\0%s\0' "$verdict" "$reasons_path" "$reason_class" >> "$cfg/reasons.parity"
+done
+printf 'removed\0%s\0\0kept\0%s\0in-use\0kept\0%s\0holds-in-use\0kept\0%s\0inside-in-use\0kept\0%s\0marker\0kept\0%s\0exclude-prefix\0kept\0%s\0exclude-from0\0kept\0%s\0other\0' \
+	"$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
+	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt" > "$cfg/check0.expected"
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
+	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 --with-reasons "$@" \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/reasons.parity" ||
+	! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo "FAIL: each --check0 --with-reasons token should match the class of the reason --check names for that path"
+	fail=1
+fi
+kill "$reasons_pid" 2>/dev/null || :
+wait "$reasons_pid" 2>/dev/null || :
+rm -rf "$dir/reasons-hold" "$dir/reasons-marked" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" \
+	"$cfg/reasons.from0" "$cfg/reasons.parity"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \

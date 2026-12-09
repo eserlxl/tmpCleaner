@@ -6,7 +6,7 @@ Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
 
 - `-h`, `--help`: Show help and exit (exits 0 even when configuration is missing).
 - `--print-rules`: Print the configured rules and generated in-use exclusions without deleting anything (`sudo tmpcleaner --print-rules`).
-  Trailing `--exclude-prefix=PATH` and `--exclude-from0=FILE` filters add their `x` exclusions to the printed rules. Arguments other than `--exclude-prefix=PATH`, `--exclude-from0=FILE` and `--with-sources` exit 2 before the configuration is read, and so does `--with-sources` in any mode other than `--print-rules` or `--check`.
+  Trailing `--exclude-prefix=PATH` and `--exclude-from0=FILE` filters add their `x` exclusions to the printed rules. Arguments other than `--exclude-prefix=PATH`, `--exclude-from0=FILE` and `--with-sources` exit 2 before the configuration is read, and so does `--with-sources` in any mode other than `--print-rules` or `--check`, or `--with-reasons` in any mode other than `--check0`.
   Add `--with-sources` (`sudo tmpcleaner --print-rules --with-sources`) to label each configuration file and drop-in, each package file contributing an `x`/`X` exclusion, and the generated exclusions with `# source: ...` comments. Control bytes in source names appear as `?`; the generated block is labeled `# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)`. These comments appear only with `--with-sources`; plain output and real runs are unchanged. `--with-sources` reads the configuration through `systemd-tmpfiles --tldr`, so it needs systemd >= 255; on an older `systemd-tmpfiles` it exits with `tmpcleaner: --with-sources needs systemd-tmpfiles 255 or newer (found N)` before the in-use scan.
   It still runs the in-use scan (without root, files held by other users' processes in `/proc` and markers in root-only directories are left out) and the exclusion-only rule check, but never cleans.
 - `--print-in-use0`: Export unique in-use `/tmp` paths, byte-sorted in the C locale and terminated by NUL, preserving filename bytes. This standalone option rejects every extra argument (exit 2). Run it as root (`sudo tmpcleaner --print-in-use0`): without root, files held by other users' processes and paths under root-only directories are left out and the exit status is still 0 unless `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`, which turns that partial walk into exit 1 as in a real run.
@@ -20,7 +20,7 @@ Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
   The command skips a removal line and warns on stderr if it cannot verify the path against the pre-preview snapshot or if the line could come from a filename containing a carriage return or newline seen before or after the preview. Other verified entries still count toward suggestions.
   Without root, the preview covers readable trees and tolerates `systemd-tmpfiles` exit `73`. The protection scan can miss files held by other users' processes and markers in root-only directories. When the `tmpfiles.d` configuration gives `/tmp` an age, stderr also warns that the distribution's `systemd-tmpfiles-clean.timer` removes older entries, including kept ones. The warning preserves stdout and the exit status. See [Scope](what-gets-deleted.md#scope).
 - `--check PATH`: Report whether an existing absolute `/tmp` path would be removed without deleting anything (`sudo tmpcleaner --check /tmp/my-job/file`). Accepts trailing `--exclude-prefix=PATH`, `--exclude-from0=FILE`, and `--with-sources` (which adds `tmpcleaner: rule source: <label>` on stderr after a `kept by configuration rule:` reason, and names the governing cleanup rule after a `not old enough` reason and before a `would be removed: PATH` verdict, as the reason list below describes). Run as root: without root, other users' `/proc` entries and root-only directories are invisible to the in-use scan, so `--check` can report `would be removed: PATH` (exit 0) for a readable `/tmp` path held open by another user.
-- `--check0`: Judge NUL-terminated `/tmp` paths from standard input in one scan and print `removed\0PATH\0` or `kept\0PATH\0` records without deleting anything (`find /tmp/my-job -print0 | sudo tmpcleaner --check0`). Like `--check`, run as root so other users' `/proc` entries and root-only directories are visible to protection checks.
+- `--check0`: Judge NUL-terminated `/tmp` paths from standard input in one scan and print `removed\0PATH\0` or `kept\0PATH\0` records without deleting anything (`find /tmp/my-job -print0 | sudo tmpcleaner --check0`). Accepts trailing `--exclude-prefix=PATH`, `--exclude-from0=FILE`, and `--with-reasons` (which adds a reason token to each record, as described below). Like `--check`, run as root so other users' `/proc` entries and root-only directories are visible to protection checks.
 - `--dry-run`: Preview what would be removed without deleting anything and print a summary to stderr. See [Previews and cleanup filters](#previews-and-cleanup-filters).
 - `--prefix=PATH`: Limit cleanup to configured rule paths equal to or below PATH; configured `x`/`X` exclusions apply whatever the prefix. See [Previews and cleanup filters](#previews-and-cleanup-filters).
 - `--exclude-prefix=PATH`: Keep PATH and everything below it for this run. See [Previews and cleanup filters](#previews-and-cleanup-filters).
@@ -102,8 +102,26 @@ needed for the check cannot be read.
 with the same rules as `--check` (any invalid path exits 2 naming it, before any
 verdict is printed), runs rule generation and the dry-run preview once, and
 prints `removed\0PATH\0` or `kept\0PATH\0` per input path in input order with
-`PATH` exactly as given. Kept reasons are not printed (use `--check` for one
-path's reason). It requires at least one path on standard input; an empty list
+`PATH` exactly as given. Kept reasons are not printed unless `--with-reasons`
+follows `--check0`. Then each record gains a third field, `VERDICT\0PATH\0REASON\0`:
+`REASON` is empty for `removed`, and for `kept` it is the first of these tokens
+that applies, in the order `--check` picks its reason:
+
+- `in-use`: a running process holds the path.
+- `holds-in-use`: the path is a directory holding an in-use path.
+- `inside-in-use`: the path is below an in-use directory.
+- `marker`: a `.tmpcleaner-keep` marker keeps the path, an ancestor, or a directory below it.
+- `exclude-prefix`: an `--exclude-prefix` covers the path (or an ancestor).
+- `exclude-from0`: only `--exclude-from0` entries cover the path (or an ancestor).
+- `nested-mount`: the path is on a nested `/tmp` mount.
+- `holds-mount`: the path is a directory holding a nested mount.
+- `other`: age, a configuration rule, or an entry below the path that stays
+  (including an excluded descendant, which `--check` judges with a second preview).
+
+The tokens come from the protection sets this run already loaded, so a batch
+costs one scan instead of one `--check` per path; run `--check` on a path to get
+its full reason, holder PIDs or rule. Records without `--with-reasons` are
+unchanged. It requires at least one path on standard input; an empty list
 exits 2 before configuration is read. It exits 0 when every path would be removed,
 1 when at least one is kept, and 2 on any error. Its path, stdin and scratch
 diagnostics name the mode, so they start with `tmpcleaner: --check0 ` where
@@ -274,7 +292,7 @@ aborts before anything is cleaned with the same exit status as
 ## Exit statuses
 
 - **Setup failures shared by every mode**: every mode except `-h`/`--help` exits `1` (`2` for `--check` and `--check0`) before cleaning, previewing or printing anything when setup fails: unreadable or invalid configuration or drop-ins (including rule validation); an invalid `TMPCLEANER_*` value (including invalid `TMPCLEANER_METRICS` path syntax); an invalid absolute `--exclude-prefix`/`--exclude-from0` filter path or file; missing `/proc` (`tmpcleaner: /proc is not available`); unreadable `/tmp` usage in pressure mode (`tmpcleaner: cannot read /tmp usage`); a scratch directory that cannot be created (`tmpcleaner: cannot create a scratch directory`); unreadable or malformed mount information in `/proc/self/mountinfo` or any other failure to apply path protections (`cannot apply path protections`); an access-time refusal (`cannot preserve directory access time`); a failed in-use scan (`cannot scan processes in use`); an incomplete marker walk under `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` (also `cannot apply path protections`); cleanup rules that cannot be generated (`cannot generate cleanup rules`); and an exclusion rule `systemd-tmpfiles` cannot parse (`an exclusion rule failed to parse`). The mode bullets below list only their own statuses.
-- **`-h`, `--help`**: `0` when passed first without `--with-sources` (even when configuration is missing or unreadable); `2` with `--with-sources` or when passed after another option such as `--dry-run --help`.
+- **`-h`, `--help`**: `0` when passed first without `--with-sources` or `--with-reasons` (even when configuration is missing or unreadable); `2` with `--with-sources`, with `--with-reasons`, or when passed after another option such as `--dry-run --help`.
 - **Normal cleanup run**: `0` on success; `1` on any shared setup failure listed first in this section, or on a stale in-use snapshot refused by `TMPCLEANER_MAX_SCAN_AGE` (see [Refuse cleanup with a stale in-use snapshot](configuration.md#refuse-cleanup-with-a-stale-in-use-snapshot)) before cleanup (post-cleanup metrics write failures only warn and preserve the cleanup exit status); `2` on unsupported CLI arguments (including malformed `--exclude-prefix` or `--exclude-from0` syntax); `systemd-tmpfiles`' own non-zero exit status on backend failure (including `73` if run without root and a root-only `/tmp` directory cannot be opened); `129`/`130`/`143` on `SIGHUP`/`SIGINT`/`SIGTERM` (see [Status, logs and metrics](status-and-logs.md)).
 - **`--dry-run`, `--print-removable0` and `TMPCLEANER_PREVIEW=1`** (when `TMPCLEANER_PREVIEW=1` wraps a cleanup run; `-h`, `--help`, `--print-*`, `--suggest-exclusions`, `--check`, and `--check0` keep their own modes and exit statuses): `0` when the preview succeeds; `73` when an unprivileged preview cannot open root-only `/tmp` directories while still summarizing readable entries; other `systemd-tmpfiles` non-zero status on backend failures; `1` on any shared setup failure listed first in this section, and on the version, snapshot and summary failures below; `2` on unsupported CLI arguments.
   These modes preview through `systemd-tmpfiles --dry-run`, which needs systemd >= 256. On an older `systemd-tmpfiles` whose `--version` parses, they return `1` with empty stdout and `tmpcleaner: <mode> needs systemd-tmpfiles 256 or newer (found N)` on stderr before the in-use scan (`--dry-run` also under `TMPCLEANER_PREVIEW=1`); `--check` and `--check0` refuse the same way with `2`. A version that does not parse leaves the decision to the backend.
