@@ -99,7 +99,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_FULL_AGE`: Age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
-- `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run (unset or empty: usual prose; any other value stops before cleaning).
+- `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run, or one JSON preview record per `--dry-run` or `TMPCLEANER_PREVIEW=1` run (unset or empty: usual prose; any other value stops before cleaning).
 - `TMPCLEANER_METRICS`: Absolute path of a `*.prom` file for the `node_exporter` textfile collector (real runs only).
 
 A configuration file other than the installed one can be previewed with
@@ -130,7 +130,11 @@ Preview runs use `systemd-tmpfiles --dry-run`, so they need systemd >= 256.
 
 Read the journal for a few days to see what each run would remove. Each run
 prints a preview notice and the usual `--dry-run` paths and counts, without
-removing anything, writing metrics or emitting a JSON completion record.
+removing anything or writing metrics. With `TMPCLEANER_SUMMARY=json`, it also
+emits one JSON preview record (`"tmpcleaner":"preview"`) carrying the
+would-remove counts instead of a completion record, so a collector can graph
+or alert on them before real deletion is enabled; see the
+[preview record](status-and-logs.md#preview-records).
 Manual runs can use `sudo env TMPCLEANER_PREVIEW=1 tmpcleaner` too.
 Explicit `--dry-run`, help, `--print-*`, `--suggest-exclusions`, `--check` and
 `--check0` keep their existing behavior without an extra notice.
@@ -390,7 +394,9 @@ Environment=TMPCLEANER_LIST=1
 
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance summary with
 one fixed-schema JSON completion record on stderr per real run, including
-failed runs; preview modes emit none. Unset or empty preserves prose output;
+failed runs. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit one preview
+record with their would-remove counts instead, and the other preview modes emit
+none. Unset or empty preserves prose output;
 other values stop the run before cleaning.
 
 For journal collectors, add this service drop-in with

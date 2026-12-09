@@ -16,8 +16,9 @@ and per-entry breakdown:
 tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed
 ```
 
-These runs remove nothing, leave metrics files untouched and emit no JSON
-completion record even with `TMPCLEANER_SUMMARY=json`. Read them with
+These runs remove nothing and leave metrics files untouched. With
+`TMPCLEANER_SUMMARY=json` they emit a [preview record](#preview-records) with
+the would-remove counts instead of a completion record. Read them with
 `journalctl -u tmpcleaner`; see [timer rehearsal](configuration.md#rehearse-timer-runs)
 for the drop-in and how to start normal cleanup afterward.
 
@@ -109,10 +110,11 @@ prefix. Warnings, errors and backend logs may still appear on stderr; collectors
 can select the JSON record by its `tmpcleaner` field. `SIGHUP`, `SIGINT` and
 `SIGTERM` produce exit statuses `129`, `130` and `143`; once the exit handler has
 started, further signals are ignored so the record's status stands. `SIGKILL`
-cannot emit a completion record. Preview modes (`--dry-run`, `--check`, `--check0`,
+cannot emit a completion record. Preview modes emit no completion record,
+including when they fail. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit a
+[preview record](#preview-records) instead; `--check`, `--check0`,
 `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`,
-`--print-removable0`, `--suggest-exclusions`)
-emit no JSON completion record, including when they fail.
+`--print-removable0` and `--suggest-exclusions` emit no JSON record.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
 statuses unchanged. Any value other than `json` or empty stops the run before
@@ -325,3 +327,29 @@ OnUnitActiveSec=1h
 
 A run that takes longer than ten minutes is stopped and logged as failed; the
 next timer run starts normally.
+
+## Preview records
+
+With `TMPCLEANER_SUMMARY=json`, a `--dry-run` run, explicit or from
+`TMPCLEANER_PREVIEW=1`, prints the usual prose preview and then exactly one JSON
+preview record on stderr, including when it fails:
+
+```json
+{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":3,"would_remove_directories":2,"would_remove_bytes":4096,"counts_available":true}
+```
+
+The schema is fixed: `tmpcleaner` is always `"preview"`, so collectors that
+select records by this field keep previews apart from `"run"` records.
+`exit_status` and `failure` follow the completion record: `failure` is `null`
+on success, `"backend"` when `systemd-tmpfiles --clean --dry-run` returned
+non-zero, and otherwise one of the same fixed strings. `would_remove_files`,
+`would_remove_directories` and `would_remove_bytes` are the non-negative
+integers of the `tmpcleaner: would remove N files and M directories (about B
+bytes)` line, estimates read from the backend's preview. `counts_available` is
+`true` when that summary was computed and the run exited `0`, or exited `73`
+because the backend could not open some directories; the counts then cover
+only what the backend could preview. Every other failure, including a summary
+that cannot be computed, uses `false` and zero counts.
+
+A preview record never accompanies a `"run"` record, and previews still write no
+metrics. Usage errors stop before the preview mode is known and emit no record.

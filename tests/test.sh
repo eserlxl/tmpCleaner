@@ -3675,17 +3675,34 @@ fi
 }
 [ "$fail" = 0 ] || exit 1
 
-# The service's argument-free invocation can rehearse through its environment.
+# Print the "preview" JSON record that matches the prose summary in $1, with exit
+# status $2 and failure $3; print nothing unless $1 holds exactly one prose summary.
+expected_preview_record() {
+	LC_ALL=C gawk -v status="$2" -v failure="$3" '
+		match($0, /^tmpcleaner: would remove ([0-9]+) files and ([0-9]+) directories \(about ([0-9]+) bytes\)$/, m) {
+			n++; files = m[1]; directories = m[2]; bytes = m[3]
+		}
+		END {
+			if (n == 1)
+				printf "{\"tmpcleaner\":\"preview\",\"exit_status\":%d,\"failure\":%s,\"would_remove_files\":%s,\"would_remove_directories\":%s,\"would_remove_bytes\":%s,\"counts_available\":true}\n", status, failure, files, directories, bytes
+		}
+	' "$1"
+}
+
+# The service's argument-free invocation can rehearse through its environment,
+# and its JSON record carries the would-remove counts of the prose summary.
 status=0
 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
+preview_record=$(expected_preview_record "$cfg/preview.err" 0 null)
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
 	! grep -Fxq 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' "$cfg/preview.err" ||
 	[ "$(grep -Fc 'tmpcleaner: TMPCLEANER_PREVIEW=1:' "$cfg/preview.err")" -ne 1 ] ||
 	! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err" ||
-	! grep -q '^tmpcleaner: would remove [0-9]' "$cfg/preview.err" ||
-	grep -q '^[{]' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
-	echo 'FAIL: environment preview must announce dry-run without removals, metrics or JSON'
+	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files' "$cfg/preview.err" ||
+	[ -z "$preview_record" ] || [ "$(grep '^[{]' "$cfg/preview.err")" != "$preview_record" ] ||
+	[ -s "$cfg/preview.out" ]; then
+	echo 'FAIL: environment preview must announce dry-run without removals or metrics, and print one preview record matching the summary'
 	fail=1
 fi
 status=0
@@ -3703,8 +3720,8 @@ TMPCLEANER_PREVIEW=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run \
 	>"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] ||
 	grep -Fq 'TMPCLEANER_PREVIEW=1:' "$cfg/preview.err" ||
-	! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err"; then
-	echo 'FAIL: environment preview must leave an explicit --dry-run unchanged'
+	! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err" || grep -q '^[{]' "$cfg/preview.err"; then
+	echo 'FAIL: environment preview must leave an explicit --dry-run unchanged, without JSON unless requested'
 	fail=1
 fi
 rm -f "$cfg/preview.prom"
@@ -3721,32 +3738,44 @@ for fail_preview_mode in dry preview; do
 			;;
 	esac
 	if [ "$status" -ne 65 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
-		grep -Fq 'would remove' "$cfg/preview.err" || grep -q '^[{]' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
-		echo "FAIL: non-73 backend failure in $fail_preview_mode must propagate status without a zero-removal summary, JSON, or metrics"
+		grep -Fq 'would remove' "$cfg/preview.err" || [ -s "$cfg/preview.out" ] ||
+		[ "$(grep '^[{]' "$cfg/preview.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false}' ]; then
+		echo "FAIL: non-73 backend failure in $fail_preview_mode must propagate status without a zero-removal summary or metrics, and print a backend preview record without counts"
 		fail=1
 	fi
 done
-status=0
-CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
-	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
-if [ "$status" -ne 73 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
-	! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err" ||
-	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories' "$cfg/preview.err" ||
-	grep -q '^[{]' "$cfg/preview.err" || [ -s "$cfg/preview.out" ]; then
-	echo 'FAIL: backend status 73 in TMPCLEANER_PREVIEW=1 must preserve partial removal summary, exit 73, and suppress JSON and metrics'
-	fail=1
-fi
+for partial_preview_mode in dry preview; do
+	status=0
+	case "$partial_preview_mode" in
+		dry)
+			CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+				TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
+			;;
+		preview)
+			CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+				TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
+			;;
+	esac
+	preview_record=$(expected_preview_record "$cfg/preview.err" 73 '"backend"')
+	if [ "$status" -ne 73 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
+		! grep -Fq "Would remove \"$dir/old.txt\"" "$cfg/preview.err" ||
+		! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories' "$cfg/preview.err" ||
+		[ -z "$preview_record" ] || [ "$(grep '^[{]' "$cfg/preview.err")" != "$preview_record" ] || [ -s "$cfg/preview.out" ]; then
+		echo "FAIL: backend status 73 in $partial_preview_mode must keep the partial removal summary, exit 73, write no metrics, and report the counts in a backend preview record"
+		fail=1
+	fi
+done
 for preview_path in "$dir/old.txt" "$dir/new.txt"; do
 	status=0
-	check_out=$(TMPCLEANER_PREVIEW=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$preview_path" \
+	check_out=$(TMPCLEANER_PREVIEW=1 TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$preview_path" \
 		2>"$cfg/preview.err") || status=$?
 	expected_status=0 expected_out="would be removed: $preview_path"
 	if [ "$preview_path" = "$dir/new.txt" ]; then
 		expected_status=1 expected_out="kept: $preview_path"
 	fi
 	if [ "$status" -ne "$expected_status" ] || [ "$check_out" != "$expected_out" ] ||
-		[ ! -e "$preview_path" ] || grep -Fq 'TMPCLEANER_PREVIEW=1:' "$cfg/preview.err"; then
-		echo 'FAIL: environment preview must preserve --check verdicts and exit statuses'
+		[ ! -e "$preview_path" ] || grep -Fq 'TMPCLEANER_PREVIEW=1:' "$cfg/preview.err" || grep -q '^[{]' "$cfg/preview.err"; then
+		echo 'FAIL: environment preview must preserve --check verdicts and exit statuses, without a JSON record'
 		fail=1
 	fi
 done
@@ -4062,6 +4091,30 @@ for dry_fail_kind in before-dir before-trunc sizes-dir sizes-trunc; do
 			! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
 			[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
 			echo "FAIL: --dry-run must fail closed with one diagnostic and no summary on loader error ($dry_fail_kind, $dry_fail_mode)"
+			fail=1
+		fi
+	done
+done
+# A preview whose summary fails reports a generic failure without counts, even
+# after a backend status 73 that would otherwise keep them.
+for dry_fail_status in 0 73; do
+	for dry_fail_mode in --dry-run TMPCLEANER_PREVIEW=1; do
+		set --
+		dry_fail_preview=1
+		if [ "$dry_fail_mode" = --dry-run ]; then
+			set -- --dry-run
+			dry_fail_preview=
+		fi
+		status=0
+		AWK_SHIM_SIZES=$cfg CLEAN_SHIM_POST_STATUS=$dry_fail_status TMPCLEANER_SUMMARY=json \
+			TMPCLEANER_PREVIEW=$dry_fail_preview TMPCLEANER_CONF=$cfg/dry-size.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
+			grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
+			! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
+			[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false}' ] ||
+			[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
+			echo "FAIL: a failed --dry-run summary must print an error preview record without counts (backend $dry_fail_status, $dry_fail_mode)"
 			fail=1
 		fi
 	done
@@ -11380,7 +11433,13 @@ for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-hol
 			echo "FAIL: JSON summary preview must exit $expected_status ($mode, status $status)"
 			fail=1
 		fi
-		if grep -q '^{"tmpcleaner":' "$cfg/summary.err" || [ ! -e "$summary_root/old" ]; then
+		# Only --dry-run prints a record, and it is a "preview" record, never a "run" one.
+		if grep -q '^{"tmpcleaner":"run"' "$cfg/summary.err" || [ ! -e "$summary_root/old" ] ||
+			if [ "$mode" = --dry-run ]; then
+				[ "$(grep -c '^{"tmpcleaner":"preview"' "$cfg/summary.err")" != 1 ]
+			else
+				grep -q '^{"tmpcleaner":' "$cfg/summary.err"
+			fi; then
 			echo "FAIL: previews must not emit a JSON completion record or clean ($mode $summary_failure, status $status)"
 			fail=1
 		fi
