@@ -11936,6 +11936,60 @@ for top_mode in '' entries; do
 		fail=1
 	fi
 done
+# With JSON summaries the prose line is dropped, the breakdown stays and the
+# single completion record follows it; every group fits in ten lines, so the
+# breakdown sums to the record's counts.
+top_json_record='{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":4,"removed_directories":1,"removed_bytes":1030,"counts_available":true}'
+for top_mode in unset bytes; do
+	mkdir -p "$dir/top/sub"
+	printf '0123456789' > "$dir/top/1"
+	printf '0123456789' > "$dir/top/2"
+	printf '0123456789' > "$dir/top/sub/3"
+	head -c 1000 /dev/zero > "$ctrl_top/big"
+	old "$dir/top/1" "$dir/top/2" "$dir/top/sub/3" "$dir/top/sub" "$dir/top" "$ctrl_top/big" "$ctrl_top"
+	status=0
+	if [ "$top_mode" = unset ]; then
+		TMPCLEANER_LIST=top TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
+			> "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+		top_json_expected=$(printf 'tmpcleaner:   4 under %s\ntmpcleaner:   1 under %s\n%s' "$dir" "$ctrl_masked" "$top_json_record")
+	else
+		TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
+			> "$cfg/top.out" 2> "$cfg/top.err" || status=$?
+		top_json_expected=$(printf 'tmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s\n%s' "$ctrl_masked" "$dir" "$top_json_record")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top.out" ] || [ -e "$ctrl_top/big" ] || [ -e "$dir/top/sub" ] ||
+		grep -q 'disappeared during the run' "$cfg/top.err" ||
+		[ "$(cat "$cfg/top.err")" != "$top_json_expected" ]; then
+		echo "FAIL: TMPCLEANER_LIST=top with TMPCLEANER_SUMMARY=json (TMPCLEANER_TOP=$top_mode) should print the breakdown before the single JSON record and no prose summary"
+		fail=1
+	fi
+	if ! LC_ALL=C gawk -v by_bytes="$([ "$top_mode" = bytes ] && echo 1)" '
+		/^[{]/ {
+			records++
+			if (top_lines == 0) bad = 1
+			if (!match($0, /"removed_files":([0-9]+),"removed_directories":([0-9]+),"removed_bytes":([0-9]+),/, m)) bad = 1
+			files = m[1] + 0; directories = m[2] + 0; bytes = m[3] + 0
+			next
+		}
+		/^tmpcleaner:   [0-9]+ / {
+			if (records) bad = 1
+			top_lines++
+			split($0, f, " ")
+			entries += f[2]
+			if (by_bytes) {
+				if (!match($0, /^tmpcleaner:   [0-9]+ [(]([0-9]+) bytes[)] under /, b)) bad = 1
+				sum_bytes += b[1]
+			}
+		}
+		END {
+			if (records != 1 || bad || entries != files + directories) exit 1
+			if (by_bytes && sum_bytes != bytes) exit 1
+		}
+	' "$cfg/top.err"; then
+		echo "FAIL: TMPCLEANER_LIST=top breakdown under TMPCLEANER_SUMMARY=json should precede the record and sum to its counts (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
 rm -rf "$dir/top" "$ctrl_top" "$cfg/top.conf" "$cfg/top.out" "$cfg/top.err"
 ctrl_top=
 # Eleven top-level groups: 01 ties 02 and 03 on bytes with a lower count, 02 and
