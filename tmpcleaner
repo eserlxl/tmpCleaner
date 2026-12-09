@@ -218,6 +218,9 @@ Environment variables:
   TMPCLEANER_TOP_DEPTH      Group the top-10 breakdowns by the first 1-5 path
                             components below /tmp (default: 1, the top-level
                             entry; --suggest-exclusions is unaffected)
+  TMPCLEANER_TOP_GROUP      Set to owner to group the top-10 breakdowns by
+                            owning user instead of by path (default: path;
+                            --suggest-exclusions is unaffected)
   TMPCLEANER_SUMMARY        Set to json for one JSON completion record on stderr
                             per real run, or one preview record per --dry-run
                             (default: prose)
@@ -985,6 +988,7 @@ env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-
 if [ -n "${TMPCLEANER_TOP_DEPTH:-}" ]; then
 	env_value_ok TMPCLEANER_TOP_DEPTH "$TMPCLEANER_TOP_DEPTH" '^[1-5]$'
 fi
+env_choice TMPCLEANER_TOP_GROUP 'expected path, owner or empty' "${TMPCLEANER_TOP_GROUP:-}" '' path owner
 # Check the user's own value before pressure mode may replace it.
 if [ "${TMPCLEANER_AGE+x}" ]; then
 	age_value_ok TMPCLEANER_AGE "$TMPCLEANER_AGE"
@@ -3720,11 +3724,29 @@ END {
 	if (unverified) printf "%stmpcleaner: %s skipped %d preview line(s) whose path could not be verified against the pre-preview snapshot\n", ENVIRON["WARN_TAG"], mode, unverified > "/dev/stderr"
 }'
 breakdown_awk="$mask_awk"'
+# Key each owner snapshot record (owner and pathname as two NUL records) by both its walked
+# and its stable pathname, like load_sizes.
+function load_owners(file, owner, path, got) {
+	while ((got = (getline owner < file)) > 0) {
+		if (RT != "\0" || (getline path < file) != 1 || RT != "\0") { failed = 1; exit 1 }
+		owners[path] = owner
+		owners[stable_path(path)] = owner
+	}
+	if (got < 0 || close(file) != 0) { failed = 1; exit 1 }
+}
 # Group under the first TOP_DEPTH components below /tmp; a shallower path is its own group.
+# With GROUP=owner, group by the owner the snapshot recorded instead ("o" owner, or "u" when
+# the snapshot has no record of the path).
 function track(path, size, rest, slash, key, depth, i) {
 	if (index(path, "/tmp/") != 1) return
 	rest = substr(path, 6)
 	if (rest == "") return
+	if (ENVIRON["GROUP"] == "owner") {
+		key = (path in owners) ? "o" owners[path] : "u"
+		group[key]++
+		group_bytes[key] += size
+		return
+	}
 	depth = ENVIRON["TOP_DEPTH"] + 0
 	if (depth < 1) depth = 1
 	key = "/tmp"
@@ -3748,11 +3770,13 @@ function print_top(output, i, best, g, shown, by_bytes) {
 			} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g
 		}
 		if (best == "") break
-		shown = masked(best)
+		if (ENVIRON["GROUP"] != "owner") shown = "under " masked(best)
+		else if (best == "u") shown = "with an unknown owner"
+		else shown = "owned by " masked(substr(best, 2))
 		if (by_bytes)
-			printf "tmpcleaner:   %d (%.0f bytes) under %s\n", group[best], group_bytes[best], shown > output
+			printf "tmpcleaner:   %d (%.0f bytes) %s\n", group[best], group_bytes[best], shown > output
 		else
-			printf "tmpcleaner:   %d under %s\n", group[best], shown > output
+			printf "tmpcleaner:   %d %s\n", group[best], shown > output
 		delete group[best]
 		delete group_bytes[best]
 	}
@@ -3810,7 +3834,7 @@ parent_mappings_unchanged() {
 		}'
 }
 snapshot() {
-	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-} snapshot_map=${4:-}
+	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-} snapshot_map=${4:-} snapshot_owners=${5:-}
 	snapshot_format='%y %p\0' snapshot_key=1
 	if [ -n "$snapshot_paths" ]; then
 		# Keep one before record per pathname, in the same order as comm.
@@ -3823,6 +3847,7 @@ snapshot() {
 	{
 		[ -z "$snapshot_sizes" ] || : > "$snapshot_sizes" || exit 1
 		[ -z "$snapshot_map" ] || : > "$snapshot_map" || exit 1
+		[ -z "$snapshot_owners" ] || : > "$snapshot_owners" || exit 1
 		walk_state=complete
 		while IFS= read -r encoded_root; do
 			root=$(printf '%b.' "$encoded_root") || exit 1
@@ -3886,6 +3911,11 @@ snapshot() {
 				: > "$scratch/root-sizes" || exit 1
 				set -- "$@" -fprintf "$scratch/root-sizes" '%s %y %p\0'
 			fi
+			if [ -n "$snapshot_owners" ]; then
+				# Owner and pathname go in separate records, so no owner name can shift the split.
+				: > "$scratch/root-owners" || exit 1
+				set -- "$@" -fprintf "$scratch/root-owners" '%u\0%p\0'
+			fi
 			# Only a preview needs a record for the mount that blocks its parents.
 			[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
 			walk_command env LC_ALL=C find "$walk_root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
@@ -3893,6 +3923,9 @@ snapshot() {
 			}
 			if [ -n "$snapshot_sizes" ]; then
 				cat "$scratch/root-sizes" >> "$snapshot_sizes" || exit 1
+			fi
+			if [ -n "$snapshot_owners" ]; then
+				cat "$scratch/root-owners" >> "$snapshot_owners" || exit 1
 			fi
 		done < "$scratch/roots" || exit 1
 		printf '%s\n' "$walk_state" > "$scratch/snapshot-status"
@@ -3904,9 +3937,9 @@ snapshot() {
 }
 preview_snapshot() {
 	# $1 mode, $2 before or after the preview, $3 output, $4 sizes file, $5 parent map,
-	# $6 the failure line when the after snapshot's parents cannot be compared.
+	# $6 the failure line when the after snapshot's parents cannot be compared, $7 owners file.
 	# Only the first snapshot reads the root list.
-	if { [ "$2" = before ] && ! snapshot_roots; } || ! snapshot "$3" "$4" '' "$5"; then
+	if { [ "$2" = before ] && ! snapshot_roots; } || ! snapshot "$3" "$4" '' "$5" "${7:-}"; then
 		printf '%s\n' "${err_tag}tmpcleaner: $1 cannot snapshot the cleanup trees" >&2
 		exit "$errstatus"
 	fi
@@ -4093,7 +4126,9 @@ case "${1:-}" in
 			# Forward backend stdout as diagnostics. Only its stderr supplies removal records.
 			parsed_tmpfiles --clean --dry-run "$@" - < "$scratch/rules" >&2 2> "$scratch/stderr" || status=$?
 		else
-			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots"
+			owners_file=''
+			[ "${TMPCLEANER_TOP_GROUP:-}" != owner ] || owners_file=$scratch/owners
+			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots" '' "$owners_file"
 			parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 		fi
 		cat "$scratch/stderr" >&2
@@ -4123,7 +4158,7 @@ case "${1:-}" in
 		# Preview lines are text a crafted name could inflate, so the count is an
 		# estimate, like the --check preview parser.
 		BEFORE=$scratch/before ROOTS_MAP=$scratch/before-roots SIZES=$scratch/sizes PREVIEW_COUNTS=$scratch/preview-counts \
-			TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
+			OWNERS=$owners_file TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} GROUP=${TMPCLEANER_TOP_GROUP:-} LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
 		BEGIN {
 			RS = "\0"
 			load_roots(ENVIRON["ROOTS_MAP"])
@@ -4134,6 +4169,7 @@ case "${1:-}" in
 			}
 			if (got < 0 || close(before_file) != 0) { failed = 1; exit 1 }
 			load_sizes(ENVIRON["SIZES"])
+			if (ENVIRON["OWNERS"] != "") load_owners(ENVIRON["OWNERS"])
 			RS = "\n"
 		}
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
@@ -4218,6 +4254,10 @@ if [ -n "${TMPCLEANER_METRICS:-}" ] || [ "${TMPCLEANER_SUMMARY:-}" = json ] ||
 	{ [ "${TMPCLEANER_LIST:-}" = top ] && [ "${TMPCLEANER_TOP:-}" = bytes ]; }; then
 	sizes_file=$scratch/sizes
 fi
+owners_file=''
+if [ "${TMPCLEANER_LIST:-}" = top ] && [ "${TMPCLEANER_TOP_GROUP:-}" = owner ]; then
+	owners_file=$scratch/owners
+fi
 # Count what the run removes by comparing NUL-separated snapshots taken
 # before and after it. Names are never parsed out of systemd-tmpfiles' text,
 # where a crafted name could forge or hide a record; the run itself logs
@@ -4225,7 +4265,7 @@ fi
 # count too. Scratch files sit in one private directory (mode 0700, random
 # name) that the rules exclude and the snapshots skip.
 before_walk=failed
-if snapshot_roots && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths" "$scratch/before-roots"; then
+if snapshot_roots && snapshot "$scratch/before" "$sizes_file" "$scratch/before-paths" "$scratch/before-roots" "$owners_file"; then
 	before_walk=$walk_state
 fi
 
@@ -4280,7 +4320,8 @@ if [ -n "$walk_failure" ]; then
 fi
 # Stage both output streams until the formatter has written the counts and closed its files.
 REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$scratch/before SIZES=$sizes_file \
-	SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} LC_ALL=C gawk -v list="$list_mode" "$size_loader_awk$breakdown_awk"'
+	OWNERS=$owners_file SUMMARY=${TMPCLEANER_SUMMARY:-} TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} \
+	GROUP=${TMPCLEANER_TOP_GROUP:-} LC_ALL=C gawk -v list="$list_mode" "$size_loader_awk$breakdown_awk"'
 	BEGIN {
 		RS = "\0"
 		bytes = 0
@@ -4289,6 +4330,7 @@ REPORT=$scratch/report COUNTS=$scratch/counts COUNTS_NOTE=$counts_note BEFORE=$s
 		printf "" > report
 		sizes_file = ENVIRON["SIZES"]
 		if (sizes_file != "") load_sizes(sizes_file)
+		if (ENVIRON["OWNERS"] != "") load_owners(ENVIRON["OWNERS"])
 		for (i = 1; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\x%02x", i)
 		escapes[sprintf("%c", 127)] = "\\x7f"
 		escapes[sprintf("%c", 92)] = "\\x5c"

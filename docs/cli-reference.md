@@ -246,8 +246,12 @@ then name, as `tmpcleaner:   <count> under <path>`. With `TMPCLEANER_TOP=bytes`
 they are ordered by descending summed apparent bytes and printed as
 `tmpcleaner:   <count> (<B> bytes) under <path>`. `TMPCLEANER_TOP_DEPTH=N`
 (`1`-`5`, default `1`) groups by the first N path components below `/tmp`
-instead of the top-level entry. Control bytes in `<path>` are
-printed as `?`. A directory that keeps an entry the preview does not remove is
+instead of the top-level entry. `TMPCLEANER_TOP_GROUP=owner` groups by the
+user that owned each entry in the pre-preview snapshot instead, printed as
+`tmpcleaner:   <count> owned by <user>` (or `<count> (<B> bytes) owned by <user>`;
+`<user>` is a numeric ID when it has no name, and an entry missing from the
+snapshot counts as `<count> with an unknown owner`). Control bytes in `<path>`
+and `<user>` are printed as `?`. A directory that keeps an entry the preview does not remove is
 announced by the preview but left out of the counts. Run it as root: without
 root, other users' `/proc` entries and root-only directories are omitted, and
 `--dry-run` exits `73` if any directory cannot be opened.

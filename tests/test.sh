@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -4379,6 +4379,39 @@ for top_mode in entries bytes; do
 	fi
 done
 rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.base" "$cfg/top-depth.one" "$cfg/top-depth.out" "$cfg/top-depth.err"
+# TMPCLEANER_TOP_GROUP=owner groups the preview breakdown by owning user; totals and JSON stay the same.
+owner_name=$(id -un)
+mkdir -p "$dir/jobs/a" "$dir/jobs/b"
+printf 'x' > "$dir/jobs/a/1"
+printf 'x' > "$dir/jobs/a/2"
+printf '0123456789' > "$dir/jobs/b/1"
+old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/b/1" "$dir/jobs/a" "$dir/jobs/b"
+printf 'd "%s/jobs" - - - amM:12h\n' "$dir" > "$cfg/top-group.conf"
+for top_mode in entries bytes; do
+	status=0
+	TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf sh "$here/tmpcleaner" --dry-run \
+		> /dev/null 2> "$cfg/top-group.base" || status=$?
+	TMPCLEANER_TOP_GROUP=owner TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf \
+		sh "$here/tmpcleaner" --dry-run > "$cfg/top-group.out" 2> "$cfg/top-group.err" || status=$?
+	group_summary=$(grep '^tmpcleaner: would remove' "$cfg/top-group.err")
+	group_n=$(printf '%s\n' "$group_summary" | sed -n 's/^tmpcleaner: would remove \([0-9]*\) files and \([0-9]*\) directories .*/\1 \2/p' |
+		gawk '{ print $1 + $2 }')
+	if [ "$top_mode" = bytes ]; then
+		group_expected=$(printf 'tmpcleaner:   %s (12 bytes) owned by %s' "$group_n" "$owner_name")
+	else
+		group_expected=$(printf 'tmpcleaner:   %s owned by %s' "$group_n" "$owner_name")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-group.out" ] || [ "${group_n:-0}" -lt 3 ] ||
+		[ "$group_summary" != "$(grep '^tmpcleaner: would remove' "$cfg/top-group.base")" ] ||
+		[ "$(grep '^[{]' "$cfg/top-group.err")" != "$(grep '^[{]' "$cfg/top-group.base")" ] ||
+		[ "$(grep -c '^[{]' "$cfg/top-group.err")" -ne 1 ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-group.err")" != "$group_expected" ] ||
+		[ ! -f "$dir/jobs/a/1" ] || [ ! -f "$dir/jobs/b/1" ]; then
+		echo "FAIL: TMPCLEANER_TOP_GROUP=owner should group the --dry-run breakdown by owner with unchanged totals (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+done
+rm -rf "$dir/jobs" "$cfg/top-group.conf" "$cfg/top-group.base" "$cfg/top-group.out" "$cfg/top-group.err"
 suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
 suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
@@ -12148,6 +12181,59 @@ for top_mode in entries bytes; do
 	fi
 done
 rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.called" "$cfg/top-depth.out" "$cfg/top-depth.err"
+# TMPCLEANER_LIST=top groups by owner under TMPCLEANER_TOP_GROUP=owner; invalid values stop before cleaning.
+owner_name=$(id -un)
+mkdir -p "$dir/jobs/a" "$dir/jobs/b"
+printf 'd "%s/jobs" - - - amM:12h\n' "$dir" > "$cfg/top-group.conf"
+for bad_group in bogus OWNER user "owner${nl}"; do
+	printf 'x' > "$dir/jobs/a/1"
+	old "$dir/jobs/a/1"
+	rm -f "$cfg/top-group.called"
+	status=0
+	shim env CLEAN_SHIM_MARKER=$cfg/top-group.called TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP="$bad_group" \
+		TMPCLEANER_CONF=$cfg/top-group.conf sh "$here/tmpcleaner" > "$cfg/top-group.out" 2> "$cfg/top-group.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/top-group.out" ] || [ -e "$cfg/top-group.called" ] || [ ! -f "$dir/jobs/a/1" ] ||
+		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_TOP_GROUP (expected path, owner or empty)' "$cfg/top-group.err"; then
+		echo "FAIL: invalid TMPCLEANER_TOP_GROUP must fail with a config error before cleanup ($bad_group)"
+		fail=1
+	fi
+done
+for top_mode in entries bytes; do
+	for summary_mode in '' json; do
+		for group_mode in '' owner; do
+			printf 'x' > "$dir/jobs/a/1"
+			printf 'x' > "$dir/jobs/a/2"
+			printf '0123456789' > "$dir/jobs/b/1"
+			old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/b/1"
+			status=0
+			shim env TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=$group_mode TMPCLEANER_SUMMARY=$summary_mode \
+				TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf \
+				sh "$here/tmpcleaner" > "$cfg/top-group.out" 2> "$cfg/top-group.err${group_mode:+.owner}" || status=$?
+			if [ "$status" -ne 0 ] || [ -s "$cfg/top-group.out" ] || [ -e "$dir/jobs/a/1" ] || [ -e "$dir/jobs/b/1" ]; then
+				echo "FAIL: TMPCLEANER_LIST=top runs for the TMPCLEANER_TOP_GROUP check should succeed (TMPCLEANER_TOP=$top_mode, TMPCLEANER_TOP_GROUP=$group_mode)"
+				fail=1
+			fi
+		done
+		if [ "$top_mode" = bytes ]; then
+			group_expected=$(printf 'tmpcleaner:   3 (12 bytes) owned by %s' "$owner_name")
+		else
+			group_expected=$(printf 'tmpcleaner:   3 owned by %s' "$owner_name")
+		fi
+		if [ "$summary_mode" = json ]; then
+			summary_pattern='^[{]'
+		else
+			summary_pattern='^tmpcleaner: [0-9]* files and [0-9]* directories disappeared'
+		fi
+		if [ "$(grep -c "$summary_pattern" "$cfg/top-group.err.owner")" -ne 1 ] ||
+			[ "$(grep "$summary_pattern" "$cfg/top-group.err.owner")" != "$(grep "$summary_pattern" "$cfg/top-group.err")" ] ||
+			! grep -q '^tmpcleaner:   3 .*under ' "$cfg/top-group.err" ||
+			[ "$(grep '^tmpcleaner:   ' "$cfg/top-group.err.owner")" != "$group_expected" ]; then
+			echo "FAIL: TMPCLEANER_LIST=top should group removals by owner with unchanged counts under TMPCLEANER_TOP_GROUP=owner (TMPCLEANER_TOP=$top_mode, TMPCLEANER_SUMMARY=$summary_mode)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$dir/jobs" "$cfg/top-group.conf" "$cfg/top-group.called" "$cfg/top-group.out" "$cfg/top-group.err" "$cfg/top-group.err.owner"
 top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
 top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
 ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C gawk '
@@ -12413,6 +12499,10 @@ printf '%s\n' "$help_out" | grep -Fq 'Positive integer of at most six digits wit
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_LIST' || {
 	echo "FAIL: help should mention TMPCLEANER_LIST"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_TOP_GROUP' || {
+	echo "FAIL: help should mention TMPCLEANER_TOP_GROUP"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_TOP_DEPTH' || {
