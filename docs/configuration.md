@@ -352,12 +352,9 @@ stops the run before cleaning.
 Listings and counts cover every supported age-cleanup rule type, including
 removed roots; overlapping configured roots do not duplicate paths. See
 [counting and metrics](status-and-logs.md) for details.
-Set `TMPCLEANER_LIST=nul` to export the same observed disappearances as exact
-path bytes followed by NUL on stdout, without type prefixes. Each path appears
-once, including directories; ordering is unspecified. Summary and backend
-output go to stderr. Check the exit status: a failed backend can still remove
-paths and produce records, and another process's deletions can also appear.
-Preview modes keep their usual output and do not export removals.
+Set `TMPCLEANER_LIST=nul` to export the same observed disappearances as raw
+NUL-terminated paths on stdout instead; see
+[status and logs](status-and-logs.md) for its format and caveats.
 Unset or empty leaves the usual output unchanged (default: off); values other than `1`, `top` or `nul` stop
 the run before cleaning.
 
@@ -371,22 +368,9 @@ Environment=TMPCLEANER_LIST=1
 ## Emit JSON completion records
 
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance summary with
-one fixed-schema JSON line on stderr per real run, including failed runs:
-
-```json
-{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true}
-```
-
-`tmpcleaner` is always `"run"`; `exit_status`, `removed_files`,
-`removed_directories` and `removed_bytes` are integers, and
-`counts_available` is a boolean. `failure` is `null` on success, otherwise one
-of `"config"`, `"protection"`, `"stale-snapshot"`, `"backend"`, `"signal"` or
-`"error"`; see the [failure categories](status-and-logs.md) for their meanings.
-Failed runs use zero counts and `counts_available:false`, including failures
-before cleanup and backend failures after partial deletion. Successful runs
-with unavailable counts also use zeros and `false`; measured zero removals
-use `true`. Exit statuses stay unchanged. All preview modes emit no completion
-record. Unset or empty preserves prose output; other values stop before cleaning.
+one fixed-schema JSON completion record on stderr per real run, including
+failed runs; preview modes emit none. Unset or empty preserves prose output;
+other values stop the run before cleaning.
 
 For journal collectors, add this service drop-in with
 `sudo systemctl edit tmpcleaner.service`:
@@ -396,5 +380,5 @@ For journal collectors, add this service drop-in with
 Environment=TMPCLEANER_SUMMARY=json
 ```
 
-No collector-directory write access is needed. See
-[status and logs](status-and-logs.md) for counting semantics and signal handling.
+See [status and logs](status-and-logs.md) for the record schema, failure
+categories, counting rules and signal handling.

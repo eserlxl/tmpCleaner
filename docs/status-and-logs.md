@@ -35,13 +35,10 @@ an `X` rule with an explicit or inherited age, or an `x` rule with an explicit
 age. For example, `X /tmp/job-* - - - mM:1h` accounts for removals under each
 matching job directory even when it is the only rule. Previews and exclusion
 suggestions use the same directories.
+A `--prefix=PATH` argument narrows a real run or preview to configured rule
+paths at or below PATH, matched before glob expansion, without lifting any
+exclusion; see [previews and cleanup filters](cli-reference.md#previews-and-cleanup-filters).
 
-When a real run or preview has one or more `--prefix=PATH` arguments, it
-selects configured rule paths equal to or below any of those prefixes before
-expanding globs. For example, `--prefix=/tmp/a` selects rules for `/tmp/a`
-and `/tmp/a/jobs` and skips `/tmp` and `/tmp/ab`. Configured `x` and `X`
-exclusions apply whatever the prefix, so a prefix only narrows cleanup and
-never removes an entry that a run without it keeps.
 Removed roots themselves count too. Overlapping roots count each path once,
 and scratch paths are skipped.
 The backend decides which rules apply, including boot-only rules and `r`/`R`
@@ -71,7 +68,8 @@ When `JOURNAL_STREAM` matches stderr,
 severity.
 
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance line with
-exactly one JSON completion record on stderr for each real run:
+exactly one JSON completion record on stderr for each real run, including
+failed runs:
 
 ```json
 {"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true}
@@ -116,8 +114,9 @@ cannot emit a completion record. Preview modes (`--dry-run`, `--check`, `--check
 `--print-removable0`, `--suggest-exclusions`)
 emit no JSON completion record, including when they fail.
 
-Unset or empty preserves the default prose output. Any value other than
-`json` or empty stops the run before cleaning. Enable journal collection with
+Unset or empty preserves the default prose output; enabling it leaves exit
+statuses unchanged. Any value other than `json` or empty stops the run before
+cleaning. Enable journal collection with
 `sudo systemctl edit tmpcleaner.service`:
 
 ```ini
