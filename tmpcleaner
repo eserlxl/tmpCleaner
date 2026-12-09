@@ -3818,8 +3818,9 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	}
 	exit 0
 fi
-for arg do
-	if [ "$arg" = --dry-run ] || [ "$arg" = --print-removable0 ]; then
+case "${1:-}" in
+	--dry-run|--print-removable0)
+		arg=$1
 		generate_rules "$scratch/walk-roots"
 		status=0
 		if [ "$arg" = --print-removable0 ]; then
@@ -3910,8 +3911,8 @@ for arg do
 			exit 1
 		}
 		exit "$status"
-	fi
-done
+		;;
+esac
 
 # Count what the run removes by comparing NUL-separated snapshots taken
 # before and after it. Names are never parsed out of systemd-tmpfiles' text,
