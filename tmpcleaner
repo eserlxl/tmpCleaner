@@ -6,7 +6,8 @@
 # --prefix=PATH selects configured rules before generated exclusions are applied.
 # --dry-run previews cleanup. --exclude-prefix=PATH adds an exclusion for an
 # absolute PATH and everything below it, and --exclude-from0=FILE adds one for
-# every NUL-terminated path in FILE.
+# every NUL-terminated path in FILE. --check-config validates the configuration
+# without the in-use scan or any /tmp walk.
 set -eu
 failure=config
 
@@ -24,7 +25,7 @@ done
 # --dry-run; every other mode only reports and never removes anything.
 cleanup_run=1
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0) cleanup_run=0 ;;
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config) cleanup_run=0 ;;
 esac
 previewing=1
 if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" != 1 ]; then
@@ -167,8 +168,14 @@ Options:
                    marker, exclude-prefix, exclude-from0, nested-mount,
                    holds-mount or other; --check0 only)
                    Exit 0 if all removed, 1 if any kept, 2 for an error
+  --check-config   Validate the configuration, drop-ins, imported exclusions,
+                   TMPCLEANER_* settings and every rule's syntax and scope
+                   without the in-use scan or any /tmp walk, print nothing
+                   on success and exit; accepts trailing --prefix=PATH,
+                   --exclude-prefix=PATH and --exclude-from0=FILE filters
+                   Exit 0 if valid, 1 if not, 2 for unsupported arguments
 
-Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0):
+Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
   --exclude-from0=FILE     Keep every NUL-terminated path in the absolute FILE
                            (or - for stdin; - is not accepted with --check0,
@@ -361,11 +368,11 @@ validate_mode_args() {
 	fi
 }
 case "${1:-}" in
-	--print-rules|--print-removable0|--suggest-exclusions)
+	--print-rules|--print-removable0|--suggest-exclusions|--check-config)
 		mode=$1; shift
 		case "$mode" in
 			--print-rules) validate_mode_args '--with-sources --exclude-from0=-' "$@" ;;
-			--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
+			--print-removable0|--check-config) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
 			--suggest-exclusions) validate_mode_args '--exclude-from0=-' "$@" ;;
 		esac
 		set -- "$mode" "$@" ;;
@@ -386,14 +393,15 @@ if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ "$cleanup_run" = 1 ] && [ -z "$has_dry
 	has_dry_run=1
 	echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
 fi
-# The mode that previews through systemd-tmpfiles --clean --dry-run, which
-# needs systemd 256; generate_rules refuses it on an older backend.
+# The mode that previews through systemd-tmpfiles --dry-run (--clean, or
+# --create for --check-config), which needs systemd 256; probe_backend
+# refuses it on an older backend.
 dry_run_mode=
 if [ -n "$check_one$check0" ]; then
 	dry_run_mode=$check_mode
 else
 	case "${1:-}" in
-		--print-removable0|--suggest-exclusions) dry_run_mode=$1 ;;
+		--print-removable0|--suggest-exclusions|--check-config) dry_run_mode=$1 ;;
 		*) [ -z "$has_dry_run" ] || dry_run_mode=--dry-run ;;
 	esac
 fi
@@ -1026,7 +1034,10 @@ if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	age_value_ok TMPCLEANER_FULL_AGE "$TMPCLEANER_FULL_AGE"
 fi
 failure=''
-if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
+if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then
+	# Both pressure values are valid; a configuration check never reads /tmp usage.
+	:
+elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	# df's own status is checked apart from the pipe, so its failure is never masked.
 	dfout=$(df --output=pcent,ipcent /tmp) &&
 		parsed=$(printf '%s\n' "$dfout" | sed -n '2s/^[[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') &&
@@ -2535,13 +2546,9 @@ parsed_tmpfiles() {
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
 
-generate_rules() {
-	protection_failed() {
-		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
-		exit "$errstatus"
-	}
-	# Probe the backend first, so a mode it cannot serve fails before the in-use scan.
-	# 0 means the version did not parse; such a backend keeps the generic failures.
+# Probe the backend first, so a mode it cannot serve fails before the in-use scan.
+# 0 means the version did not parse; such a backend keeps the generic failures.
+probe_backend() {
 	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C gawk '
 		NR == 1 && $1 == "systemd" { version = int($2) }
 		END { print version + 0 }
@@ -2556,6 +2563,43 @@ generate_rules() {
 			exit "$errstatus"
 		fi
 	fi
+}
+
+# Name each rule that a <stdin>:N: diagnostic in $3 points at, numbering the
+# lines of $1 and $2 as one probe; print the diagnostics when none maps.
+# $4 is the kind of rule named. A console-prefixed diagnostic below error
+# priority, such as a duplicate-line notice, is left out; a prefixed error
+# also gives the backend's reason.
+report_parse_errors() {
+	RULE_KIND=$4 ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk"'
+		ARGIND <= 2 { sub(/\015$/, ""); lines[NR] = $0; next }
+		{ prefixed = 0 }
+		match($0, /^<[0-9]+>/) {
+			if (substr($0, 2, RLENGTH - 2) % 8 > 3) next
+			$0 = substr($0, RLENGTH + 1)
+			prefixed = 1
+		}
+		{ diagnostics[++count] = $0 }
+		match($0, /<stdin>:[0-9]+:/) {
+			n = substr($0, RSTART + 8, RLENGTH - 9) + 0
+			if (n in lines) {
+				reason = substr($0, RSTART + RLENGTH)
+				sub(/^[ \t]+/, "", reason)
+				reason = prefixed && reason != "" ? " (" masked(reason) ")" : ""
+				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot parse " ENVIRON["RULE_KIND"] ": " masked(lines[n]) reason
+				mapped = 1
+			}
+		}
+		END { if (!mapped) for (i = 1; i <= count; i++) print diagnostics[i] }
+	' "$1" "$2" "$3" >&2 || cat "$3" >&2
+}
+
+generate_rules() {
+	protection_failed() {
+		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
+		exit "$errstatus"
+	}
+	probe_backend
 	failure=protection
 	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
 	scan_failed='' walk_incomplete=''
@@ -2595,22 +2639,47 @@ generate_rules() {
 		keep_status=0
 	fi
 	if [ "$keep_status" -ne 0 ]; then
-		ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk"'
-			ARGIND <= 2 { sub(/\015$/, ""); lines[NR] = $0; next }
-			match($0, /<stdin>:[0-9]+:/) {
-				n = substr($0, RSTART + 8, RLENGTH - 9) + 0
-				if (n in lines) {
-					print ENVIRON["ERR_TAG"] "tmpcleaner: cannot parse exclusion rule: " masked(lines[n])
-					mapped = 1
-				}
-			}
-			END { if (!mapped) exit 1 }
-		' "$scratch/rules-raw" "$scratch/excl" "$scratch/keep-errors" >&2 || cat "$scratch/keep-errors" >&2
+		report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/keep-errors" 'exclusion rule'
 		echo "${err_tag}tmpcleaner: an exclusion rule failed to parse; nothing was removed" >&2
 		exit "$errstatus"
 	fi
 	failure=''
 }
+
+# --check-config validates what every mode reads: configuration, drop-ins,
+# imported exclusions, filters and mounts, the scope of every cleanup root,
+# and the syntax of every rule. The scratch directory and explicit exclusions
+# stand in for the protected set, so neither the in-use scan nor the marker
+# walk runs, and nothing is previewed, removed or recorded in metrics.
+if [ "${1:-}" = --check-config ]; then
+	config_check_failed() {
+		echo "${err_tag}tmpcleaner: configuration check failed" >&2
+		exit "$errstatus"
+	}
+	probe_backend
+	read_mounts || config_check_failed
+	keep_sources='' clean_sources=''
+	configured_rules > "$scratch/rules-raw" || config_check_failed
+	{ : > "$scratch/inuse" && : > "$scratch/markers" && : > "$scratch/symlinks"; } || config_check_failed
+	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || config_check_failed
+	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" || config_check_failed
+	# Parse every rule, not only the exclusions: --create --dry-run validates types,
+	# paths, modes, users, groups and ages without creating or adjusting anything.
+	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe" || config_check_failed
+	config_status=0
+	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create --dry-run - < "$scratch/config-probe" \
+		> "$scratch/config-errors" 2>&1 || config_status=$?
+	# Status 73 with no <stdin>:N: diagnostic is an unreadable path, not a parse failure.
+	if [ "$config_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/config-errors"; then
+		config_status=0
+	fi
+	if [ "$config_status" -ne 0 ]; then
+		report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/config-errors" rule
+		echo "${err_tag}tmpcleaner: a rule failed to parse" >&2
+		config_check_failed
+	fi
+	exit 0
+fi
 
 filter_in_use() {
 	SCRATCH=$lexical_scratch CANONICAL_SCRATCH=$scratch LC_ALL=C gawk '

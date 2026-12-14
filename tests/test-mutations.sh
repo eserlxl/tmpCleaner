@@ -66,6 +66,7 @@ prefix-unselected-x-glob	if (!selected) { emit(type " " raw_field); next }	if (!
 prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0) emit(type " " raw_field)	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
 tmpfiles-version-255	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 254 ]; then	FAIL: with-sources-254 on systemd 254 must name the version it needs before the in-use scan
+check-config-every-rule	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe"	cat -- "$scratch/excl" > "$scratch/config-probe"	FAIL: --check-config must reject an invalid rule and name it
 EOF
 }
 

@@ -5207,7 +5207,7 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] ||
 	fail=1
 fi
 rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
-for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
+for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
 	case "$sources_mode" in
 		clean) set -- ;;
 		*) set -- "$sources_mode" ;;
@@ -5219,7 +5219,7 @@ for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --pri
 		fail=1
 	fi
 done
-for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions -h --help; do
+for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
 	case "$reasons_mode" in
 		clean) set -- ;;
 		--check) set -- --check "$dir/old.txt" ;;
@@ -9788,6 +9788,128 @@ if [ "$status" -ne 1 ] || [ -e "$cfg/field.clean" ] || ! grep -Fq 'raw NUL in ru
 	fail=1
 fi
 rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cfg/field.err" "$cfg/field.probe" "$cfg/field.clean"
+# --check-config validates every rule, drop-in, setting and filter without root, the
+# in-use scan, the marker walk, /tmp usage or a preview, and records no metrics or JSON.
+cc_root=$(mktemp -d "$dir/check-config.XXXXXX")
+mkdir "$cc_root/job" "$cc_root/keep"
+touch "$cc_root/old.txt" "$cc_root/job/old.txt"
+old "$cc_root/old.txt" "$cc_root/job/old.txt" "$cc_root/job"
+printf 'd %s - - - amM:12h\nx %s/keep\n' "$cc_root" "$cc_root" > "$cfg/cc.conf"
+mkdir "$cfg/cc.conf.d"
+# The duplicate d line draws only a notice from systemd-tmpfiles.
+printf 'R %s/job - - - amM:12h\ne %s/keep - - - amM:12h\nd %s - - - amM:1h\n' "$cc_root" "$cc_root" "$cc_root" \
+	> "$cfg/cc.conf.d/10-good.conf"
+printf '%s\0' "$cc_root/job" > "$cfg/cc.in"
+# Run --check-config with ARGS and the setting in cc_env; a /proc scan, marker walk,
+# /tmp usage read, cleanup call or metrics write fails the run or leaves a file behind.
+cc_run() {
+	rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
+	cc_status=0
+	env TMPCLEANER_FULL_AGE=1h TMPCLEANER_METRICS="$cfg/cc.prom" \
+		FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_CONF="$cfg/cc.conf" \
+		"${cc_env:-TMPCLEANER_LIST=}" sh "$here/tmpcleaner" --check-config "$@" < "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+}
+cc_untouched() {
+	[ ! -s "$cfg/cc.out" ] && [ ! -e "$cfg/cc.proc" ] && [ ! -e "$cfg/cc.clean" ] && [ ! -e "$cfg/cc.prom" ] &&
+		! grep -q '^[{]' "$cfg/cc.err" && [ -f "$cc_root/old.txt" ] && [ -f "$cc_root/job/old.txt" ]
+}
+for cc_case in plain prefix exclude-prefix exclude-from0 strict pressure summary; do
+	cc_env=
+	set --
+	case "$cc_case" in
+		prefix) set -- "--prefix=$cc_root/job" ;;
+		exclude-prefix) set -- "--exclude-prefix=$cc_root/job" ;;
+		exclude-from0) set -- --exclude-from0=- "--prefix=$cc_root" ;;
+		strict) cc_env=TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
+		pressure) cc_env=TMPCLEANER_FULL_PERCENT=1 ;;
+		summary) cc_env=TMPCLEANER_SUMMARY=json ;;
+	esac
+	cc_run "$@"
+	cc_env=
+	if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+		echo "FAIL: --check-config must accept a valid configuration with drop-ins silently and without scans ($cc_case)"
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
+for cc_bad in "d $cc_root/new - - - bogusage" "e $cc_root/other 0999 - - amM:12h" "R $cc_root/gone - - - badage" \
+	"d $cc_root/new - nosuchuser - amM:12h" "zz $cc_root/new - - - amM:12h" "Q $cc_root/new - - - badage"; do
+	printf '%s\n' "$cc_bad" > "$cfg/cc.conf.d/50-bad.conf"
+	cc_run
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fq "tmpcleaner: cannot parse rule: $cc_bad (" "$cfg/cc.err" ||
+		grep -Fq "tmpcleaner: cannot parse rule: d $cc_root " "$cfg/cc.err" ||
+		! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+		echo "FAIL: --check-config must reject an invalid rule and name it ($cc_bad)"
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
+printf 'd /var/tmp/tmpcleaner-check-config - - - amM:12h\n' > "$cfg/cc.conf.d/50-bad.conf"
+cc_run
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq 'tmpcleaner: cannot safely interpret rule with in-use protection: cleanup root is outside /tmp: d /var/tmp/tmpcleaner-check-config - - - amM:12h' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject a cleanup root outside /tmp and name it'
+	fail=1
+fi
+rm -f "$cfg/cc.conf.d/50-bad.conf"
+for cc_setting in 'TMPCLEANER_AGE=6 hours' TMPCLEANER_MARKER_DEPTH=9 TMPCLEANER_FULL_PERCENT=101 \
+	TMPCLEANER_METRICS=relative.prom TMPCLEANER_SUMMARY=yaml TMPCLEANER_REQUIRE_COMPLETE_SCAN=yes; do
+	cc_env=$cc_setting
+	cc_run
+	cc_env=
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fq "tmpcleaner: invalid ${cc_setting%%=*}" "$cfg/cc.err"; then
+		echo "FAIL: --check-config must reject an invalid setting ($cc_setting)"
+		fail=1
+	fi
+done
+cc_run --exclude-prefix=/var/tmp
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq 'tmpcleaner: --exclude-prefix must be under /tmp: /var/tmp' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject an --exclude-prefix outside /tmp'
+	fail=1
+fi
+for cc_arg in --dry-run --bogus --prefix=relative --print-rules --check0 positional --exclude-from0=-; do
+	set -- "$cc_arg"
+	[ "$cc_arg" != --exclude-from0=- ] || set -- --exclude-from0=- --exclude-from0=-
+	cc_run "$@"
+	if [ "$cc_status" -ne 2 ] || ! cc_untouched; then
+		echo "FAIL: --check-config must reject unsupported arguments with exit 2 ($*)"
+		fail=1
+	fi
+done
+printf 'garbage\n' > "$cfg/cc.mountinfo"
+cc_status=0
+MOUNTINFO_SHIM_FILE=$cfg/cc.mountinfo TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || [ -s "$cfg/cc.out" ] ||
+	! grep -Fq 'tmpcleaner: invalid mountinfo: ' "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject malformed mount information'
+	fail=1
+fi
+# The check needs systemd-tmpfiles --create --dry-run (systemd 256).
+cc_status=0
+TMPFILES_SHIM_VERSION='systemd 255' TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || [ -s "$cfg/cc.out" ] ||
+	[ "$(cat "$cfg/cc.err")" != 'tmpcleaner: --check-config needs systemd-tmpfiles 256 or newer (found 255)' ]; then
+	echo 'FAIL: --check-config on systemd 255 must name the version it needs'
+	fail=1
+fi
+# Backend status 73 without a <stdin>:N: diagnostic is an unreadable path; any other failure is not.
+for cc_keep in 73 65; do
+	cc_status=0
+	KEEP_SHIM_STATUS=$cc_keep TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	cc_want=0; [ "$cc_keep" = 73 ] || cc_want=1
+	if [ "$cc_status" -ne "$cc_want" ] || [ -s "$cfg/cc.out" ]; then
+		echo "FAIL: --check-config must exit $cc_want on backend status $cc_keep without a rule diagnostic"
+		fail=1
+	fi
+done
+rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom" "$cfg/cc.mountinfo"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
@@ -13328,6 +13450,10 @@ printf '%s\n' "$help_out" | grep -Fq -- '--suggest-exclusions' || {
 }
 printf '%s\n' "$help_out" | grep -Fq -- '--check PATH' || {
 	echo "FAIL: help should mention --check PATH"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq -- '--check-config' || {
+	echo "FAIL: help should mention --check-config"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_AGE' || {

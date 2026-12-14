@@ -28,6 +28,17 @@ unreadable or non-regular `*.conf` entry stops the run before cleaning. An
 `x`/`X` line that `systemd-tmpfiles` cannot parse stops every mode before
 cleaning.
 
+To validate a configuration before installing it, for example from a
+configuration management tool or CI, run
+`TMPCLEANER_CONF=/path/to/candidate.conf tmpcleaner --check-config`; its
+drop-ins are read from `/path/to/candidate.conf.d`. It needs no root and runs
+neither the in-use scan nor any `/tmp` walk. Unlike `--print-rules`, which
+parses only `x`/`X` lines, it passes every rule to `systemd-tmpfiles`, so an
+invalid age, mode, user or type on a `d`, `e` or `R` line fails too. It exits
+`0` with empty stdout when the configuration, drop-ins, `TMPCLEANER_*` values
+and every rule are valid, `1` naming the offending rule or setting, and `2` on
+unsupported arguments. See [the CLI reference](cli-reference.md#options).
+
 Use lowercase `x` to keep a directory and its contents during a parent cleanup
 walk. With the age omitted or set to `-`, this recursive exclusion may also name
 a path outside `/tmp`. A separate rule rooted at or below an excluded directory

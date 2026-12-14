@@ -10,9 +10,10 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 home=$(mktemp -d) || exit 1
 trap 'rm -rf "$home"' EXIT
 fail=0
+extra_arg=
 
 run() {
-	env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$home" LC_ALL=C "$@" sh "$here/tmpcleaner" "$want_arg" > "$home/out" 2>&1
+	env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$home" LC_ALL=C "$@" sh "$here/tmpcleaner" "$want_arg" ${extra_arg:+"$extra_arg"} > "$home/out" 2>&1
 }
 expect() {
 	want_rc=$1 want_text=$2 want_arg=$3
@@ -32,6 +33,7 @@ expect 0 'Cleanup filters' --help
 expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
 expect 0 "owned by that process's" --help
+expect 0 '--check-config   Validate the configuration' --help
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
@@ -60,6 +62,13 @@ expect 2 'unsupported argument: --bogus' --bogus
 expect 1 "cannot read $home/missing.conf" --print-rules TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_AGE: 6 hours' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'
 expect 1 'invalid TMPCLEANER_FULL_PERCENT: 101' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_FULL_PERCENT=101
+# --check-config refuses bad arguments, a missing file and invalid settings before any scan.
+extra_arg=--dry-run
+expect 2 'unsupported argument: --dry-run' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg=
+expect 1 "cannot read $home/missing.conf" --check-config TMPCLEANER_CONF="$home/missing.conf"
+expect 1 'invalid TMPCLEANER_AGE: 6 hours' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'
+expect 1 'invalid TMPCLEANER_MARKER_DEPTH: 9' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_DEPTH=9
 
 [ "$fail" -eq 0 ] && echo PASS
 exit "$fail"
