@@ -17996,6 +17996,15 @@ ln -s "$preview_root/linked.conf" "$preview_report"
 		fi
 		rm -f "$preview_report" || exit 1
 	done
+	# An inherited TMPCLEANER_CONF_D must not replace the checkout's drop-ins.
+	status=0
+	TMPCLEANER_CONF_D=$preview_root/missing.d make_preview > "$preview_root/out" 2> "$preview_root/err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$preview_root/err" ] ||
+		! grep -Fq "Would remove \"$preview_target/old.txt\"" "$preview_report"; then
+		echo 'FAIL: make preview must ignore an inherited TMPCLEANER_CONF_D and read the checkout configuration'
+		fail=1
+	fi
+	rm -f "$preview_report" || exit 1
 	ln -s "$preview_target" "$preview_report" || exit 1
 	status=0
 	CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \

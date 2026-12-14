@@ -173,7 +173,7 @@ preview:
 	@tmp=$$(umask 077; mktemp ./.preview.txt.XXXXXX) || exit 1; \
 	trap 'rm -f -- "$$tmp"' EXIT; \
 	trap 'exit 1' HUP INT TERM; \
-	rc=0; TMPCLEANER_CONF=./tmpcleaner.conf sh ./tmpcleaner --dry-run > "$$tmp" 2>&1 || rc=$$?; \
+	rc=0; TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D= sh ./tmpcleaner --dry-run > "$$tmp" 2>&1 || rc=$$?; \
 	exec < "$$tmp" || exit 1; \
 	mv -fT -- "$$tmp" preview.txt || exit 1; \
 	trap - EXIT; \
