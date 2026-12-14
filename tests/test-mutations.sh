@@ -68,6 +68,7 @@ tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 
 tmpfiles-version-255	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 254 ]; then	FAIL: with-sources-254 on systemd 254 must name the version it needs before the in-use scan
 check-config-every-rule	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe"	cat -- "$scratch/excl" > "$scratch/config-probe"	FAIL: --check-config must reject an invalid rule and name it
 json-partial-protection-walk	1) partial_walk_json=true ;;	1) partial_walk_json=false ;;	FAIL: JSON run record must report partial_protection_walk true like the metrics gauge (walk-tolerated)
+expired-markers-metric	if [ "$expired_markers_sorted" = 1 ] &&	if true &&	FAIL: real run must publish tmpcleaner_expired_markers NaN, warn once and exit 0 when sorting expired markers fails after partial output
 EOF
 }
 

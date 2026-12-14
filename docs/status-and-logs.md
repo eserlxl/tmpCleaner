@@ -160,7 +160,7 @@ example `/var/lib/node_exporter/textfile_collector/tmpcleaner.prom`), each real
 run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_removed_directories`, `tmpcleaner_removed_bytes`,
 `tmpcleaner_counts_available`, `tmpcleaner_protected_paths`, `tmpcleaner_marked_directories`,
-`tmpcleaner_partial_protection_walk`,
+`tmpcleaner_expired_markers`, `tmpcleaner_partial_protection_walk`,
 `tmpcleaner_last_run_timestamp_seconds`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
 `tmpcleaner_last_failure`, `tmpcleaner_pressure_mode_active`, and
@@ -218,9 +218,28 @@ for up to 5 of them, then `... and N more`. Jobs can renew
 protection by touching the marker; see
 [marker expiry](configuration.md#expire-abandoned-markers).
 
-Both gauges are computed only after rule generation succeeds, and a count
+`tmpcleaner_expired_markers` is the number of unique `.tmpcleaner-keep` markers
+expired by `TMPCLEANER_MARKER_AGE` during the last run's marker walk, or `0`
+when `TMPCLEANER_MARKER_AGE` is unset or when the run failed before its cleanup
+rules were generated. Unlike the stderr warning (which caps at five paths),
+this gauge reports the exact count of expired markers found in the walk. If
+`TMPCLEANER_MARKER_AGE` is set and the rules were generated, but sorting or
+counting the expired markers fails, the gauge is `NaN` and the run logs the
+warning `cannot count expired markers`. Alerting on `tmpcleaner_expired_markers > 0`
+separates abandoned jobs whose markers expired from finished jobs that removed
+their markers cleanly:
+
+```yaml
+groups:
+  - name: tmpcleaner-markers
+    rules:
+      - alert: TmpcleanerExpiredMarkers
+        expr: tmpcleaner_expired_markers > 0
+```
+
+These three gauges are computed only after rule generation succeeds, and a count
 failure there never changes the run's exit status. A failure before that
-point, even after a successful in-use scan, still publishes `0` for both:
+point, even after a successful in-use scan, still publishes `0` for all three:
 refused cleanup rules, an exclusion rule that fails to parse, or an
 incomplete marker walk under `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` leaves
 them at `0` just like a failed scan.
@@ -234,7 +253,7 @@ groups:
   - name: tmpcleaner-counts
     rules:
       - alert: TmpcleanerCountUnknown
-        expr: tmpcleaner_protected_paths != tmpcleaner_protected_paths or tmpcleaner_marked_directories != tmpcleaner_marked_directories
+        expr: tmpcleaner_protected_paths != tmpcleaner_protected_paths or tmpcleaner_marked_directories != tmpcleaner_marked_directories or tmpcleaner_expired_markers != tmpcleaner_expired_markers
 ```
 
 `tmpcleaner_partial_protection_walk` is `1` when access to a live process is

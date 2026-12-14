@@ -532,6 +532,9 @@ tmpcleaner_protected_paths $metric_protected
 # HELP tmpcleaner_marked_directories Number of /tmp directories .tmpcleaner-keep markers kept in the last run.
 # TYPE tmpcleaner_marked_directories gauge
 tmpcleaner_marked_directories $metric_marked
+# HELP tmpcleaner_expired_markers Number of .tmpcleaner-keep markers expired under TMPCLEANER_MARKER_AGE in the last run.
+# TYPE tmpcleaner_expired_markers gauge
+tmpcleaner_expired_markers $metric_expired_markers
 # HELP tmpcleaner_partial_protection_walk Whether the process scan, inode walk or marker walk was partial, including strict refusals (NaN when unknown).
 # TYPE tmpcleaner_partial_protection_walk gauge
 tmpcleaner_partial_protection_walk $metric_partial_protection_walk
@@ -566,7 +569,7 @@ EOF
 		printf '%s\n' "${warn_tag}tmpcleaner: cannot write metrics to $(mask_controls "$TMPCLEANER_METRICS")" >&2
 	fi
 }
-metric_files=0 metric_directories=0 metric_bytes=0 metric_protected=0 metric_marked=0 metric_pressure_active=0
+metric_files=0 metric_directories=0 metric_bytes=0 metric_protected=0 metric_marked=0 metric_expired_markers=0 metric_pressure_active=0
 metric_partial_protection_walk=NaN
 metrics_ready=1
 metric_started=
@@ -2146,9 +2149,12 @@ rules() {
 	}
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
 	# Name markers that TMPCLEANER_MARKER_AGE has expired; --check prints its own per-path note.
+	expired_markers_sorted=0
 	if [ "$expired_markers" != /dev/null ]; then
-		LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" 2>/dev/null |
-			warn_capped_paths '.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE' || :
+		if LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" > "$scratch/expired-markers-sorted" 2>/dev/null; then
+			expired_markers_sorted=1
+			warn_capped_paths '.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE' < "$scratch/expired-markers-sorted" || :
+		fi
 	fi
 	# Warn about markers deeper than the configured depth; * also matches /.
 	deep_marker='/tmp/*'
@@ -4374,6 +4380,15 @@ if [ -n "${TMPCLEANER_METRICS:-}" ]; then
 	else
 		metric_marked=NaN
 		echo "${warn_tag}tmpcleaner: cannot count marked directories; publishing NaN for tmpcleaner_marked_directories" >&2
+	fi
+	if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
+		if [ "$expired_markers_sorted" = 1 ] &&
+			expired=$(count_nul_records "$scratch/expired-markers-sorted"); then
+			metric_expired_markers=$expired
+		else
+			metric_expired_markers=NaN
+			echo "${warn_tag}tmpcleaner: cannot count expired markers; publishing NaN for tmpcleaner_expired_markers" >&2
+		fi
 	fi
 fi
 sizes_file=''

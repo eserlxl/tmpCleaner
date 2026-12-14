@@ -215,6 +215,13 @@ expired marker as
 for up to 5 paths, then `tmpcleaner: ... and N more`. The warning does not change the exit status. `--check` instead prints a
 note when the checked path's own marker has expired.
 
+With `TMPCLEANER_METRICS` enabled, real runs also publish the exact unique
+count of expired markers as `tmpcleaner_expired_markers` (not capped at five,
+`0` when `TMPCLEANER_MARKER_AGE` is unset or before rule generation succeeds,
+and `NaN` with a warning if sorting or counting fails). Alerting on
+`tmpcleaner_expired_markers > 0` distinguishes abandoned markers from jobs that
+removed their marker cleanly; see [status and logs](status-and-logs.md).
+
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 
 ```ini
@@ -233,7 +240,8 @@ configured level keeps nothing; the warning walk reports such markers up to
 file depth `6` (directory depth `5`), or file depth `7` (directory depth `6`)
 when `TMPCLEANER_MARKER_DEPTH=5`, as `ignored .tmpcleaner-keep at unsupported depth`.
 The setting only adds protection and applies to real runs, previews,
-`--check`, `--check0`, `--print-markers0` and the marked-directories metric.
+`--check`, `--check0`, `--print-markers0` and the marked-directories and
+expired-markers metrics.
 Unset or empty keeps the default of `2`; any other value stops the run before
 cleaning with exit status 1 (2 for `--check` and `--check0`).
 

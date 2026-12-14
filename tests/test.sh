@@ -846,6 +846,18 @@ if [ -n "\${AWK_SHIM_METRICS_MARKED:-}" ]; then
 		set -- "\$@" "\$arg"
 	done
 fi
+if [ -n "\${AWK_SHIM_METRICS_EXPIRED:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in
+			*/expired-markers-sorted)
+				arg=\$AWK_SHIM_METRICS_EXPIRED
+				metrics_shim_hit=1
+				;;
+		esac
+		set -- "\$@" "\$arg"
+	done
+fi
 if [ -n "\${MOUNTINFO_SHIM_FILE:-}" ]; then
 	case "\$1" in
 		*'getline line < "/proc/self/mountinfo"'*)
@@ -948,6 +960,7 @@ failure_metrics_ok() {
 	grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_protected_paths 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/failure.prom" &&
+	grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/failure.prom" &&
 	grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/failure.prom" &&
 	[ "$(grep -Ec '^tmpcleaner_last_failure\{category="(config|protection|stale-snapshot|backend|signal|error)"\} 1$' "$cfg/failure.prom")" = 1 ] &&
@@ -12990,6 +13003,9 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_protected_paths Number of in-use /tmp paths the last run protected from cleanup.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_protected_paths gauge' "$cfg/metrics.prom" &&
 	grep -Eq '^tmpcleaner_protected_paths [1-9][0-9]*$' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_expired_markers Number of .tmpcleaner-keep markers expired under TMPCLEANER_MARKER_AGE in the last run.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_expired_markers gauge' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_last_run_timestamp_seconds Unix timestamp of the last run completion.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_last_run_timestamp_seconds gauge' "$cfg/metrics.prom" &&
 	grep -Eq '^tmpcleaner_last_run_timestamp_seconds [1-9][0-9]*$' "$cfg/metrics.prom" &&
@@ -13777,6 +13793,7 @@ MARKER_SORT_PARTIAL=1 PATH="$cfg/marker-sort-bin:$PATH" TMPCLEANER_CONF=$cfg/mar
 	sh "$here/tmpcleaner" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] ||
 	! grep -Fxq 'tmpcleaner_marked_directories NaN' "$cfg/marker-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/marker-sort-fail.prom" ||
 	! grep -Eq '^tmpcleaner_protected_paths [1-9][0-9]*$' "$cfg/marker-sort-fail.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-fail.prom" ||
 	[ "$(grep -v ' disappeared during the run$' "$cfg/marker.err")" != 'tmpcleaner: cannot count marked directories; publishing NaN for tmpcleaner_marked_directories' ] ||
@@ -13792,6 +13809,7 @@ export_sort_marked=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { prin
 case "$export_sort_marked" in ''|*[!0-9]*) export_sort_marked=-1 ;; esac
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$export_sort_marked" -lt 3 ] ||
 	! grep -Fxq 'tmpcleaner_protected_paths NaN' "$cfg/export-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/export-sort-fail.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/export-sort-fail.prom" ||
 	[ "$(grep -v ' disappeared during the run$' "$cfg/marker.err")" != 'tmpcleaner: cannot count protected in-use paths; publishing NaN for tmpcleaner_protected_paths' ] ||
 	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
@@ -13805,6 +13823,7 @@ TMPCLEANER_CONF=$cfg/marker-sort.conf TMPCLEANER_METRICS=$cfg/marker-sort-ok.pro
 marked_sort_ok=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-sort-ok.prom" 2>/dev/null || :)
 case "$marked_sort_ok" in ''|*[!0-9]*) marked_sort_ok=-1 ;; esac
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker.out" ] || [ "$marked_sort_ok" -lt 3 ] ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/marker-sort-ok.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-sort-ok.prom" ||
 	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
 	echo 'FAIL: real run must preserve tmpcleaner_marked_directories and exit 0 when sorting markers succeeds'
@@ -14054,7 +14073,132 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must cap expired marker warnings at five paths and count the rest'
 	fail=1
 fi
+# Real runs with TMPCLEANER_METRICS publish tmpcleaner_expired_markers as 0 when
+# TMPCLEANER_MARKER_AGE is unset or before rule generation succeeds, as the exact
+# unique expired count (even above the 5-path stderr cap) once rules are built,
+# and as NaN with one warning on sort or count failure.
+touch "$expiry_root/stale1/old" "$expiry_root/fresh/old"
+old "$expiry_root/stale1/old" "$expiry_root/fresh/old"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	TMPCLEANER_METRICS=$cfg/marker-expiry-unset.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fxq 'tmpcleaner_marked_directories 7' "$cfg/marker-expiry-unset.prom" ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/marker-expiry-unset.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-expiry-unset.prom" ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	[ ! -e "$expiry_root/stale1/old" ] || [ ! -e "$expiry_root/fresh/old" ]; then
+	echo 'FAIL: real run with TMPCLEANER_MARKER_AGE unset must publish tmpcleaner_expired_markers 0 and keep all marked directories'
+	fail=1
+fi
+printf 'd %s - - - mM:12h\nd /var/tmp/outside - - - mM:12h\n' "$expiry_root" > "$cfg/marker-expiry-fail.conf"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
+	TMPCLEANER_CONF=$cfg/marker-expiry-fail.conf TMPCLEANER_METRICS=$cfg/marker-expiry-fail.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fxq 'tmpcleaner_protected_paths 0' "$cfg/marker-expiry-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories 0' "$cfg/marker-expiry-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/marker-expiry-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/marker-expiry-fail.prom" ||
+	[ ! -e "$expiry_root/stale1/old" ] || [ ! -e "$expiry_root/fresh/old" ]; then
+	echo 'FAIL: real run failing before rule generation completes must publish tmpcleaner_expired_markers 0 and remove nothing'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	TMPCLEANER_METRICS=$cfg/marker-expiry.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fxq '# HELP tmpcleaner_expired_markers Number of .tmpcleaner-keep markers expired under TMPCLEANER_MARKER_AGE in the last run.' "$cfg/marker-expiry.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_expired_markers gauge' "$cfg/marker-expiry.prom" ||
+	! grep -Fxq 'tmpcleaner_expired_markers 6' "$cfg/marker-expiry.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories 1' "$cfg/marker-expiry.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/marker-expiry.prom" ||
+	[ "$(grep -c '^tmpcleaner: \.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: ' "$cfg/marker-expiry.err")" -ne 5 ] ||
+	! grep -Fxq 'tmpcleaner: ... and 1 more' "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/fresh/" "$cfg/marker-expiry.err" ||
+	[ -e "$expiry_root/stale1/old" ] || [ ! -e "$expiry_root/fresh/old" ]; then
+	echo 'FAIL: real run must publish exact tmpcleaner_expired_markers beyond the 5-path stderr cap without altering cleanup'
+	fail=1
+fi
+mkdir "$cfg/expired-sort-bin"
+cat > "$cfg/expired-sort-bin/sort" <<SHIM
+#!/bin/sh
+for arg do
+	case "\$arg" in
+		*/expired-markers)
+			LC_ALL=C "$(command -v gawk)" 'BEGIN { RS = "\0" } NR == 1 { printf "%s%c", \$0, 0; exit }' "\$arg" || exit \$?
+			exit 2
+			;;
+	esac
+done
+exec "$(command -v sort)" "\$@"
+SHIM
+chmod +x "$cfg/expired-sort-bin/sort"
+touch "$expiry_root/stale1/old"
+old "$expiry_root/stale1/old"
+status=0
+PATH="$cfg/expired-sort-bin:$PATH" FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
+	TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/expired-sort-fail.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fxq 'tmpcleaner_expired_markers NaN' "$cfg/expired-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories 1' "$cfg/expired-sort-fail.prom" ||
+	! grep -Eq '^tmpcleaner_protected_paths [0-9]+$' "$cfg/expired-sort-fail.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/expired-sort-fail.prom" ||
+	[ "$(grep -Fxc 'tmpcleaner: cannot count expired markers; publishing NaN for tmpcleaner_expired_markers' "$cfg/marker-expiry.err")" != 1 ] ||
+	[ -e "$expiry_root/stale1/old" ] || [ ! -e "$expiry_root/fresh/old" ]; then
+	echo 'FAIL: real run must publish tmpcleaner_expired_markers NaN, warn once and exit 0 when sorting expired markers fails after partial output'
+	fail=1
+fi
+rm -rf "$cfg/expired-sort-bin"
+printf '%s' "$expiry_root/stale1/.tmpcleaner-keep" > "$cfg/metrics-expired-trunc"
+for expired_fail_case in expired-dir expired-trunc; do
+	rm -rf "$cfg/expired-loader.prom" "$cfg/expired-loader.lck" "$cfg/expired-loader.status"
+	touch "$expiry_root/stale1/old"
+	old "$expiry_root/stale1/old"
+	status=0
+	case "$expired_fail_case" in
+		expired-dir) set -- "AWK_SHIM_METRICS_EXPIRED=$cfg" ;;
+		expired-trunc) set -- "AWK_SHIM_METRICS_EXPIRED=$cfg/metrics-expired-trunc" ;;
+	esac
+	shim env "$@" AWK_SHIM_METRICS_STATUS="$cfg/expired-loader.status" \
+		FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
+		TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/expired-loader.prom \
+		sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+		! grep -Fxq 'tmpcleaner_expired_markers NaN' "$cfg/expired-loader.prom" ||
+		! grep -Fxq 'tmpcleaner_marked_directories 1' "$cfg/expired-loader.prom" ||
+		! grep -Eq '^tmpcleaner_protected_paths [0-9]+$' "$cfg/expired-loader.prom" ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/expired-loader.prom" ||
+		[ "$(grep -Fxc 'tmpcleaner: cannot count expired markers; publishing NaN for tmpcleaner_expired_markers' "$cfg/marker-expiry.err")" -ne 1 ] ||
+		[ "$(cat "$cfg/expired-loader.status" 2>/dev/null || :)" != 1 ] ||
+		[ -e "$expiry_root/stale1/old" ] || [ ! -e "$expiry_root/fresh/old" ]; then
+		echo "FAIL: real run must reject unreadable or truncated expired-marker count input, publish NaN and warn once ($expired_fail_case)"
+		fail=1
+	fi
+done
+rm -rf "$cfg/metrics-expired-trunc" "$cfg/expired-loader.prom" "$cfg/expired-loader.lck" "$cfg/expired-loader.status" \
+	"$cfg/marker-expiry-unset.prom" "$cfg/marker-expiry-unset.lck" \
+	"$cfg/marker-expiry-fail.conf" "$cfg/marker-expiry-fail.prom" "$cfg/marker-expiry-fail.lck" \
+	"$cfg/marker-expiry.prom" "$cfg/marker-expiry.lck" \
+	"$cfg/expired-sort-fail.prom" "$cfg/expired-sort-fail.lck"
+rm -f "$expiry_root/fresh/old"
 rm -rf "$expiry_root"/stale*
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	TMPCLEANER_METRICS=$cfg/marker-expiry-zero.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fxq 'tmpcleaner_expired_markers 0' "$cfg/marker-expiry-zero.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories 1' "$cfg/marker-expiry-zero.prom" ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: real run with TMPCLEANER_MARKER_AGE set and no expired markers must publish tmpcleaner_expired_markers 0'
+	fail=1
+fi
+rm -rf "$cfg/marker-expiry-zero.prom" "$cfg/marker-expiry-zero.lck"
 mkdir "$expiry_root/stale"
 touch -m -d '2 hours ago' "$expiry_root/stale/.tmpcleaner-keep"
 # A real cleanup run names an expired marker too, not only the preview.
@@ -14082,7 +14226,21 @@ if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
 	echo 'FAIL: one marker walk must split active and expired markers, so a marker crossing the age limit mid-run is not also named expired'
 	fail=1
 fi
-rm -rf "$expiry_root/crossing" "$cfg/marker-walks.log"
+touch "$expiry_root/crossing/.tmpcleaner-keep"
+rm -f "$cfg/marker-walks.log"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
+	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/marker-crossing.prom \
+	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
+	! grep -Fxq 'tmpcleaner_expired_markers 1' "$cfg/marker-crossing.prom" ||
+	! grep -Fxq 'tmpcleaner_marked_directories 2' "$cfg/marker-crossing.prom" ||
+	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/crossing/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: real run with TMPCLEANER_METRICS must count expired and active markers from the single marker walk'
+	fail=1
+fi
+rm -rf "$expiry_root/crossing" "$cfg/marker-walks.log" "$cfg/marker-crossing.prom" "$cfg/marker-crossing.lck"
 # A marker file that is itself a mount point is pruned, never named as expired.
 mkdir "$expiry_root/mounted"
 touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
