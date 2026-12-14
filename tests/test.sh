@@ -3380,17 +3380,26 @@ clean_src_root=$dir/clean-source
 clean_src_conf=$cfg/clean-source.conf
 clean_src_dropin=$cfg/clean-source.conf.d/50-deep.conf
 clean_src_fallback='tmpcleaner: not old enough, or kept by a configuration rule'
-mkdir -p "$clean_src_root/deep" "$clean_src_root/glob-1" "$clean_src_root/keep-x" "$dir/clean-source-none" "${clean_src_dropin%/*}"
-printf 'd %s - - - amM:12h\nX %s/keep-x\n' "$clean_src_root" "$clean_src_root" > "$clean_src_conf"
-printf 'd %s/deep - - - amM:6h\nd %s/glob-* - - - amM:6h\n' "$clean_src_root" "$clean_src_root" > "$clean_src_dropin"
-for clean_src_name in young deep/young glob-1/young keep-x/young; do
+mkdir -p "$clean_src_root/deep" "$clean_src_root/glob-1" "$clean_src_root/keep-x" \
+	"$clean_src_root/aged-x-short" "$clean_src_root/aged-x-long" "$clean_src_root/aged-x-blocked" \
+	"$dir/clean-source-none" "$dir/clean-source-aged-x" "${clean_src_dropin%/*}"
+printf 'd %s - - - amM:12h\nX %s/keep-x\nX %s/clean-source-aged-x - - - amM:1h\n' \
+	"$clean_src_root" "$clean_src_root" "$dir" > "$clean_src_conf"
+printf 'd %s/deep - - - amM:6h\nd %s/glob-* - - - amM:6h\nX %s/aged-x-short - - - amM:1h\nX %s/aged-x-long - - - amM:7d\nd %s/aged-x-blocked\nX %s/aged-x-blocked - - - amM:1h\n' \
+	"$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" > "$clean_src_dropin"
+for clean_src_name in young deep/young glob-1/young keep-x/young aged-x-short/young aged-x-blocked/young; do
 	printf 'young\n' > "$clean_src_root/$clean_src_name"
 done
+touch -d '2 hours ago' "$clean_src_root/aged-x-short/young"
 printf 'young\n' > "$dir/clean-source-none/young"
+printf 'young\n' > "$dir/clean-source-aged-x/young"
 for clean_src_case in \
 	"young|$(printf '%s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_conf")|the shipped-style d rule" \
 	"deep/young|$(printf '%s\ntmpcleaner: cleanup rule: d %s/deep - - - amM:6h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin")|a deeper drop-in d rule" \
 	"keep-x/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_conf" "$clean_src_root" "$clean_src_conf")|an unaged X and the d rule it inherits from" \
+	"aged-x-short/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/aged-x-short - - - amM:1h\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin" "$clean_src_root" "$clean_src_conf")|an aged X governed by an owning d rule" \
+	"aged-x-blocked/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/aged-x-blocked - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin")|an aged X whose same-path unaged d suppresses inheritance" \
+	"../clean-source-aged-x/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/clean-source-aged-x - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$dir" "$clean_src_conf")|an aged X with no owning d rule" \
 	"glob-1/young|$clean_src_fallback|a deeper glob root" \
 	"../clean-source-none/young|$(printf '%s\ntmpcleaner: no selected cleanup rule reaches this path' "$clean_src_fallback")|no cleanup rule"; do
 	clean_src_rel=${clean_src_case%%|*}
@@ -3416,20 +3425,27 @@ for clean_src_case in \
 done
 # A "would be removed" verdict names the same rule and source on stderr, and nothing
 # when a glob may govern the path; stdout, the exit status and plain --check stay.
-for clean_src_name in old deep/old glob-1/old keep-x/old; do
+for clean_src_name in old deep/old glob-1/old keep-x/old aged-x-long/old aged-x-blocked/old; do
 	printf 'old\n' > "$clean_src_root/$clean_src_name"
 	touch -d '13 hours ago' "$clean_src_root/$clean_src_name"
 done
+touch -d '2 hours ago' "$clean_src_root/aged-x-blocked/old"
+printf 'old\n' > "$dir/clean-source-aged-x/old"
+touch -d '13 hours ago' "$dir/clean-source-aged-x/old"
 for clean_src_case in \
 	"old|$(printf 'tmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_conf")|the shipped-style d rule" \
 	"deep/old|$(printf 'tmpcleaner: cleanup rule: d %s/deep - - - amM:6h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_dropin")|a deeper drop-in d rule" \
 	"keep-x/old|$(printf 'tmpcleaner: cleanup rule: X %s/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_conf" "$clean_src_root" "$clean_src_conf")|an unaged X and the d rule it inherits from" \
+	"aged-x-long/old|$(printf 'tmpcleaner: cleanup rule: X %s/aged-x-long - - - amM:7d\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_dropin" "$clean_src_root" "$clean_src_conf")|an aged X governed by an owning d rule" \
+	"aged-x-blocked/old|$(printf 'tmpcleaner: cleanup rule: X %s/aged-x-blocked - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_dropin")|an aged X whose same-path unaged d suppresses inheritance" \
+	"../clean-source-aged-x/old|$(printf 'tmpcleaner: cleanup rule: X %s/clean-source-aged-x - - - amM:1h\ntmpcleaner: rule source: %s' "$dir" "$clean_src_conf")|an aged X with no owning d rule" \
 	"glob-1/old||a deeper glob root"; do
 	clean_src_rel=${clean_src_case%%|*}
 	clean_src_rest=${clean_src_case#*|}
 	clean_src_err=${clean_src_rest%|*}
 	clean_src_what=${clean_src_rest##*|}
 	clean_src_target=$clean_src_root/$clean_src_rel
+	case "$clean_src_rel" in ../*) clean_src_target=$dir/${clean_src_rel#../} ;; esac
 	status=0
 	clean_src_out=$(TMPCLEANER_CONF=$clean_src_conf sh "$here/tmpcleaner" --check "$clean_src_target" --with-sources 2>"$cfg/clean-source.err") || status=$?
 	if [ "$status" -ne 0 ] || [ "$clean_src_out" != "would be removed: $clean_src_target" ] ||
@@ -3444,7 +3460,7 @@ for clean_src_case in \
 		fail=1
 	fi
 done
-rm -rf "$clean_src_root" "$dir/clean-source-none" "$clean_src_conf" "${clean_src_dropin%/*}" "$cfg/clean-source.err"
+rm -rf "$clean_src_root" "$dir/clean-source-none" "$dir/clean-source-aged-x" "$clean_src_conf" "${clean_src_dropin%/*}" "$cfg/clean-source.err"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'

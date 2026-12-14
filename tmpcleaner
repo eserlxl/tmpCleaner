@@ -3077,7 +3077,7 @@ if [ -n "$check$check0" ]; then
 				owner = ""
 				return 1
 			}
-			# The aged d/D/v/q/Q rule an unaged X inherits its age from, or "".
+			# The aged d/D/v/q/Q rule that governs an X rule, or "".
 			function owner_of(root, p) {
 				if ((root in owners) && !owners[root]) return ""
 				p = root
@@ -3136,23 +3136,25 @@ if [ -n "$check$check0" ]; then
 				if (action ~ /^[xX]/) {
 					if (!(root in first_keep)) first_keep[root] = has_age
 					if (first_keep[root] != has_age) next
-					if (action ~ /^X/ && !has_age) {
+					if (action ~ /^X/) {
+						if (has_age) aged_x_seen[root] = 1
 						if (under(check, root) && check != root) {
-							inherit_x[++inherit_n] = root
-							inherit_lines[inherit_n] = $0
+							x_roots[++x_n] = root
+							x_lines[x_n] = $0
+							x_aged[x_n] = has_age
 						}
 						next
 					}
-					if (has_age) record(root, $0, 1)
+					if (has_age && !(root in aged_x_seen)) record(root, $0, 1)
 					next
 				}
 				if (has_age) record(root, $0, 0)
 			}
 			END {
 				if (failed) exit 2
-				for (i = 1; i <= inherit_n; i++) {
-					inherited = owner_of(inherit_x[i])
-					if (inherited != "" && record(inherit_x[i], inherit_lines[i], 1)) owner = inherited
+				for (i = 1; i <= x_n; i++) {
+					x_owner = owner_of(x_roots[i])
+					if ((x_owner != "" || x_aged[i]) && record(x_roots[i], x_lines[i], 1)) owner = x_owner
 				}
 				# A glob that may root deeper than the literal rule leaves the answer open.
 				# Some rule removes a removed path, so it stays silent without a literal root.

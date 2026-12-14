@@ -61,9 +61,10 @@ entry in sorted order),
 `tmpcleaner: not old enough, or kept by a configuration rule`; with trailing
 `--with-sources`, followed on stderr by `tmpcleaner: cleanup rule: ...` and
 `tmpcleaner: rule source: <label>` for the most specific literal cleanup root at or
-above the path, with the `d`/`D`/`v`/`q`/`Q` rule and source it inherits its age from
-after an unaged `X`, or by `tmpcleaner: no selected cleanup rule reaches this path` when
-no cleanup rule can reach it, and nothing extra when a glob rule may govern the path).
+above the path, with the governing aged `d`/`D`/`v`/`q`/`Q` rule and source after an
+`X` rule (aged or unaged) when one governs it, or by
+`tmpcleaner: no selected cleanup rule reaches this path` when no cleanup rule can reach
+it, and nothing extra when a glob rule may govern the path).
 With trailing `--with-sources`, a `would be removed: PATH` verdict also prints the
 same `tmpcleaner: cleanup rule: ...` and `tmpcleaner: rule source: <label>` lines on
 stderr, never the `no selected cleanup rule` line, and nothing extra when a glob rule
