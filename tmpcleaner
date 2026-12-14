@@ -2994,6 +2994,21 @@ report_parse_errors() {
 	' "$1" "$2" "$3" >&2 || cat "$3" >&2
 }
 
+# Succeed when $1 contains no error-priority or unprefixed <stdin>:N: diagnostic,
+# so a backend status 73 reflects only unreadable paths rather than a parse failure.
+probe_without_parse_errors() {
+	LC_ALL=C gawk '
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+		match($0, /^<[0-9]+>/) {
+			pri = substr($0, 2, RLENGTH - 2) + 0
+			if (pri % 8 > 3) next
+			$0 = substr($0, RLENGTH + 1)
+		}
+		/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }
+		END { if (failed || parse_error) exit 1 }
+	' "$1"
+}
+
 generate_rules() {
 	protection_failed() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
@@ -3032,10 +3047,12 @@ generate_rules() {
 		END { if (close(keep_rules) != 0 || fflush() != 0) exit 1 }
 	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || protection_failed
 	keep_status=0
-	parsed_tmpfiles --create "$@" - < "$scratch/keep-probe" 2> "$scratch/keep-errors" || keep_status=$?
+	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create "$@" - < "$scratch/keep-probe" \
+		> "$scratch/keep-errors" 2>&1 || keep_status=$?
+	tmpfiles_log_target=console
 	# Without --dry-run an unprivileged probe cannot open root-only directories:
-	# status 73 with no <stdin>:N: diagnostic is that, not a parse failure.
-	if [ "$#" -eq 0 ] && [ "$keep_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/keep-errors"; then
+	# status 73 with no error-priority or unprefixed <stdin>:N: diagnostic is that, not a parse failure.
+	if [ "$#" -eq 0 ] && [ "$keep_status" -eq 73 ] && probe_without_parse_errors "$scratch/keep-errors"; then
 		keep_status=0
 	fi
 	if [ "$keep_status" -ne 0 ]; then
@@ -3070,16 +3087,7 @@ if [ "${1:-}" = --check-config ]; then
 	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create --dry-run - < "$scratch/config-probe" \
 		> "$scratch/config-errors" 2>&1 || config_status=$?
 	# Status 73 with no error-priority or unprefixed <stdin>:N: diagnostic is an unreadable path, not a parse failure.
-	if [ "$config_status" -eq 73 ] && LC_ALL=C gawk '
-		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
-		match($0, /^<[0-9]+>/) {
-			pri = substr($0, 2, RLENGTH - 2) + 0
-			if (pri % 8 > 3) next
-			$0 = substr($0, RLENGTH + 1)
-		}
-		/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }
-		END { if (failed || parse_error) exit 1 }
-	' "$scratch/config-errors"; then
+	if [ "$config_status" -eq 73 ] && probe_without_parse_errors "$scratch/config-errors"; then
 		config_status=0
 	fi
 	if [ "$config_status" -ne 0 ]; then

@@ -9692,7 +9692,7 @@ for dropin_mode in real dry check rules raw; do
 	expected=1; [ "$dropin_mode" != check ] || expected=2
 	if [ "$status" -ne "$expected" ] || [ -s "$cfg/dropin.out" ] ||
 		[ ! -d "$dropin_root/badkeep" ] ||
-		! grep -Fxq "tmpcleaner: cannot parse exclusion rule: x \"$dropin_root/badkeep" "$cfg/dropin.err" ||
+		! grep -Fq "tmpcleaner: cannot parse exclusion rule: x \"$dropin_root/badkeep (" "$cfg/dropin.err" ||
 		! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/dropin.err"; then
 		echo "FAIL: malformed exclusion rule in drop-in must stop $dropin_mode, keep directory, and name rule"
 		fail=1
@@ -9703,7 +9703,7 @@ status=0
 SYSTEMD_LOG_LEVEL=crit TMPCLEANER_CONF=$cfg/badkeep.conf sh "$here/tmpcleaner" --dry-run \
 	> "$cfg/dropin.out" 2> "$cfg/dropin.err" || status=$?
 if [ "$status" -ne 1 ] ||
-	! grep -Fxq "tmpcleaner: cannot parse exclusion rule: x \"$dropin_root/badkeep" "$cfg/dropin.err"; then
+	! grep -Fq "tmpcleaner: cannot parse exclusion rule: x \"$dropin_root/badkeep (" "$cfg/dropin.err"; then
 	echo 'FAIL: a malformed exclusion rule must still be named under SYSTEMD_LOG_LEVEL=crit'
 	fail=1
 fi
@@ -10056,7 +10056,7 @@ for bad_line in "x $field_root/keep - nosuchuser - -" "x $field_root/keep - - - 
 			> "$cfg/field.out" 2> "$cfg/field.err" || status=$?
 		if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
 			[ ! -d "$field_root/keep" ] ||
-			! grep -Fxq "tmpcleaner: cannot parse exclusion rule: $bad_line" "$cfg/field.err" ||
+			! grep -Fq "tmpcleaner: cannot parse exclusion rule: $bad_line (" "$cfg/field.err" ||
 			! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/field.err"; then
 			echo "FAIL: invalid keep-rule field must stop $field_mode ($bad_line)"
 			fail=1
@@ -10068,7 +10068,7 @@ printf 'x %s/keep - nosuch\033[2Juser - -\n' "$field_root" > "$cfg/field.conf.d/
 status=0
 TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" --print-rules > "$cfg/field.out" 2> "$cfg/field.err" || status=$?
 if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
-	! grep -Fxq "tmpcleaner: cannot parse exclusion rule: x $field_root/keep - nosuch?[2Juser - -" "$cfg/field.err" ||
+	! grep -Fq "tmpcleaner: cannot parse exclusion rule: x $field_root/keep - nosuch?[2Juser - - (" "$cfg/field.err" ||
 	[ -n "$(tr -d '\n' < "$cfg/field.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
 	echo 'FAIL: the exclusion parse refusal must mask control bytes in the quoted rule'
 	fail=1
@@ -10082,6 +10082,66 @@ if [ "$status" -ne 1 ] || [ -e "$cfg/field.clean" ] || ! grep -Fq 'raw NUL in ru
 	echo 'FAIL: an exclusion with an ambiguous record boundary must stop cleanup'
 	fail=1
 fi
+# Duplicate valid aged x rules draw only a notice from systemd-tmpfiles; they must
+# neither be reported alongside a real exclusion parse error nor break systemd 255
+# status-73 tolerance for unreadable directories.
+printf 'x %s/dup - - - abcmBCM:1h\nx %s/dup - - - abcmBCM:2h\nx %s/bad - - - bogusage\n' \
+	"$field_root" "$field_root" "$field_root" > "$cfg/field.conf.d/50-bad.conf"
+for field_mode in rules legacy-255; do
+	legacy_probe=
+	[ "$field_mode" != legacy-255 ] || legacy_probe=$cfg/field.probe
+	status=0
+	TMPFILES_SHIM_255_PROBE=$legacy_probe TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
+		! grep -Fq "tmpcleaner: cannot parse exclusion rule: x $field_root/bad - - - bogusage (" "$cfg/field.err" ||
+		grep -Fq "tmpcleaner: cannot parse exclusion rule: x $field_root/dup " "$cfg/field.err" ||
+		! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/field.err"; then
+		echo "FAIL: duplicate valid aged x rules must not be reported as parse failures alongside an invalid rule ($field_mode)"
+		fail=1
+	fi
+done
+printf 'x %s/dup - - - abcmBCM:1h\nx %s/dup - - - abcmBCM:2h\n' \
+	"$field_root" "$field_root" > "$cfg/field.conf.d/50-bad.conf"
+for field_pri in 28 29; do
+	field_notice=$(printf '<%s><stdin>:4: Duplicate line for path "%s/dup", ignoring.\n<27>Failed to open directory "%s/secret": Permission denied' \
+		"$field_pri" "$field_root" "$field_root")
+	status=0
+	TMPFILES_SHIM_255_PROBE=$cfg/field.probe KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$field_notice \
+		TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/field.err" ] ||
+		! grep -Fxq "x $field_root/dup - - - abcmBCM:1h" "$cfg/field.out"; then
+		echo "FAIL: systemd 255 exclusion probe must accept status 73 with only non-error <stdin>:N: notices (<$field_pri>)"
+		fail=1
+	fi
+done
+field_mixed_err=$(printf '<29><stdin>:4: Duplicate line for path "%s/dup", ignoring.\n<27><stdin>:3: Invalid\033[2J rule' "$field_root")
+for field_err_name in prefixed unprefixed mixed; do
+	case "$field_err_name" in
+		prefixed)
+			field_err='<27><stdin>:3: Invalid rule'
+			field_want_msg="tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:1h (Invalid rule)" ;;
+		unprefixed)
+			field_err='<stdin>:3: Invalid rule'
+			field_want_msg="tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:1h" ;;
+		mixed)
+			field_err=$field_mixed_err
+			field_want_msg="tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:1h (Invalid?[2J rule)" ;;
+	esac
+	status=0
+	TMPFILES_SHIM_255_PROBE=$cfg/field.probe KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$field_err \
+		TMPCLEANER_CONF=$cfg/field.conf sh "$here/tmpcleaner" --print-rules \
+		> "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
+		! grep -Fxq "$field_want_msg" "$cfg/field.err" ||
+		grep -Fq "tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:2h" "$cfg/field.err" ||
+		! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/field.err" ||
+		[ -n "$(tr -d '\n' < "$cfg/field.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+		echo "FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic ($field_err_name)"
+		fail=1
+	fi
+done
 rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cfg/field.err" "$cfg/field.probe" "$cfg/field.clean"
 # --check-config validates every rule, drop-in, setting and filter without root, the
 # in-use scan, the marker walk, /tmp usage or a preview, and records no metrics or JSON.
