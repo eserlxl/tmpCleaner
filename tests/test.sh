@@ -9240,6 +9240,40 @@ for mode in --dry-run dry-run-last preview --check --check0 --print-removable0 -
 		echo "FAIL: $mode on systemd $version must name the version it needs before the in-use scan"
 		fail=1
 	fi
+	if [ "$shown" = --dry-run ]; then
+		rm -f "$cfg/aged-X.proc"
+		status=0
+		TMPCLEANER_SUMMARY=json TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION="systemd $version" \
+			FIND_SHIM_PROC_LOG=$cfg/aged-X.proc TMPCLEANER_CONF=$cfg/aged-X.conf \
+			sh "$here/tmpcleaner" "$@" < "$cfg/aged-X.in" > "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+		json_preview='{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}'
+		if [ "$status" -ne "$want_status" ] || [ -s "$cfg/aged-X.out" ] || [ -e "$cfg/aged-X.proc" ] ||
+			[ "$(cat "$cfg/aged-X.err")" != "$(printf '%s\n%s' "$diagnostic" "$json_preview")" ]; then
+			echo "FAIL: $mode on systemd $version with TMPCLEANER_SUMMARY=json must report failure \"error\" and zero counts"
+			fail=1
+		fi
+	fi
+done
+# Scan and rule-generation failures in JSON previews still report "protection".
+for preview_case in STAT_SHIM_FAIL=tmp KEEP_SHIM_STATUS=73; do
+	for preview_mode in --dry-run preview; do
+		preview_option=''
+		set -- "$preview_mode"
+		if [ "$preview_mode" = preview ]; then
+			set --
+			preview_option=1
+		fi
+		status=0
+		env "$preview_case" TMPCLEANER_SUMMARY=json TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION='systemd 256' \
+			TMPCLEANER_CONF=$cfg/aged-X.conf sh "$here/tmpcleaner" "$@" \
+			> "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
+		json_preview='{"tmpcleaner":"preview","exit_status":1,"failure":"protection","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}'
+		if [ "$status" -ne 1 ] || [ -s "$cfg/aged-X.out" ] ||
+			[ "$(grep '^[{]' "$cfg/aged-X.err")" != "$json_preview" ]; then
+			echo "FAIL: $preview_case in $preview_mode with TMPCLEANER_SUMMARY=json must report failure \"protection\" and zero counts"
+			fail=1
+		fi
+	done
 done
 # An unparsable version keeps the preview: the backend itself decides.
 status=0

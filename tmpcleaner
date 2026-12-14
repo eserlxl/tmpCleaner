@@ -2529,7 +2529,6 @@ parsed_tmpfiles() {
 }
 
 generate_rules() {
-	failure=protection
 	protection_failed() {
 		echo "${err_tag}tmpcleaner: cannot apply path protections; nothing was removed" >&2
 		exit "$errstatus"
@@ -2550,6 +2549,7 @@ generate_rules() {
 			exit "$errstatus"
 		fi
 	fi
+	failure=protection
 	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
 	scan_failed='' walk_incomplete=''
 	rules || {
