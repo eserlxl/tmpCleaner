@@ -60,33 +60,31 @@ finish() {
 	# Usage errors that exit before the pressure block report false.
 	pressure_json=false
 	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true
-	if [ "$previewing" = 0 ] && [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
-		if [ "$exit_status" -ne 0 ]; then
-			summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
+	if [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
+		json_kind=''
+		if [ "$previewing" = 0 ]; then
+			if [ "$exit_status" -ne 0 ]; then
+				summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
+			fi
+			json_kind=run json_prefix=removed
+			json_files=$summary_files json_directories=$summary_directories json_bytes=$summary_bytes json_counts=$counts_available
+		elif [ "$dry_run_mode" = --dry-run ]; then
+			# A --dry-run cleanup preview, explicit or from TMPCLEANER_PREVIEW=1, reports its
+			# would-remove counts; usage errors, found before the mode is set, report nothing.
+			# Only a successful preview, or backend status 73 with a computed summary, has counts.
+			if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then
+				preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
+			fi
+			json_kind=preview json_prefix=would_remove
+			json_files=$preview_files json_directories=$preview_directories json_bytes=$preview_bytes json_counts=$preview_counts
 		fi
-		failure_category
-		if [ -n "$failure_class" ]; then
-			failure_json=\"$failure_class\"
-		else
+		if [ -n "$json_kind" ]; then
+			failure_category
 			failure_json=null
+			[ -z "$failure_class" ] || failure_json=\"$failure_class\"
+			printf '{"tmpcleaner":"%s","exit_status":%d,"failure":%s,"%s_files":%d,"%s_directories":%d,"%s_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
+				"$json_kind" "$exit_status" "$failure_json" "$json_prefix" "$json_files" "$json_prefix" "$json_directories" "$json_prefix" "$json_bytes" "$json_counts" "$pressure_json" >&2 || :
 		fi
-		printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
-			"$exit_status" "$failure_json" "$summary_files" "$summary_directories" "$summary_bytes" "$counts_available" "$pressure_json" >&2 || :
-	elif [ "$dry_run_mode" = --dry-run ] && [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
-		# A --dry-run cleanup preview, explicit or from TMPCLEANER_PREVIEW=1, reports its
-		# would-remove counts; usage errors, found before the mode is set, report nothing.
-		# Only a successful preview, or backend status 73 with a computed summary, has counts.
-		if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then
-			preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
-		fi
-		failure_category
-		if [ -n "$failure_class" ]; then
-			failure_json=\"$failure_class\"
-		else
-			failure_json=null
-		fi
-		printf '{"tmpcleaner":"preview","exit_status":%d,"failure":%s,"would_remove_files":%d,"would_remove_directories":%d,"would_remove_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
-			"$exit_status" "$failure_json" "$preview_files" "$preview_directories" "$preview_bytes" "$preview_counts" "$pressure_json" >&2 || :
 	fi
 	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
 		write_metrics || :
