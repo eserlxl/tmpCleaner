@@ -73,7 +73,7 @@ exactly one JSON completion record on stderr for each real run, including
 failed runs:
 
 ```json
-{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true,"pressure_active":false}
+{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}
 ```
 
 The schema is fixed: `tmpcleaner` is always `"run"`, `exit_status` is the
@@ -103,6 +103,15 @@ accounting fails.
 `TMPCLEANER_FULL_AGE` for the aged `d` and `D` rules, even if a later step
 failed, and `false` otherwise, including usage errors that stop before the
 `/tmp` usage check. It matches `tmpcleaner_pressure_mode_active` in the same
+run's metrics.
+
+`partial_protection_walk` is a JSON boolean or `null`: `true` when access to a
+live process was incomplete, the `/tmp` inode walk returned status `1` after
+visiting its root, or the `.tmpcleaner-keep` marker walk returned status `1`
+(both tolerated partial walks and strict refusals, even if a later step
+failed); `false` when the protection walks completed; and `null` when
+completeness is unknown (such as early configuration or scan failures). It
+matches `tmpcleaner_partial_protection_walk` (`1`, `0`, or `NaN`) in the same
 run's metrics.
 
 If either walk is incomplete, `TMPCLEANER_LIST=nul` leaves stdout empty.
@@ -343,7 +352,7 @@ With `TMPCLEANER_SUMMARY=json`, a `--dry-run` run, explicit or from
 preview record on stderr, including when it fails:
 
 ```json
-{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":3,"would_remove_directories":2,"would_remove_bytes":4096,"counts_available":true,"pressure_active":false}
+{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":3,"would_remove_directories":2,"would_remove_bytes":4096,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}
 ```
 
 The schema is fixed: `tmpcleaner` is always `"preview"`, so collectors that
@@ -360,6 +369,10 @@ only what the backend could preview. Every other failure, including a summary
 that cannot be computed, uses `false` and zero counts.
 `pressure_active` follows the completion record: `true` when pressure mode
 selected `TMPCLEANER_FULL_AGE` for the preview, `false` otherwise.
+`partial_protection_walk` also follows the completion record: `true` when a
+protection walk was partial (tolerated or refused), `false` when the protection
+walks completed, and `null` when completeness is unknown (for example on an
+early configuration, version, or scan failure).
 
 A preview record never accompanies a `"run"` record, and previews still write no
 metrics. Usage errors stop before the preview mode is known and emit no record.

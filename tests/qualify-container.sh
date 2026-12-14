@@ -174,7 +174,7 @@ else
 	if ! printf '%s\n' "$logs" | grep -Eq '^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run$'; then
 		svc_err="missing prose summary line in journal"
 	else
-		json_count=$(printf '%s\n' "$logs" | grep -c '^{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":[1-9][0-9]*,"removed_directories":[0-9][0-9]*,"removed_bytes":[1-9][0-9]*,"counts_available":true,"pressure_active":false}$' || :)
+		json_count=$(printf '%s\n' "$logs" | grep -c '^{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":[1-9][0-9]*,"removed_directories":[0-9][0-9]*,"removed_bytes":[1-9][0-9]*,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}$' || :)
 		if [ "$json_count" -ne 1 ]; then
 			svc_err="expected 1 JSON completion record with exit_status 0 in journal (got $json_count)"
 		fi

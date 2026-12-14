@@ -58,9 +58,17 @@ finish() {
 	exit_status=$?
 	trap - EXIT
 	trap '' HUP INT TERM
+	if [ -n "$scratch" ] && [ -f "$scratch/partial-protection-walk" ]; then
+		metric_partial_protection_walk=1
+	fi
 	# Usage errors that exit before the pressure block report false.
 	pressure_json=false
 	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true
+	case "${metric_partial_protection_walk:-NaN}" in
+		1) partial_walk_json=true ;;
+		0) partial_walk_json=false ;;
+		*) partial_walk_json=null ;;
+	esac
 	if [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
 		json_kind=''
 		if [ "$previewing" = 0 ]; then
@@ -83,8 +91,8 @@ finish() {
 			failure_category
 			failure_json=null
 			[ -z "$failure_class" ] || failure_json=\"$failure_class\"
-			printf '{"tmpcleaner":"%s","exit_status":%d,"failure":%s,"%s_files":%d,"%s_directories":%d,"%s_bytes":%d,"counts_available":%s,"pressure_active":%s}\n' \
-				"$json_kind" "$exit_status" "$failure_json" "$json_prefix" "$json_files" "$json_prefix" "$json_directories" "$json_prefix" "$json_bytes" "$json_counts" "$pressure_json" >&2 || :
+			printf '{"tmpcleaner":"%s","exit_status":%d,"failure":%s,"%s_files":%d,"%s_directories":%d,"%s_bytes":%d,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}\n' \
+				"$json_kind" "$exit_status" "$failure_json" "$json_prefix" "$json_files" "$json_prefix" "$json_directories" "$json_prefix" "$json_bytes" "$json_counts" "$pressure_json" "$partial_walk_json" >&2 || :
 		fi
 	fi
 	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then
@@ -470,9 +478,6 @@ uptime_elapsed_awk='
 	}'
 write_metrics() {
 	mtmp=
-	if [ -n "$scratch" ] && [ -f "$scratch/partial-protection-walk" ]; then
-		metric_partial_protection_walk=1
-	fi
 	metric_duration=$(START=$metric_started LIMIT='' LC_ALL=C gawk "$uptime_elapsed_awk" /proc/uptime 2>/dev/null) ||
 		metric_duration=NaN
 	mdir=${TMPCLEANER_METRICS%/*}

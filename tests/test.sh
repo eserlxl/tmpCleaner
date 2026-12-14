@@ -3750,10 +3750,10 @@ for pressure_json_case in '95%|true|1' '50%|false|0'; do
 	pressure_json_want=${pressure_json_case#*|}
 	pressure_json_gauge=${pressure_json_want#*|}
 	pressure_json_want=${pressure_json_want%|*}
-	pressure_json_tail=",\"counts_available\":true,\"pressure_active\":$pressure_json_want}"
+	pressure_json_tail=",\"counts_available\":true,\"pressure_active\":$pressure_json_want,\"partial_protection_walk\":false}"
 	rm -f "$cfg/pressure.prom"
 	status=0
-	shim env TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" >/dev/null 2>"$cfg/pressure-json.err" || status=$?
 	if [ "$status" -ne 0 ] || ! grep -Fxq "tmpcleaner_pressure_mode_active $pressure_json_gauge" "$cfg/pressure.prom" ||
 		[ "$(grep '^[{]' "$cfg/pressure-json.err")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":0,"removed_directories":0,"removed_bytes":0'"$pressure_json_tail" ]; then
@@ -3761,7 +3761,7 @@ for pressure_json_case in '95%|true|1' '50%|false|0'; do
 		fail=1
 	fi
 	status=0
-	shim env TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/pressure-json.err" || status=$?
 	pressure_json_record=$(grep '^[{]' "$cfg/pressure-json.err" || :)
 	case "$pressure_json_record" in
@@ -3998,7 +3998,7 @@ for badstate in ' 50%     -|1' ' x%  y%|0'; do
 	# An unclassified failure after validation reports the documented "error" class.
 	status=0; summary_err=$(shim env TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
 	[ "$status" = 1 ] && printf '%s\n' "$summary_err" | grep -Fq '{"tmpcleaner":"run","exit_status":1,"failure":"error",' &&
-		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false,"pressure_active":false}' || {
+		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false,"pressure_active":false,"partial_protection_walk":null}' || {
 		echo "FAIL: df error should report failure \"error\" in the JSON summary ($badstate)"
 		fail=1
 	}
@@ -4026,15 +4026,16 @@ fi
 [ "$fail" = 0 ] || exit 1
 
 # Print the "preview" JSON record that matches the prose summary in $1, with exit
-# status $2 and failure $3; print nothing unless $1 holds exactly one prose summary.
+# status $2, failure $3, and optional partial_protection_walk $4 (false by default);
+# print nothing unless $1 holds exactly one prose summary.
 expected_preview_record() {
-	LC_ALL=C gawk -v status="$2" -v failure="$3" '
+	LC_ALL=C gawk -v status="$2" -v failure="$3" -v partial="${4:-false}" '
 		match($0, /^tmpcleaner: would remove ([0-9]+) files and ([0-9]+) directories \(about ([0-9]+) bytes\)$/, m) {
 			n++; files = m[1]; directories = m[2]; bytes = m[3]
 		}
 		END {
 			if (n == 1)
-				printf "{\"tmpcleaner\":\"preview\",\"exit_status\":%d,\"failure\":%s,\"would_remove_files\":%s,\"would_remove_directories\":%s,\"would_remove_bytes\":%s,\"counts_available\":true,\"pressure_active\":false}\n", status, failure, files, directories, bytes
+				printf "{\"tmpcleaner\":\"preview\",\"exit_status\":%d,\"failure\":%s,\"would_remove_files\":%s,\"would_remove_directories\":%s,\"would_remove_bytes\":%s,\"counts_available\":true,\"pressure_active\":false,\"partial_protection_walk\":%s}\n", status, failure, files, directories, bytes, partial
 		}
 	' "$1"
 }
@@ -4042,7 +4043,7 @@ expected_preview_record() {
 # The service's argument-free invocation can rehearse through its environment,
 # and its JSON record carries the would-remove counts of the prose summary.
 status=0
-TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
+FIND_SHIM_ROOT="$dir" TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 preview_record=$(expected_preview_record "$cfg/preview.err" 0 null)
 if [ "$status" -ne 0 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
@@ -4079,17 +4080,17 @@ for fail_preview_mode in dry preview; do
 	status=0
 	case "$fail_preview_mode" in
 		dry)
-			CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
+			FIND_SHIM_ROOT="$dir" CLEAN_SHIM_STATUS=65 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --dry-run >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 		preview)
-			CLEAN_SHIM_STATUS=65 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
+			FIND_SHIM_ROOT="$dir" CLEAN_SHIM_STATUS=65 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 	esac
 	if [ "$status" -ne 65 ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.prom" ] ||
 		grep -Fq 'would remove' "$cfg/preview.err" || [ -s "$cfg/preview.out" ] ||
-		[ "$(grep '^[{]' "$cfg/preview.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ]; then
+		[ "$(grep '^[{]' "$cfg/preview.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":false}' ]; then
 		echo "FAIL: non-73 backend failure in $fail_preview_mode must propagate status without a zero-removal summary or metrics, and print a backend preview record without counts"
 		fail=1
 	fi
@@ -4098,11 +4099,11 @@ for partial_preview_mode in dry preview; do
 	status=0
 	case "$partial_preview_mode" in
 		dry)
-			CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+			FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
 				TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 		preview)
-			CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+			FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_STATUS=73 TMPCLEANER_PREVIEW=1 TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
 				TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 			;;
 	esac
@@ -4499,14 +4500,14 @@ for dry_fail_status in 0 73; do
 			dry_fail_group=
 			case "$dry_fail_shim" in AWK_SHIM_OWNERS=*) dry_fail_group=owner ;; esac
 			status=0
-			env "$dry_fail_shim" CLEAN_SHIM_POST_STATUS=$dry_fail_status TMPCLEANER_SUMMARY=json \
+			env "$dry_fail_shim" FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_STATUS=$dry_fail_status TMPCLEANER_SUMMARY=json \
 				TMPCLEANER_TOP_GROUP="$dry_fail_group" TMPCLEANER_PREVIEW=$dry_fail_preview \
 				TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" "$@" \
 				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
 			if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
 				grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
 				! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
-				[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ] ||
+				[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":false}' ] ||
 				[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
 				echo "FAIL: a failed --dry-run summary must print an error preview record without counts ($dry_fail_shim, backend $dry_fail_status, $dry_fail_mode)"
 				fail=1
@@ -4858,13 +4859,13 @@ for top_mode in entries bytes; do
 	fi
 	for depth_setting in '' 4; do
 		status=0
-		AWK_SHIM_OWNERS=$cfg/owners.map TMPCLEANER_TOP_GROUP=owner TMPCLEANER_TOP_DEPTH=$depth_setting \
+		AWK_SHIM_OWNERS=$cfg/owners.map FIND_SHIM_ROOT="$dir" TMPCLEANER_TOP_GROUP=owner TMPCLEANER_TOP_DEPTH=$depth_setting \
 			TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/owners.conf \
 			sh "$here/tmpcleaner" --dry-run > "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
 		if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] ||
 			[ "$(grep '^tmpcleaner: would remove' "$cfg/owners.err")" != 'tmpcleaner: would remove 6 files and 0 directories (about 46 bytes)' ] ||
 			[ "$(grep '^tmpcleaner:   ' "$cfg/owners.err")" != "$owners_expected" ] ||
-			[ "$(grep '^[{]' "$cfg/owners.err")" != '{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":6,"would_remove_directories":0,"would_remove_bytes":46,"counts_available":true,"pressure_active":false}' ] ||
+			[ "$(grep '^[{]' "$cfg/owners.err")" != '{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":6,"would_remove_directories":0,"would_remove_bytes":46,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}' ] ||
 			[ ! -f "$dir/owners/alice-shallow" ] || [ ! -f "$dir/owners/zoe/1" ] || [ ! -f "$dir/owners/anon/1" ]; then
 			echo "FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH (TMPCLEANER_TOP=$top_mode, depth='$depth_setting')"
 			fail=1
@@ -9682,7 +9683,7 @@ for mode in --dry-run dry-run-last preview --check --check0 --print-removable0 -
 		TMPCLEANER_SUMMARY=json TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION="systemd $version" \
 			FIND_SHIM_PROC_LOG=$cfg/aged-X.proc TMPCLEANER_CONF=$cfg/aged-X.conf \
 			sh "$here/tmpcleaner" "$@" < "$cfg/aged-X.in" > "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
-		json_preview='{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}'
+		json_preview='{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}'
 		if [ "$status" -ne "$want_status" ] || [ -s "$cfg/aged-X.out" ] || [ -e "$cfg/aged-X.proc" ] ||
 			[ "$(cat "$cfg/aged-X.err")" != "$(printf '%s\n%s' "$diagnostic" "$json_preview")" ]; then
 			echo "FAIL: $mode on systemd $version with TMPCLEANER_SUMMARY=json must report failure \"error\" and zero counts"
@@ -9692,6 +9693,8 @@ for mode in --dry-run dry-run-last preview --check --check0 --print-removable0 -
 done
 # Scan and rule-generation failures in JSON previews still report "protection".
 for preview_case in STAT_SHIM_FAIL=tmp KEEP_SHIM_STATUS=73; do
+	preview_partial=false
+	[ "$preview_case" != STAT_SHIM_FAIL=tmp ] || preview_partial=null
 	for preview_mode in --dry-run preview; do
 		preview_option=''
 		set -- "$preview_mode"
@@ -9700,10 +9703,10 @@ for preview_case in STAT_SHIM_FAIL=tmp KEEP_SHIM_STATUS=73; do
 			preview_option=1
 		fi
 		status=0
-		env "$preview_case" TMPCLEANER_SUMMARY=json TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION='systemd 256' \
+		env "$preview_case" FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_PREVIEW=$preview_option TMPFILES_SHIM_VERSION='systemd 256' \
 			TMPCLEANER_CONF=$cfg/aged-X.conf sh "$here/tmpcleaner" "$@" \
 			> "$cfg/aged-X.out" 2> "$cfg/aged-X.err" || status=$?
-		json_preview='{"tmpcleaner":"preview","exit_status":1,"failure":"protection","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}'
+		json_preview="{\"tmpcleaner\":\"preview\",\"exit_status\":1,\"failure\":\"protection\",\"would_remove_files\":0,\"would_remove_directories\":0,\"would_remove_bytes\":0,\"counts_available\":false,\"pressure_active\":false,\"partial_protection_walk\":$preview_partial}"
 		if [ "$status" -ne 1 ] || [ -s "$cfg/aged-X.out" ] ||
 			[ "$(grep '^[{]' "$cfg/aged-X.err")" != "$json_preview" ]; then
 			echo "FAIL: $preview_case in $preview_mode with TMPCLEANER_SUMMARY=json must report failure \"protection\" and zero counts"
@@ -11753,9 +11756,10 @@ set --
 rm -rf "$link_root" "$cfg/tmp-link.conf" "$cfg/tmp-link.called" "$cfg/tmp-link.out" "$cfg/tmp-link.err"
 # JSON completion records are exact single-line objects, with no prose summary.
 summary_ok() {
-	# An optional seventh argument gives pressure_active, false by default.
-	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s}' \
-		"$1" "$2" "$3" "$4" "$5" "$6" "${7:-false}")
+	# Optional seventh and eighth arguments give pressure_active and
+	# partial_protection_walk, both false by default.
+	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}' \
+		"$1" "$2" "$3" "$4" "$5" "$6" "${7:-false}" "${8:-false}")
 	LC_ALL=C gawk -v expected="$expected" '
 		/^[{]/ { records++; if ($0 != expected) bad = 1 }
 		/^tmpcleaner: [0-9]+ files and [0-9]+ directories disappeared during the run/ { bad = 1 }
@@ -11775,14 +11779,14 @@ printf 'summary byte fixture\n' > "$summary_root/gone/old"
 summary_bytes=$(wc -c < "$summary_root/gone/old")
 old "$summary_root/gone/old" "$summary_root/gone"
 status=0
-TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || [ -e "$summary_root/gone" ] || ! summary_ok 0 null 1 1 "$summary_bytes" true; then
 	echo 'FAIL: JSON summary must report successful disappearance counts exactly once on stderr'
 	fail=1
 fi
 status=0
-TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || ! summary_ok 0 null 0 0 0 true || ! summary_metrics_ok 0 0 0 1; then
 	echo 'FAIL: JSON and metrics must distinguish a successful empty run from unavailable counts'
@@ -11793,7 +11797,7 @@ printf 'gone' > "$summary_root/control"
 old "$summary_root/control"
 ln -s control "$summary_root/replaced"
 status=0
-CLEAN_SHIM_POST_UNLINK=$summary_root/replaced CLEAN_SHIM_POST_RECREATE=1 TMPCLEANER_LIST=nul \
+FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_UNLINK=$summary_root/replaced CLEAN_SHIM_POST_RECREATE=1 TMPCLEANER_LIST=nul \
 	TMPCLEANER_CONF=$cfg/summary.conf TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$summary_root/control" ] || [ ! -f "$summary_root/replaced" ] || [ -L "$summary_root/replaced" ] ||
@@ -11820,7 +11824,7 @@ for x_case in independent overlapping; do
 		echo "FAIL: the $x_case X preview must export the old child once and leave it in place"
 		fail=1
 	fi
-	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-X.conf TMPCLEANER_LIST=nul \
+	if ! FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/snapshot-X.conf TMPCLEANER_LIST=nul \
 		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom sh "$here/tmpcleaner" \
 		> "$cfg/summary.out" 2> "$cfg/summary.err" || [ -e "$x_job/cache/old" ] ||
 		! printf '%s\0' "$x_job/cache/old" | cmp -s - "$cfg/summary.out" ||
@@ -11862,7 +11866,7 @@ if ! FIND_SHIM_CHECK_LOG=$cfg/prefix.walks TMPCLEANER_CONF=$cfg/prefix.conf \
 fi
 : > "$cfg/prefix.walks"
 status=0
-FIND_SHIM_CHECK_LOG=$cfg/prefix.walks CLEAN_SHIM_POST_UNLINK=$prefix_root/ab/unlinked \
+FIND_SHIM_ROOT="$dir" FIND_SHIM_CHECK_LOG=$cfg/prefix.walks CLEAN_SHIM_POST_UNLINK=$prefix_root/ab/unlinked \
 	TMPCLEANER_CONF=$cfg/prefix.conf TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 	sh "$here/tmpcleaner" "--prefix=$prefix_root/a" "--prefix=$prefix_root//b %/" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -11913,7 +11917,7 @@ for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul c
 		old "$summary_root/seen"
 		: > "$cfg/summary.prom"
 		status=0
-		PATH="$cfg/accounting-bin:$PATH" ACCOUNTING_SHIM_FAIL=$accounting_step CLEAN_SHIM_POST_STATUS=$backend_status \
+		PATH="$cfg/accounting-bin:$PATH" FIND_SHIM_ROOT="$dir" ACCOUNTING_SHIM_FAIL=$accounting_step CLEAN_SHIM_POST_STATUS=$backend_status \
 			TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
 			TMPCLEANER_LIST=$list_setting TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -11979,7 +11983,7 @@ for acct_loader_case in \
 			walk-roots-dir) set -- "AWK_SHIM_WALK_ROOTS=$cfg" ;;
 			walk-roots-trunc) set -- "AWK_SHIM_WALK_ROOTS=$cfg/acct-walk-roots-trunc" ;;
 		esac
-		env "$@" CLEAN_SHIM_POST_STATUS=$backend_status \
+		env "$@" FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_STATUS=$backend_status \
 			TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 			TMPCLEANER_LIST=$list_setting TMPCLEANER_TOP_GROUP="$acct_group_setting" \
 			TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
@@ -12040,7 +12044,7 @@ for walk_case in after:0 after:42 before:0 both:0; do
 			: > "$cfg/summary.prom"
 			status=0
 			: > "$cfg/partial-walk.called"
-			shim env FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_MARKER=$cfg/partial-walk.called CLEAN_SHIM_POST_STATUS=$backend_status \
+			shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_MARKER=$cfg/partial-walk.called CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_LIST="$list_setting" TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -12099,7 +12103,7 @@ if can_execute "$@" true; then
 			[ "$backend_status" -eq 0 ] || expected_failure='"backend"'
 			old "$snapshot_root/old"
 			status=0
-			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_POST_STATUS=$backend_status \
+			FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_NO_SEARCH=$snapshot_ancestor CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -12145,13 +12149,13 @@ if can_execute "$@" true; then
 			old "$snapshot_root/old"
 			chmod a-x "$snapshot_ancestor"
 			status=0
-			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
+			FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 			chmod u+x "$snapshot_ancestor"
 			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] || [ ! -f "$snapshot_root/kept" ] ||
-				[ ! -f "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+				[ ! -f "$snapshot_root/old" ] || ! summary_ok "$backend_status" "$expected_failure" 0 0 0 false false true ||
 				! summary_metrics_ok 0 0 0 0; then
 				echo "FAIL: inaccessible standalone $snapshot_type root must report unavailable counts and preserve status $backend_status"
 				fail=1
@@ -12159,14 +12163,14 @@ if can_execute "$@" true; then
 		done
 		chmod a-x "$snapshot_ancestor"
 		status=0
-		CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
+		FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
 			TMPCLEANER_LIST=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		chmod u+x "$snapshot_ancestor"
 		if [ "$status" -ne 42 ] || [ -s "$cfg/summary.out" ] ||
 			! grep -Fxq 'tmpcleaner: removal list withheld: both cleanup walks were incomplete' "$cfg/summary.err" ||
-			! summary_ok 42 '"backend"' 0 0 0 false || ! summary_metrics_ok 0 0 0 0; then
+			! summary_ok 42 '"backend"' 0 0 0 false false true || ! summary_metrics_ok 0 0 0 0; then
 			echo "FAIL: inaccessible standalone $snapshot_type root must mark both walks incomplete on status 42"
 			fail=1
 		fi
@@ -12225,14 +12229,14 @@ if can_execute "$@" true; then
 			old "$glob_jobs/job-1/cache/old" "$glob_jobs/job-2/cache/old"
 			chmod 000 "$glob_jobs/job-1"
 			status=0
-			CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
+			FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 			chmod 700 "$glob_jobs/job-1"
 			if [ "$status" -ne "$backend_status" ] || [ -s "$cfg/summary.out" ] ||
 				[ ! -f "$glob_jobs/job-1/cache/old" ] || [ -e "$glob_jobs/job-2/cache/old" ] ||
-				! summary_ok "$backend_status" "$expected_failure" 0 0 0 false ||
+				! summary_ok "$backend_status" "$expected_failure" 0 0 0 false false true ||
 				! summary_metrics_ok 0 0 0 0; then
 				echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must report unavailable counts and preserve status $backend_status"
 				fail=1
@@ -12240,14 +12244,14 @@ if can_execute "$@" true; then
 		done
 		chmod 000 "$glob_jobs/job-1"
 		status=0
-		CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
+		FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_STATUS=42 \
 			TMPCLEANER_LIST=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 			TMPCLEANER_CONF=$cfg/snapshot-root.conf "$@" sh "$here/tmpcleaner" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		chmod 700 "$glob_jobs/job-1"
 		if [ "$status" -ne 42 ] || [ -s "$cfg/summary.out" ] ||
 			! grep -Fxq 'tmpcleaner: removal list withheld: both cleanup walks were incomplete' "$cfg/summary.err" ||
-			! summary_ok 42 '"backend"' 0 0 0 false || ! summary_metrics_ok 0 0 0 0; then
+			! summary_ok 42 '"backend"' 0 0 0 false false true || ! summary_metrics_ok 0 0 0 0; then
 			echo "FAIL: inaccessible parent of $snapshot_type glob literal suffix must mark both walks incomplete on status 42"
 			fail=1
 		fi
@@ -12339,7 +12343,7 @@ for snapshot_type in x X; do
 		fail=1
 	fi
 	for skipped_target in "$snapshot_root/non-dir" "$snapshot_root/link"; do
-		if ! CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_UNLINK="$skipped_target" TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+		if ! FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null CLEAN_SHIM_POST_UNLINK="$skipped_target" TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
 			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
 			sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ] ||
 			[ -e "$skipped_target" ] || [ -L "$skipped_target" ] ||
@@ -12380,7 +12384,7 @@ for snapshot_type in x X; do
 		echo "FAIL: confirmed missing, non-directory, or final-symlink $snapshot_type glob targets must remain harmless in preview"
 		fail=1
 	fi
-	if ! CAT_SHIM_OUT=/dev/null TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+	if ! FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
 		TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
 		sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -s "$cfg/summary.out" ] ||
 		! summary_ok 0 null 0 0 0 true || ! summary_metrics_ok 0 0 0 1; then
@@ -12407,7 +12411,7 @@ for snapshot_type in x X; do
 done
 # A missing parent and a file root unlinked between walks both allow a complete count.
 printf 'r %s\n' "$snapshot_root/missing/child" "$snapshot_root/kept" > "$cfg/snapshot-root.conf"
-if ! CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
+if ! FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_UNLINK=$snapshot_root/kept TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json \
 	TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/snapshot-root.conf \
 	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || [ -e "$snapshot_root/kept" ] ||
 	! printf '%s\0' "$snapshot_root/kept" | cmp -s - "$cfg/summary.out" ||
@@ -12456,31 +12460,32 @@ for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER
 	old "$summary_root/old"
 	rm -f "$cfg/summary.called"
 	set -- "$summary_failure"
-	expected_status=1 expected_failure='"protection"'
+	expected_status=1 expected_failure='"protection"' expected_partial=false
 	case "$summary_failure" in
 		CLEAN_SHIM_*) expected_status=42 expected_failure='"backend"' ;;
-		TMPCLEANER_AGE=bogus) expected_failure='"config"' ;;
+		TMPCLEANER_AGE=bogus) expected_failure='"config"' expected_partial=null ;;
 		age-overflow)
 			set -- TMPCLEANER_AGE=99999999999999999999d
-			expected_failure='"config"'
+			expected_failure='"config"' expected_partial=null
 			;;
 		full-age-overflow)
 			set -- TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE=99999999999999999999d
-			expected_failure='"config"'
+			expected_failure='"config"' expected_partial=null
 			;;
 		stale-snapshot)
 			set -- FIND_SHIM_SNAPSHOT_DELAY=2 TMPCLEANER_MAX_SCAN_AGE=1
 			expected_failure='"stale-snapshot"'
 			;;
-		strict-walk) set -- FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
-		strict-markers) set -- FIND_SHIM_FAIL=markers-unreadable FIND_SHIM_ROOT="$summary_root" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
-		scan-failure) set -- STAT_SHIM_FAIL=tmp ;;
+		strict-walk) set -- FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1; expected_partial=true ;;
+		strict-markers) set -- FIND_SHIM_FAIL=markers-unreadable FIND_SHIM_ROOT="$summary_root" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1; expected_partial=true ;;
+		scan-failure) set -- STAT_SHIM_FAIL=tmp; expected_partial=null ;;
 	esac
 	status=0
-	shim env "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
+	shim env FIND_SHIM_ROOT="$dir" "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
 		TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 		> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
-	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/summary.out" ] || ! summary_ok "$expected_status" "$expected_failure" 0 0 0 false; then
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/summary.out" ] ||
+		! summary_ok "$expected_status" "$expected_failure" 0 0 0 false false "$expected_partial"; then
 		echo "FAIL: JSON failure summary must report its category and retain exit status with unavailable counts ($summary_failure)"
 		fail=1
 	fi
@@ -12489,6 +12494,89 @@ for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER
 		fail=1
 	fi
 done
+# Both JSON "run" and "preview" records report partial_protection_walk (true, false, null),
+# matching tmpcleaner_partial_protection_walk (1, 0, NaN) on real runs.
+for partial_case in \
+	'complete|false|0|0|null' \
+	'proc-tolerated|true|1|0|null' \
+	'walk-tolerated|true|1|0|null' \
+	'markers-tolerated|true|1|0|null' \
+	'proc-strict|true|1|1|"protection"' \
+	'walk-strict|true|1|1|"protection"' \
+	'markers-strict|true|1|1|"protection"' \
+	'config-early|null|NaN|1|"config"' \
+	'version-early|null|NaN|1|"error"'; do
+	partial_name=${partial_case%%|*}
+	partial_rest=${partial_case#*|}
+	partial_json=${partial_rest%%|*}
+	partial_rest=${partial_rest#*|}
+	partial_gauge=${partial_rest%%|*}
+	partial_rest=${partial_rest#*|}
+	partial_status=${partial_rest%%|*}
+	partial_failure=${partial_rest#*|}
+	set -- FIND_SHIM_ROOT="$dir"
+	case "$partial_name" in
+		complete) ;;
+		proc-tolerated) set -- "$@" FIND_SHIM_DENIED_DIR="/proc/$$/task/$$/fd" ;;
+		walk-tolerated) set -- "$@" FIND_SHIM_FAIL=walk-partial ;;
+		markers-tolerated) set -- "$@" FIND_SHIM_FAIL=markers-unreadable ;;
+		proc-strict) set -- "$@" FIND_SHIM_DENIED_DIR="/proc/$$/task/$$/fd" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
+		walk-strict) set -- "$@" FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
+		markers-strict) set -- "$@" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 ;;
+		config-early) set -- "$@" TMPCLEANER_AGE=bogus ;;
+		version-early) set -- "$@" TMPFILES_SHIM_VERSION='systemd 255' ;;
+	esac
+	if [ "$partial_name" != version-early ]; then
+		printf '1234' > "$summary_root/old"
+		old "$summary_root/old"
+		rm -f "$cfg/summary.prom" "$cfg/summary.called"
+		status=0
+		shim env "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
+			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf \
+			sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		run_files=0 run_bytes=0 run_counts=false
+		if [ "$partial_status" -eq 0 ]; then
+			run_files=1 run_bytes=4 run_counts=true
+		fi
+		if [ "$status" -ne "$partial_status" ] || [ -s "$cfg/summary.out" ] ||
+			{ [ "$partial_status" -eq 0 ] && [ -e "$summary_root/old" ]; } ||
+			{ [ "$partial_status" -ne 0 ] && { [ ! -e "$summary_root/old" ] || [ -e "$cfg/summary.called" ]; }; } ||
+			! grep -Fxq "tmpcleaner_partial_protection_walk $partial_gauge" "$cfg/summary.prom" ||
+			! summary_ok "$partial_status" "$partial_failure" "$run_files" 0 "$run_bytes" "$run_counts" false "$partial_json"; then
+			echo "FAIL: JSON run record must report partial_protection_walk $partial_json like the metrics gauge ($partial_name)"
+			fail=1
+		fi
+	fi
+	for partial_preview_mode in --dry-run preview; do
+		printf '1234' > "$summary_root/old"
+		old "$summary_root/old"
+		rm -f "$cfg/summary.prom"
+		partial_preview_env=
+		partial_preview_arg=--dry-run
+		if [ "$partial_preview_mode" = preview ]; then
+			partial_preview_env=1
+			partial_preview_arg=
+		fi
+		status=0
+		shim env "$@" TMPCLEANER_PREVIEW="$partial_preview_env" TMPCLEANER_SUMMARY=json \
+			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf \
+			sh "$here/tmpcleaner" ${partial_preview_arg:+"$partial_preview_arg"} \
+			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+		if [ "$partial_status" -eq 0 ]; then
+			want_preview=$(expected_preview_record "$cfg/summary.err" 0 null "$partial_json")
+		else
+			want_preview="{\"tmpcleaner\":\"preview\",\"exit_status\":$partial_status,\"failure\":$partial_failure,\"would_remove_files\":0,\"would_remove_directories\":0,\"would_remove_bytes\":0,\"counts_available\":false,\"pressure_active\":false,\"partial_protection_walk\":$partial_json}"
+		fi
+		if [ "$status" -ne "$partial_status" ] || [ -s "$cfg/summary.out" ] || [ ! -e "$summary_root/old" ] ||
+			[ -e "$cfg/summary.prom" ] || [ -z "$want_preview" ] ||
+			[ "$(grep -c '^[{]' "$cfg/summary.err")" -ne 1 ] ||
+			[ "$(grep '^[{]' "$cfg/summary.err")" != "$want_preview" ]; then
+			echo "FAIL: JSON preview record must report partial_protection_walk $partial_json ($partial_name, $partial_preview_mode)"
+			fail=1
+		fi
+	done
+done
+rm -f "$cfg/summary.prom" "$cfg/summary.called"
 touch "$summary_root/old"
 old "$summary_root/old"
 for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
@@ -12810,7 +12898,7 @@ if [ "$status" -ne 143 ] ||
 fi
 rm -f "$cfg/duration.prom" "$cfg/term.marker"
 # Repeat the gated TERM run with JSON completion reporting enabled.
-env PATH="$shimdir:$PATH" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=2 \
+env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=2 \
 	TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
 term_pid=$!
@@ -12833,7 +12921,7 @@ fi
 # The duration shim sends TERM only after finish() has emitted its JSON record.
 rm -f "$cfg/duration.prom"
 status=0
-env TMPDIR="$term_tmp" CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF="$cfg/duration.conf" \
+env FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF="$cfg/duration.conf" \
 	TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 	sh -c 'DURATION_SHIM_SIGNAL_PID=$$; export DURATION_SHIM_SIGNAL_PID; exec sh "$1"' \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
@@ -12986,7 +13074,7 @@ for bad_top in bogus 0 1 "bytes${nl}"; do
 	if [ "$status" -ne 1 ] || [ -s "$cfg/top.out" ] || [ -e "$cfg/top.called" ] ||
 		[ ! -e "$ctrl_top/big" ] || [ ! -e "$dir/top/sub/3" ] ||
 		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_TOP (expected entries, bytes or empty)' "$cfg/summary.err" ||
-		! summary_ok 1 '"config"' 0 0 0 false; then
+		! summary_ok 1 '"config"' 0 0 0 false false null; then
 		echo "FAIL: invalid TMPCLEANER_TOP must fail with config error before cleanup ($bad_top)"
 		fail=1
 	fi
@@ -13152,7 +13240,7 @@ for top_mode in entries bytes; do
 	fi
 	for summary_mode in '' json; do
 		if [ "$summary_mode" = json ]; then
-			owners_expected=$(printf '%s\n%s' "$owners_lines" '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":6,"removed_directories":0,"removed_bytes":46,"counts_available":true,"pressure_active":false}')
+			owners_expected=$(printf '%s\n%s' "$owners_lines" '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":6,"removed_directories":0,"removed_bytes":46,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}')
 		else
 			owners_expected=$(printf 'tmpcleaner: 6 files and 0 directories disappeared during the run\n%s' "$owners_lines")
 		fi
@@ -13165,7 +13253,7 @@ for top_mode in entries bytes; do
 			printf '0123456789' > "$dir/owners/anon/1"
 			old "$dir/owners/alice-shallow" "$dir/owners/alice/sub/2" "$dir/owners/uid/1" "$dir/owners/ctrl/1" "$dir/owners/zoe/1" "$dir/owners/anon/1"
 			status=0
-			AWK_SHIM_OWNERS=$cfg/owners.map TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=owner \
+			AWK_SHIM_OWNERS=$cfg/owners.map FIND_SHIM_ROOT="$dir" TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=owner \
 				TMPCLEANER_TOP_DEPTH=$depth_setting TMPCLEANER_SUMMARY=$summary_mode TMPCLEANER_TOP=$top_mode \
 				TMPCLEANER_CONF=$cfg/owners.conf sh "$here/tmpcleaner" > "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
 			if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] || [ "$(cat "$cfg/owners.err")" != "$owners_expected" ] ||
@@ -13272,7 +13360,7 @@ done
 # With JSON summaries the prose line is dropped, the breakdown stays and the
 # single completion record follows it; every group fits in ten lines, so the
 # breakdown sums to the record's counts.
-top_json_record='{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":4,"removed_directories":1,"removed_bytes":1030,"counts_available":true,"pressure_active":false}'
+top_json_record='{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":4,"removed_directories":1,"removed_bytes":1030,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}'
 for top_mode in unset bytes; do
 	mkdir -p "$dir/top/sub"
 	printf '0123456789' > "$dir/top/1"
@@ -13282,11 +13370,11 @@ for top_mode in unset bytes; do
 	old "$dir/top/1" "$dir/top/2" "$dir/top/sub/3" "$dir/top/sub" "$dir/top" "$ctrl_top/big" "$ctrl_top"
 	status=0
 	if [ "$top_mode" = unset ]; then
-		TMPCLEANER_LIST=top TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_LIST=top TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
 			> "$cfg/top.out" 2> "$cfg/top.err" || status=$?
 		top_json_expected=$(printf 'tmpcleaner:   4 under %s\ntmpcleaner:   1 under %s\n%s' "$dir" "$ctrl_masked" "$top_json_record")
 	else
-		TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
+		FIND_SHIM_ROOT="$dir" TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
 			> "$cfg/top.out" 2> "$cfg/top.err" || status=$?
 		top_json_expected=$(printf 'tmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s\n%s' "$ctrl_masked" "$dir" "$top_json_record")
 	fi
@@ -15454,7 +15542,7 @@ for redirect_case in to-b:0 to-b:42 to-empty:0 to-dangling:0 unlink:0; do
 	ln -sfn "$alias_root/dir-a" "$alias_root/parent-alias"
 	: > "$cfg/summary.prom"
 	status=0
-	CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
+	FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_STATUS=$backend_status CLEAN_SHIM_POST_REDIRECT_LINK=$alias_root/parent-alias \
 		CLEAN_SHIM_POST_REDIRECT_TARGET=$redirect_target \
 		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 		TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
@@ -15708,7 +15796,7 @@ printf 'd %s/dir-a - - - amM:12h\nd %s/parent-alias/nested/sub - - - amM:12h\n' 
 	"$alias_root" "$alias_root" > "$cfg/alias-acct.conf"
 : > "$cfg/summary.prom"
 status=0
-TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+FIND_SHIM_ROOT="$dir" TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
 	TMPCLEANER_CONF=$cfg/alias-acct.conf sh "$here/tmpcleaner" \
 	> "$cfg/alias-acct.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$alias_root/dir-a/nested" ] ||
@@ -15972,7 +16060,7 @@ for act_variant in plain dquoted squoted hex dmod; do
 		fail=1
 	fi
 	status=0
-	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" TMPCLEANER_LIST=nul \
+	FIND_SHIM_ROOT="$dir" CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/act-$act_variant.conf" TMPCLEANER_LIST=nul \
 		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/act-$act_variant.prom" sh "$here/tmpcleaner" \
 		> "$cfg/act-$act_variant.nul.raw" 2> "$cfg/act-$act_variant.json" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$act_sub/old-file" ] || [ -e "$act_sub/gone-dir" ] || [ ! -f "$act_sub/kept-dir/fresh" ]; then
@@ -15996,7 +16084,7 @@ for act_variant in plain dquoted squoted hex dmod; do
 	sed "s#$act_sub#ROOT#g" "$cfg/act-$act_variant.list.raw" | LC_ALL=C sort > "$cfg/act-$act_variant.list"
 	if [ "$act_variant" = plain ]; then
 		if [ "$(cat "$cfg/act-plain.dry")" != 'tmpcleaner: would remove 2 files and 1 directories (about 11 bytes)' ] ||
-			[ "$(cat "$cfg/act-plain.json")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":2,"removed_directories":1,"removed_bytes":11,"counts_available":true,"pressure_active":false}' ]; then
+			[ "$(cat "$cfg/act-plain.json")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":2,"removed_directories":1,"removed_bytes":11,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}' ]; then
 			echo 'FAIL: plain directory action baseline did not record expected counts and bytes'
 			fail=1
 		fi
