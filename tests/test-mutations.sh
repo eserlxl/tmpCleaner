@@ -51,6 +51,11 @@ x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	
 check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper drop-in d rule)
 top-group-unknown-owner	key = (path in owners) ? "o" owners[path] : "u"	key = (path in owners) ? "o" owners[path] : "o"	FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner
 socket-path-match	if (id[1] == tmpdev && id[3] == type) {	if (id[1] == tmpdev && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
+json-pressure-active	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=false	FAIL: the JSON run record must report pressure_active true like the metrics gauge (95%|true|1)
+json-preview-counts-gating	if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then	if [ "$preview_counts" != true ] || [ "$exit_status" -ne 0 ]; then	FAIL: backend status 73 in dry must keep the partial removal summary, exit 73, write no metrics, and report the counts in a backend preview record
+check0-reasons-holds-marker	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	else if ((path in markers) || inside(path, markers)) reason = "marker"	FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory
+check-sources-unparsed-glob	if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {	if (1) {	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper glob root)
+top-depth-components	for (i = 1; i <= depth; i++) {	for (i = 1; i <= 1; i++) {	FAIL: TMPCLEANER_TOP_DEPTH should regroup the --dry-run breakdown by job directory with unchanged totals (TMPCLEANER_TOP=entries)
 EOF
 }
 
