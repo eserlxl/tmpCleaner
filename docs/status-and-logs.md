@@ -82,7 +82,7 @@ fixed strings on a non-zero exit:
 
 | `failure` | Meaning |
 | --- | --- |
-| `config` | Failure before option and `TMPCLEANER_*` validation completes, including a scratch directory that cannot be created, an unreadable configuration file or drop-in, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, and an `--exclude-from0` file that is not a readable regular file. |
+| `config` | Failure before option and `TMPCLEANER_*` validation completes, including an unreadable, non-regular, or malformed `--env-file` (or an unknown key or control byte inside it), a scratch directory that cannot be created, an unreadable configuration file or drop-in, a missing, non-directory, or unreadable `TMPCLEANER_CONF_D`, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, and an `--exclude-from0` file that is not a readable regular file. |
 | `protection` | Rule generation failed, including unreadable or malformed mount information, a `cannot preserve directory access time` refusal, an in-use scan failure, an incomplete strict protection walk, or a rejected configuration rule (an unparsable exclusion, or a cleanup root outside `/tmp` or across a nested `/tmp` mount). |
 | `stale-snapshot` | `TMPCLEANER_MAX_SCAN_AGE` refused cleanup because the snapshot was too old or its age could not be determined. |
 | `backend` | `systemd-tmpfiles --clean` returned non-zero. |
@@ -397,14 +397,16 @@ groups:
         expr: sum(increase(tmpcleaner_failures_total[1h])) > 0
 ```
 
-Metrics publication is armed after CLI and metrics-path validation and preview
-classification, before scratch creation. Real runs that fail after that point
-(including configuration, pressure, scratch or in-use scan failures) replace
-stale success metrics with their nonzero exit status and zero removals when
-cleanup counts were not obtained, while incrementing `tmpcleaner_runs_total`
-and the active `tmpcleaner_failures_total` category and preserving prior
-`tmpcleaner_removed_*_total` values. Invalid CLI usage, an invalid metrics path
-or an invalid `TMPCLEANER_PREVIEW` leaves metrics untouched.
+Metrics publication is armed after CLI, `--env-file`, metrics-path validation,
+and preview classification, before scratch creation. Real runs that fail after
+that point (including `TMPCLEANER_CONF_D` and other configuration failures,
+pressure, scratch or in-use scan failures) replace stale success metrics with
+their nonzero exit status and zero removals when cleanup counts were not
+obtained, while incrementing `tmpcleaner_runs_total` and the active
+`tmpcleaner_failures_total` category and preserving prior
+`tmpcleaner_removed_*_total` values. Invalid CLI usage, an unreadable or invalid
+`--env-file`, an invalid metrics path or an invalid `TMPCLEANER_PREVIEW` leaves
+metrics untouched.
 All preview modes preserve an existing metrics file even when they fail.
 Publication uses the shell's exit handler: `SIGHUP`, `SIGINT`, and `SIGTERM`
 publish exit status `129`, `130`, and `143`, while `SIGKILL` leaves the
