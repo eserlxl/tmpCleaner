@@ -13054,7 +13054,27 @@ if [ "$status" -ne 42 ] ||
 	! grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 0' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_failure{category="signal"} 0' "$cfg/duration.prom" ||
-	! grep -Fxq 'tmpcleaner_last_failure{category="error"} 0' "$cfg/duration.prom"; then
+	! grep -Fxq 'tmpcleaner_last_failure{category="error"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_runs_total Total number of completed real runs.' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_runs_total counter' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_failures_total Total number of failed real runs by failure category.' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_failures_total counter' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="config"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="protection"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="stale-snapshot"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="signal"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="error"} 0' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_removed_files_total Total number of files removed across runs with complete counts.' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_removed_files_total counter' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 0' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_removed_directories_total Total number of directories removed across runs with complete counts.' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_removed_directories_total counter' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 0' "$cfg/duration.prom" ||
+	! grep -Fxq '# HELP tmpcleaner_removed_bytes_total Total apparent size in bytes of non-directory entries observed removed across runs with complete counts.' "$cfg/duration.prom" ||
+	! grep -Fxq '# TYPE tmpcleaner_removed_bytes_total counter' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 0' "$cfg/duration.prom"; then
 	echo 'FAIL: a first-ever failing run must write 0 for tmpcleaner_last_success_timestamp_seconds'
 	fail=1
 fi
@@ -13075,11 +13095,206 @@ if [ "$status" -ne 42 ] || [ -e "$dir/backend-gauges/old" ] ||
 	! grep -Fxq "tmpcleaner_removed_bytes $backend_gauge_bytes" "$cfg/backend-gauges.prom" ||
 	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/backend-gauges.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 42' "$cfg/backend-gauges.prom" ||
-	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/backend-gauges.prom"; then
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 0' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 0' "$cfg/backend-gauges.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 0' "$cfg/backend-gauges.prom"; then
 	echo 'FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts'
 	fail=1
 fi
-rm -rf "$dir/backend-gauges" "$cfg/backend-gauges.conf" "$cfg/backend-gauges.prom" "$cfg/backend-gauges.err"
+rm -rf "$dir/backend-gauges" "$cfg/backend-gauges.conf" "$cfg/backend-gauges.prom" "$cfg/backend-gauges.lck" "$cfg/backend-gauges.err"
+# Cumulative counters monotonically accumulate across real runs, count each
+# failure category, preserve removal totals when counts are unavailable,
+# ignore symlink targets, and reset malformed prior lines cleanly to 0.
+counter_root=$(mktemp -d "$dir/counters.XXXXXX")
+printf 'd %s - - - amM:12h\n' "$counter_root" > "$cfg/counters.conf"
+rm -rf "$cfg/counters.prom" "$cfg/counters.lck"
+mkdir "$counter_root/d1"
+printf '1234' > "$counter_root/f1"
+printf '567890' > "$counter_root/d1/f2"
+old "$counter_root/f1" "$counter_root/d1/f2" "$counter_root/d1"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/f1" ] || [ -e "$counter_root/d1" ] ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 10' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="config"} 0' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 0' "$cfg/counters.prom"; then
+	echo 'FAIL: first real run must initialize cumulative counters from complete removal counts'
+	fail=1
+fi
+mkdir "$counter_root/d2"
+printf 'abcdefg' > "$counter_root/d2/f3"
+old "$counter_root/d2/f3" "$counter_root/d2"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/d2" ] ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes 7' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 3' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 17' "$cfg/counters.prom"; then
+	echo 'FAIL: consecutive real runs must accumulate cumulative counters while keeping last-run gauges'
+	fail=1
+fi
+status=0
+shim env TMPCLEANER_SUMMARY=bogus TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 1 ]; then
+	echo 'FAIL: config failure counter fixture should exit 1'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 1 ]; then
+	echo 'FAIL: protection failure counter fixture should exit 1'
+	fail=1
+fi
+status=0
+shim env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_MAX_SCAN_AGE=1 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 1 ]; then
+	echo 'FAIL: stale-snapshot failure counter fixture should exit 1'
+	fail=1
+fi
+printf 'backend-fail-bytes' > "$counter_root/bfail"
+old "$counter_root/bfail"
+status=0
+shim env CLEAN_SHIM_POST_STATUS=42 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 42 ] || [ -e "$counter_root/bfail" ] ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes 18' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 3' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 17' "$cfg/counters.prom"; then
+	echo 'FAIL: backend failure with unavailable counts must preserve cumulative removal counters'
+	fail=1
+fi
+status=0
+shim env DF_SHIM_STATUS=1 TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 1 ] ||
+	! grep -Fxq 'tmpcleaner_runs_total 7' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="config"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="protection"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="stale-snapshot"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="signal"} 0' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="error"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 3' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 17' "$cfg/counters.prom"; then
+	echo 'FAIL: failed runs must increment only their failure category and preserve cumulative removal totals'
+	fail=1
+fi
+printf 'partial-walk' > "$counter_root/partial"
+old "$counter_root/partial"
+rm -f "$cfg/counters.clean"
+status=0
+shim env FIND_SHIM_FAIL=snapshot-after-partial CLEAN_SHIM_MARKER=$cfg/counters.clean \
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/partial" ] ||
+	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 8' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="config"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="protection"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="stale-snapshot"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="signal"} 0' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="error"} 1' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 3' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 2' "$cfg/counters.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 17' "$cfg/counters.prom"; then
+	echo 'FAIL: partial snapshot walk must increment runs_total while preserving cumulative removal counters'
+	fail=1
+fi
+cat > "$cfg/counters-target.prom" <<'EOF'
+tmpcleaner_last_success_timestamp_seconds 12345
+tmpcleaner_runs_total 77
+tmpcleaner_failures_total{category="backend"} 9
+tmpcleaner_removed_files_total 88
+tmpcleaner_removed_directories_total 11
+tmpcleaner_removed_bytes_total 9999
+EOF
+cp "$cfg/counters-target.prom" "$cfg/counters-target.expected"
+ln -s counters-target.prom "$cfg/counters-link.prom"
+printf '12345' > "$counter_root/linkfile"
+old "$counter_root/linkfile"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-link.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/linkfile" ] ||
+	[ -L "$cfg/counters-link.prom" ] || [ ! -f "$cfg/counters-link.prom" ] ||
+	! cmp -s "$cfg/counters-target.expected" "$cfg/counters-target.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/counters-link.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 0' "$cfg/counters-link.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 1' "$cfg/counters-link.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 0' "$cfg/counters-link.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 5' "$cfg/counters-link.prom"; then
+	echo 'FAIL: metrics symlink must be replaced without inheriting prior counters or modifying target'
+	fail=1
+fi
+cat > "$cfg/counters-corrupt.prom" <<'EOF'
+not a valid prom line
+tmpcleaner_last_success_timestamp_seconds bogus
+tmpcleaner_runs_total -5
+tmpcleaner_failures_total{category="config"} NaN
+tmpcleaner_failures_total{category="protection"} 4
+tmpcleaner_failures_total{category="backend"} 1.5
+tmpcleaner_failures_total{category="error"} 99extra
+tmpcleaner_removed_files_total bogus
+tmpcleaner_removed_directories_total -1
+tmpcleaner_removed_bytes_total 1e309
+EOF
+printf '1234567' > "$counter_root/corruptfile"
+old "$counter_root/corruptfile"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/corruptfile" ] ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="config"} 0' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="protection"} 4' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 0' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="error"} 0' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 1' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 0' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 7' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: malformed prior counters must reset cleanly to 0 while valid counters carry forward'
+	fail=1
+fi
+printf 'tmpcleaner_runs_total 2\ntmpcleaner_removed_bytes_total 5000000000\n' > "$cfg/counters-corrupt.prom"
+printf '1234567' > "$counter_root/largebytes"
+old "$counter_root/largebytes"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/largebytes" ] ||
+	! grep -Fxq 'tmpcleaner_runs_total 3' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 5000000007' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: cumulative byte counters above 32-bit range must accumulate as plain integers'
+	fail=1
+fi
+rm -rf "$counter_root" "$cfg/counters.conf" "$cfg/counters.prom" "$cfg/counters.lck" "$cfg/counters.clean" \
+	"$cfg/counters-target.prom" "$cfg/counters-target.expected" \
+	"$cfg/counters-link.prom" "$cfg/counters-link.lck" \
+	"$cfg/counters-corrupt.prom" "$cfg/counters-corrupt.lck"
 for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 	status=0
 	shim env DATE_SHIM_VALUE=${duration_case%:*} CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=${duration_case#*:} \
@@ -13114,6 +13329,8 @@ if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN
 	! grep -Fxq 'tmpcleaner_removed_files 0' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_removed_directories 0' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_removed_bytes 0' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 5' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 3' "$cfg/duration.prom" ||
 	grep -Fq 'cannot write metrics' "$cfg/duration.err"; then
 	echo 'FAIL: duration calculation failure must retain other gauges and status without a warning'
 	fail=1
@@ -13201,6 +13418,8 @@ for order in 42:0 0:42; do
 	if [ "$first_status:$second_status" != "$order" ] ||
 		! grep -Fxq "tmpcleaner_last_success_timestamp_seconds $expected_success" "$gate/run.prom" ||
 		! grep -Fxq "tmpcleaner_last_exit_status $second_status" "$gate/run.prom" ||
+		! grep -Fxq 'tmpcleaner_runs_total 7' "$gate/run.prom" ||
+		! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 4' "$gate/run.prom" ||
 		! cmp -s "$cfg/duration.prom" "$gate/first.seen" ||
 		! cmp -s "$gate/first.staged" "$gate/second.seen" ||
 		! cmp -s "$gate/second.staged" "$gate/run.prom"; then
@@ -13237,6 +13456,8 @@ forget_pid "$term_pid"
 if [ "$status" -ne 143 ] ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 143' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_failure{category="signal"} 1' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/duration.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="signal"} 1' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/duration.prom" ||
 	[ -n "$(find "$term_tmp" -mindepth 1 -print -quit)" ]; then
 	echo 'FAIL: a TERM-killed run must exit 143, publish status 143 with success timestamp 0, and remove its scratch directory'
@@ -13364,7 +13585,27 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Eq '^tmpcleaner_last_run_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_scan_duration_seconds Elapsed seconds from the start of the in-use scan to cleanup start (NaN when unknown).' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_scan_duration_seconds gauge' "$cfg/metrics.prom" &&
-	grep -Eq '^tmpcleaner_scan_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom"; }; then
+	grep -Eq '^tmpcleaner_scan_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_runs_total Total number of completed real runs.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_runs_total counter' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_failures_total Total number of failed real runs by failure category.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_failures_total counter' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="config"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="protection"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="stale-snapshot"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="backend"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="signal"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_failures_total{category="error"} 0' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_removed_files_total Total number of files removed across runs with complete counts.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_removed_files_total counter' "$cfg/metrics.prom" &&
+	grep -Fxq "tmpcleaner_removed_files_total $expected_files" "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_removed_directories_total Total number of directories removed across runs with complete counts.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_removed_directories_total counter' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_removed_directories_total 2' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_removed_bytes_total Total apparent size in bytes of non-directory entries observed removed across runs with complete counts.' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_removed_bytes_total counter' "$cfg/metrics.prom" &&
+	grep -Fxq 'tmpcleaner_removed_bytes_total 0' "$cfg/metrics.prom"; }; then
 	echo "FAIL: real run should write all gauges matching the summary counts and pressure decision"
 	fail=1
 fi

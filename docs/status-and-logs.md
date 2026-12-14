@@ -166,7 +166,10 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
 `tmpcleaner_last_failure`, `tmpcleaner_pressure_mode_active`,
 `tmpcleaner_last_run_duration_seconds`, and `tmpcleaner_scan_duration_seconds`
-gauges for the Prometheus `node_exporter` textfile collector. Preview modes
+gauges, together with five cumulative counters (`tmpcleaner_runs_total`,
+`tmpcleaner_failures_total`, `tmpcleaner_removed_files_total`,
+`tmpcleaner_removed_directories_total`, and `tmpcleaner_removed_bytes_total`),
+for the Prometheus `node_exporter` textfile collector. Preview modes
 (`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`, `--check0`,
 `--check-config`, `--suggest-exclusions`) never touch the file, and a write
@@ -175,7 +178,10 @@ failure logs one line to stderr without changing the run's exit status.
 Publication serializes concurrent runs on a persistent sibling `<name>.lck`
 directory in the textfile collector directory (for example `tmpcleaner.lck`
 alongside `tmpcleaner.prom`). Keeping `<name>.lck` across runs lets concurrent
-writers lock the same inode without matching `*.prom`. `tmpcleaner` creates
+writers lock the same inode without matching `*.prom`, and ensures the
+read-increment-write of prior counters and
+`tmpcleaner_last_success_timestamp_seconds` is serialized across overlapping
+runs. `tmpcleaner` creates
 `<name>.lck` with mode `0700`, requires it to be a non-symlink directory owned
 by the invoking user, and acquires an exclusive `flock` with a 10-second
 timeout (`flock -w 10`). If `<name>.lck` is a symlink, not a directory, owned
@@ -343,11 +349,61 @@ groups:
         for: 15m
 ```
 
+Five cumulative `counter` families complement the last-run gauges so Prometheus
+can compute multi-hour or daily totals and failure rates with `increase()` and
+`rate()` even when scrapes are much more frequent than the 15-minute timer:
+
+- `tmpcleaner_runs_total`: total number of completed real runs that published
+  metrics, incremented by `1` on both successful and failed runs.
+- `tmpcleaner_failures_total{category="..."}`: total number of failed real runs
+  for each fixed failure category (`config`, `protection`, `stale-snapshot`,
+  `backend`, `signal`, and `error`). Each series starts at `0`, increments by
+  `1` for the active category on a nonzero exit, and stays unchanged on exit
+  `0`.
+- `tmpcleaner_removed_files_total`, `tmpcleaner_removed_directories_total`, and
+  `tmpcleaner_removed_bytes_total`: cumulative files, directories, and apparent
+  bytes removed across runs with complete counts (`tmpcleaner_counts_available
+  == 1`). Runs without complete counts — including failed runs, backend
+  failures after two complete walks, and partial snapshot walks — leave these
+  three counters unchanged while still incrementing `tmpcleaner_runs_total`
+  (and the active `tmpcleaner_failures_total` series on failure).
+
+Inside the `<name>.lck` flock, `tmpcleaner` reads prior counter values only
+when `TMPCLEANER_METRICS` is an existing regular, non-symlink file, adds the
+current run's deltas, and publishes the updated totals atomically. Missing or
+unparseable prior counter lines default cleanly to `0`, and a symlink at
+`TMPCLEANER_METRICS` is replaced atomically without reading or altering its
+target (so counters start from `0` plus the current run). Removing the `.prom`
+file resets all counters to `0`, which PromQL `increase()` and `rate()` handle
+automatically as a counter reset:
+
+```promql
+# Files and bytes removed over the last 24 hours
+increase(tmpcleaner_removed_files_total[24h])
+increase(tmpcleaner_removed_bytes_total[24h])
+
+# Failure rate per second by category over the last hour
+rate(tmpcleaner_failures_total[1h])
+
+# Total failures by category over the last 24 hours
+sum by (category) (increase(tmpcleaner_failures_total[24h]))
+```
+
+```yaml
+groups:
+  - name: tmpcleaner-counters
+    rules:
+      - alert: TmpcleanerFailuresIncreasing
+        expr: sum(increase(tmpcleaner_failures_total[1h])) > 0
+```
+
 Metrics publication is armed after CLI and metrics-path validation and preview
 classification, before scratch creation. Real runs that fail after that point
 (including configuration, pressure, scratch or in-use scan failures) replace
 stale success metrics with their nonzero exit status and zero removals when
-cleanup counts were not obtained. Invalid CLI usage, an invalid metrics path
+cleanup counts were not obtained, while incrementing `tmpcleaner_runs_total`
+and the active `tmpcleaner_failures_total` category and preserving prior
+`tmpcleaner_removed_*_total` values. Invalid CLI usage, an invalid metrics path
 or an invalid `TMPCLEANER_PREVIEW` leaves metrics untouched.
 All preview modes preserve an existing metrics file even when they fail.
 Publication uses the shell's exit handler: `SIGHUP`, `SIGINT`, and `SIGTERM`

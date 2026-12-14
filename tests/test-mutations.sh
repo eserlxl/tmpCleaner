@@ -74,6 +74,7 @@ check-config-status73-error	/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }	0 { pa
 scan-duration-metric	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEANER_METRICS:-}" ]; then	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then	FAIL: scan duration must measure scan and snapshot time independently of backend delay
 expired-markers-export	if [ "$expired_markers_sorted" != 1 ]; then	if false; then	FAIL: --print-expired-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure
 conf-d-missing-refusal	if [ -n "${TMPCLEANER_CONF_D:-}" ] || [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	if [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	missing.conf.d): rc 0, want 1
+metrics-counter-counts-gate	if (ENVIRON["COUNTS_AVAILABLE"] == "true") {	if (1) {	FAIL: backend failure with unavailable counts must preserve cumulative removal counters
 EOF
 }
 

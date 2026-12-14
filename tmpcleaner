@@ -500,16 +500,6 @@ write_metrics() {
 		# Another holder must not stall the run: give up on metrics after 10 s.
 		flock -w 10 -x 9 || exit 1
 		now=$(date +%s) || exit 1
-		last_success=0
-		if [ "$exit_status" = 0 ]; then
-			last_success=$now
-		elif [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_METRICS" ]; then
-			prev_success=$(LC_ALL=C gawk '/^tmpcleaner_last_success_timestamp_seconds [0-9]+$/ { print $2; exit }' "$TMPCLEANER_METRICS" 2>/dev/null) || prev_success=
-			case "$prev_success" in
-				*[!0-9]*|'') ;;
-				*) last_success=$prev_success ;;
-			esac
-		fi
 		failure_category
 		metric_counts=0
 		[ "$counts_available" != true ] || metric_counts=1
@@ -522,6 +512,99 @@ write_metrics() {
 			signal) fail_signal=1 ;;
 			error) fail_error=1 ;;
 		esac
+		last_success=0
+		[ "$exit_status" != 0 ] || last_success=$now
+		runs_total=1
+		fail_config_total=$fail_config fail_protection_total=$fail_protection fail_stale_snapshot_total=$fail_stale_snapshot
+		fail_backend_total=$fail_backend fail_signal_total=$fail_signal fail_error_total=$fail_error
+		removed_files_total=0 removed_directories_total=0 removed_bytes_total=0
+		if [ "$counts_available" = true ]; then
+			removed_files_total=$metric_files
+			removed_directories_total=$metric_directories
+			removed_bytes_total=$metric_bytes
+		fi
+		if [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_METRICS" ]; then
+			prev_metrics=$(
+				NOW=$now EXIT_STATUS=$exit_status FAILURE_CLASS=$failure_class \
+				COUNTS_AVAILABLE=$counts_available \
+				ADD_FILES=$metric_files ADD_DIRS=$metric_directories ADD_BYTES=$metric_bytes \
+				LC_ALL=C gawk '
+					function uint(s, v) {
+						if (s !~ /^[0-9]+$/) return 0
+						v = s + 0
+						if (v < 0 || v >= 1e300 || sprintf("%.0f", v) !~ /^[0-9]+$/) return 0
+						return v
+					}
+					/^tmpcleaner_last_success_timestamp_seconds [0-9]+$/ {
+						if (!seen["last_success"]++) last_success = $2
+						next
+					}
+					/^tmpcleaner_runs_total [0-9]+$/ {
+						if (!seen["runs"]++) runs = uint($2)
+						next
+					}
+					/^tmpcleaner_failures_total\{category="(config|protection|stale-snapshot|backend|signal|error)"\} [0-9]+$/ {
+						cat = $1
+						sub(/^tmpcleaner_failures_total\{category="/, "", cat)
+						sub(/"\}$/, "", cat)
+						if (!seen["fail:" cat]++) fail[cat] = uint($2)
+						next
+					}
+					/^tmpcleaner_removed_files_total [0-9]+$/ {
+						if (!seen["files"]++) files = uint($2)
+						next
+					}
+					/^tmpcleaner_removed_directories_total [0-9]+$/ {
+						if (!seen["dirs"]++) dirs = uint($2)
+						next
+					}
+					/^tmpcleaner_removed_bytes_total [0-9]+$/ {
+						if (!seen["bytes"]++) bytes = uint($2)
+						next
+					}
+					END {
+						if (ENVIRON["EXIT_STATUS"] == "0") last_success = ENVIRON["NOW"]
+						else if (last_success == "") last_success = "0"
+						runs += 1
+						fc = ENVIRON["FAILURE_CLASS"]
+						if (ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1
+						if (ENVIRON["COUNTS_AVAILABLE"] == "true") {
+							files += uint(ENVIRON["ADD_FILES"])
+							dirs += uint(ENVIRON["ADD_DIRS"])
+							bytes += uint(ENVIRON["ADD_BYTES"])
+						}
+						printf "%s %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f\n", \
+							last_success, runs, \
+							fail["config"] + 0, fail["protection"] + 0, fail["stale-snapshot"] + 0, \
+							fail["backend"] + 0, fail["signal"] + 0, fail["error"] + 0, \
+							files + 0, dirs + 0, bytes + 0
+					}
+				' 2>/dev/null < "$TMPCLEANER_METRICS"
+			) || prev_metrics=
+			case "$prev_metrics" in
+				*' '*)
+					IFS=' ' read -r p_last_success p_runs \
+						p_fail_config p_fail_protection p_fail_stale_snapshot \
+						p_fail_backend p_fail_signal p_fail_error \
+						p_removed_files p_removed_dirs p_removed_bytes p_extra <<EOF
+$prev_metrics
+EOF
+					if [ -n "$p_removed_bytes" ] && [ -z "$p_extra" ]; then
+						last_success=$p_last_success
+						runs_total=$p_runs
+						fail_config_total=$p_fail_config
+						fail_protection_total=$p_fail_protection
+						fail_stale_snapshot_total=$p_fail_stale_snapshot
+						fail_backend_total=$p_fail_backend
+						fail_signal_total=$p_fail_signal
+						fail_error_total=$p_fail_error
+						removed_files_total=$p_removed_files
+						removed_directories_total=$p_removed_dirs
+						removed_bytes_total=$p_removed_bytes
+					fi
+					;;
+			esac
+		fi
 		cat > "$mtmp" <<EOF && chmod a+r "$mtmp" && mv -fT -- "$mtmp" "$TMPCLEANER_METRICS"
 # HELP tmpcleaner_removed_files Number of files removed in the last run.
 # TYPE tmpcleaner_removed_files gauge
@@ -573,6 +656,26 @@ tmpcleaner_last_run_duration_seconds $metric_duration
 # HELP tmpcleaner_scan_duration_seconds Elapsed seconds from the start of the in-use scan to cleanup start (NaN when unknown).
 # TYPE tmpcleaner_scan_duration_seconds gauge
 tmpcleaner_scan_duration_seconds $metric_scan_duration
+# HELP tmpcleaner_runs_total Total number of completed real runs.
+# TYPE tmpcleaner_runs_total counter
+tmpcleaner_runs_total $runs_total
+# HELP tmpcleaner_failures_total Total number of failed real runs by failure category.
+# TYPE tmpcleaner_failures_total counter
+tmpcleaner_failures_total{category="config"} $fail_config_total
+tmpcleaner_failures_total{category="protection"} $fail_protection_total
+tmpcleaner_failures_total{category="stale-snapshot"} $fail_stale_snapshot_total
+tmpcleaner_failures_total{category="backend"} $fail_backend_total
+tmpcleaner_failures_total{category="signal"} $fail_signal_total
+tmpcleaner_failures_total{category="error"} $fail_error_total
+# HELP tmpcleaner_removed_files_total Total number of files removed across runs with complete counts.
+# TYPE tmpcleaner_removed_files_total counter
+tmpcleaner_removed_files_total $removed_files_total
+# HELP tmpcleaner_removed_directories_total Total number of directories removed across runs with complete counts.
+# TYPE tmpcleaner_removed_directories_total counter
+tmpcleaner_removed_directories_total $removed_directories_total
+# HELP tmpcleaner_removed_bytes_total Total apparent size in bytes of non-directory entries observed removed across runs with complete counts.
+# TYPE tmpcleaner_removed_bytes_total counter
+tmpcleaner_removed_bytes_total $removed_bytes_total
 EOF
 	) 2>/dev/null 9< "$mlock/"; then
 		:
