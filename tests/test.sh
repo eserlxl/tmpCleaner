@@ -2677,27 +2677,37 @@ for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 
 done
 rm -rf "$no_age_root" "$cfg/no-age.conf" "$cfg/no-age.err"
 # Replace only the duration, including when a quoted or partially quoted age contains spaces.
-for rule in "d $dir|d $dir" "d $dir - - - amM:6h -|d $dir - - - amM:2h -" \
+printf '%s 1 0:1 / /tmp rw,nodiratime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/short.nodiratime"
+for rule in "d $dir|d $dir" "d $dir - - - 6h|d $dir - - - 2h" \
+	"d $dir - - - ~6h|d $dir - - - ~2h" "d $dir - - - 1.5h|d $dir - - - 2h" \
+	"d $dir - - - 0|d $dir - - - 2h" "d $dir - - - 1h30m|d $dir - - - 2h" \
+	"d $dir - - - \"1 hour 30 minutes\"|d $dir - - - 2h" \
+	"d $dir - - - amM:6h -|d $dir - - - amM:2h -" \
 	"d $dir - - - ~amM:6h|d $dir - - - ~amM:2h" "d- $dir - - - amM:12h|d- $dir - - - amM:2h" \
 	"d $dir - - - \"mM:15m\"|d $dir - - - mM:2h" \
 	"D? $dir - - - '~amM:1h 30m' -|D? $dir - - - ~amM:2h -" \
 	"d $dir - - - mM:\"1h 30m\"|d $dir - - - mM:2h" \
 	"d $dir - - - mM:'1h 30m'|d $dir - - - mM:2h" \
 	"d $dir - - - ~\"mM:1h 30m\"|d $dir - - - ~mM:2h" \
+	"d $dir - - - infinity|d $dir - - - infinity" \
+	"d $dir - - - mM:infinity|d $dir - - - mM:infinity" \
+	"d $dir - - - ~infinity|d $dir - - - ~infinity" \
+	"d $dir - - - ~mM:infinity|d $dir - - - ~mM:infinity" \
+	"D $dir - - - mM:infinity|D $dir - - - mM:infinity" \
 	"d $dir - - - '-'|d $dir - - - '-'" \
 	"d $dir - - - \"-\"|d $dir - - - \"-\"" \
 	"d $dir - - - \\x2d -|d $dir - - - \\x2d -" \
 	"D $dir - - - \\055|D $dir - - - \\055"; do
 	printf '%s\n' "${rule%%|*}" > "$cfg/short.conf"
 	status=0
-	got_out=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/short.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/short.err") || status=$?
+	got_out=$(MOUNTINFO_SHIM_FILE="$cfg/short.nodiratime" TMPCLEANER_AGE=2h TMPCLEANER_CONF="$cfg/short.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/short.err") || status=$?
 	got=$(printf '%s\n' "$got_out" | grep '^[dD]' || :)
 	[ "$status" -eq 0 ] && [ ! -s "$cfg/short.err" ] && [ "$got" = "${rule#*|}" ] || {
 		echo "FAIL: age override should set field 6 of: ${rule%%|*}"
 		fail=1
 	}
 done
-rm -f "$cfg/short.conf" "$cfg/short.err"
+rm -f "$cfg/short.conf" "$cfg/short.err" "$cfg/short.nodiratime"
 # Partially quoted ages must pass systemd-tmpfiles under both TMPCLEANER_AGE and TMPCLEANER_FULL_AGE.
 part_age_root=$(mktemp -d "$dir/part-age.XXXXXX")
 mkdir -p "$part_age_root/dquot" "$part_age_root/squot" "$part_age_root/tilde"
@@ -2732,6 +2742,72 @@ if [ "$status" -ne 0 ] || grep -Fq 'age override skipped for:' "$cfg/part-age.er
 	fail=1
 fi
 rm -rf "$part_age_root" "$cfg/part-age.conf" "$cfg/part-age.err"
+# Infinity ages stay untouched and uncleaned under both TMPCLEANER_AGE and pressure mode.
+inf_age_root=$(mktemp -d "$dir/inf-age.XXXXXX")
+printf '%s\n' \
+	"d $inf_age_root/plain - - - infinity" \
+	"d $inf_age_root/selector - - - mM:infinity" \
+	"d $inf_age_root/tilde - - - ~mM:infinity" \
+	"D $inf_age_root/bigd - - - infinity" \
+	"d $inf_age_root/finite - - - mM:24h" > "$cfg/inf-age.conf"
+inf_age_expected=$(printf '%s\n' \
+	"d $inf_age_root/plain - - - infinity" \
+	"d $inf_age_root/selector - - - mM:infinity" \
+	"d $inf_age_root/tilde - - - ~mM:infinity" \
+	"D $inf_age_root/bigd - - - infinity" \
+	"d $inf_age_root/finite - - - mM:1h")
+for inf_age_mode in age full; do
+	for inf_sub in plain selector tilde/nested bigd finite; do
+		mkdir -p "$inf_age_root/$inf_sub"
+		touch "$inf_age_root/$inf_sub/old"
+		old "$inf_age_root/$inf_sub/old"
+	done
+	old "$inf_age_root/tilde/nested"
+	case $inf_age_mode in
+		age) set -- TMPCLEANER_AGE=1h; inf_age_expected_err= ;;
+		full) set -- TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=1h
+			inf_age_expected_err='tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), using age 1h' ;;
+	esac
+	status=0
+	inf_age_out=$(env "$@" TMPCLEANER_CONF="$cfg/inf-age.conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/inf-age.err") || status=$?
+	inf_age_rules=$(printf '%s\n' "$inf_age_out" | grep '^[dD] ' || :)
+	if [ "$status" -ne 0 ] || [ "$inf_age_rules" != "$inf_age_expected" ] ||
+		[ "$(cat "$cfg/inf-age.err")" != "$inf_age_expected_err" ]; then
+		echo "FAIL: infinity ages must stay untouched under $inf_age_mode override"
+		fail=1
+	fi
+	status=0
+	env "$@" TMPCLEANER_CONF="$cfg/inf-age.conf" sh "$here/tmpcleaner" >/dev/null 2>"$cfg/inf-age.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$inf_age_root/finite/old" ] ||
+		[ ! -f "$inf_age_root/plain/old" ] || [ ! -f "$inf_age_root/selector/old" ] ||
+		[ ! -f "$inf_age_root/tilde/nested/old" ] || [ ! -f "$inf_age_root/bigd/old" ]; then
+		echo "FAIL: infinity ages must remain uncleaned under $inf_age_mode override"
+		fail=1
+	fi
+done
+set --
+rm -rf "$inf_age_root" "$cfg/inf-age.conf" "$cfg/inf-age.err"
+# Invalid d/D age-by selectors and durations stay untouched under TMPCLEANER_AGE so --check-config rejects them.
+for bad_age_rule in \
+	"d $dir - - - bogusage" \
+	"d $dir - - - xyz:12h" \
+	"d $dir - - - mM:bogus" \
+	"d $dir - - - mM:" \
+	"d $dir - - - :12h" \
+	"d $dir - - - ~xyz:12h" \
+	"D $dir - - - bogusage" \
+	"D $dir - - - xyz:12h"; do
+	printf '%s\n' "$bad_age_rule" > "$cfg/bad-age.conf"
+	status=0
+	TMPCLEANER_AGE=6h TMPCLEANER_CONF="$cfg/bad-age.conf" sh "$here/tmpcleaner" --check-config \
+		>"$cfg/bad-age.out" 2>"$cfg/bad-age.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/bad-age.out" ] ||
+		! grep -Fq "tmpcleaner: cannot parse rule: $bad_age_rule" "$cfg/bad-age.err"; then
+		echo "FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config: $bad_age_rule"
+		fail=1
+	fi
+done
+rm -f "$cfg/bad-age.conf" "$cfg/bad-age.out" "$cfg/bad-age.err"
 # Tabs and trailing whitespace must not leave the old age behind as an extra field.
 printf 'd\t%s\t-\t-\t-\tamM:6h \n' "$dir" > "$cfg/ws.conf"
 ws_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/ws.conf sh "$here/tmpcleaner" --print-rules)
@@ -10518,6 +10594,43 @@ for ef_badval in 'TMPCLEANER_AGE="6 hours"' 'TMPCLEANER_AGE=' 'TMPCLEANER_MARKER
 		fail=1
 	fi
 done
+# --check-config --env-file with TMPCLEANER_AGE must still reject invalid d/D ages and preserve infinity ages.
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/ef-age-override.env"
+for ef_bad_rule in \
+	"d $ef_root - - - bogusage" \
+	"d $ef_root - - - xyz:12h" \
+	"d $ef_root - - - mM:bogus" \
+	"d $ef_root - - - mM:" \
+	"D $ef_root - - - xyz:12h"; do
+	printf '%s\n' "$ef_bad_rule" > "$cfg/ef-bad-rule.conf"
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef-bad-rule.conf" sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-age-override.env" \
+		> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] ||
+		! grep -Fq "tmpcleaner: cannot parse rule: $ef_bad_rule" "$cfg/ef.err"; then
+		echo "FAIL: --check-config --env-file with TMPCLEANER_AGE must reject invalid d/D age ($ef_bad_rule)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+done
+printf '%s\n' \
+	"d $ef_root - - - infinity" \
+	"d $ef_root/keep - - - mM:infinity" \
+	"d $ef_root/job - - - mM:24h" > "$cfg/ef-inf.conf"
+ef_status=0
+TMPCLEANER_CONF="$cfg/ef-inf.conf" sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-age-override.env" \
+	> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+ef_inf_status=0
+ef_inf_rules=$(FIND_SHIM_ROOT="$ef_root" TMPCLEANER_CONF="$cfg/ef-inf.conf" \
+	sh "$here/tmpcleaner" --print-rules "--env-file=$cfg/ef-age-override.env" 2>/dev/null) || ef_inf_status=$?
+if [ "$ef_status" -ne 0 ] || [ -s "$cfg/ef.out" ] || [ "$ef_inf_status" -ne 0 ] ||
+	! printf '%s\n' "$ef_inf_rules" | grep -Fxq "d $ef_root - - - infinity" ||
+	! printf '%s\n' "$ef_inf_rules" | grep -Fxq "d $ef_root/keep - - - mM:infinity" ||
+	! printf '%s\n' "$ef_inf_rules" | grep -Fxq "d $ef_root/job - - - mM:6h"; then
+	echo 'FAIL: --env-file TMPCLEANER_AGE must preserve infinity ages while overriding finite ones'
+	fail=1
+fi
+rm -f "$cfg/ef-age-override.env" "$cfg/ef-bad-rule.conf" "$cfg/ef-inf.conf"
 # --dry-run (in either argument order), --print-rules, --print-removable0, --suggest-exclusions,
 # --check, and --check0 (with stdin intact) match explicit process environment variables.
 printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=6h\nTMPCLEANER_TOP=bytes\nTMPCLEANER_TOP_DEPTH=2\n' \

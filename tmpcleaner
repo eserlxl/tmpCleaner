@@ -2263,6 +2263,20 @@ emit_config_file() {
 		function age_skipped() {
 			print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " masked($0) > "/dev/stderr"
 		}
+		function finite_timespan(span, ws) {
+			sub(/^[ \t]+/, "", span)
+			if (span == "") return 0
+			while (span != "") {
+				if (!match(span, /^([+]?[0-9]+([.][0-9]+)?|[.][0-9]+)/)) return 0
+				span = substr(span, RLENGTH + 1)
+				ws = sub(/^[ \t]+/, "", span)
+				if (match(span, /^(usec|us|\316\274s|\302\265s|msec|ms|seconds?|sec|s|minutes?|min|m|hours?|hr|h|days?|d|weeks?|w|months?|M|years?|y)/)) {
+					span = substr(span, RLENGTH + 1)
+					sub(/^[ \t]+/, "", span)
+				} else if (span != "" && !ws) return 0
+			}
+			return 1
+		}
 		BEGIN {
 			word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
 			word_re = "^" word "$"
@@ -2285,12 +2299,13 @@ emit_config_file() {
 		{
 			age = rule_age($6)
 			if (age != "") {
-				# A path with blanks outside one whole quoted field keeps its configured age.
-				if ($2 ~ /[ \t]/ && $2 !~ /^("[^"]*"|\047[^\047]*\047)$/) age_skipped()
-				else {
-					# Keep "~" (spares the immediate entries of a directory) and age-by letters.
-					match(age, /^~?([abcmABCM]+:)?/)
-					$6 = substr(age, 1, RLENGTH) ENVIRON["AGE"]
+				# Keep "~" (spares the immediate entries of a directory) and age-by letters.
+				match(age, /^~?([abcmABCM]+:)?/)
+				prefix = substr(age, 1, RLENGTH)
+				if (finite_timespan(substr(age, RLENGTH + 1))) {
+					# A path with blanks outside one whole quoted field keeps its configured age.
+					if ($2 ~ /[ \t]/ && $2 !~ /^("[^"]*"|\047[^\047]*\047)$/) age_skipped()
+					else $6 = prefix ENVIRON["AGE"]
 				}
 			}
 			print
