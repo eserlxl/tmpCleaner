@@ -2250,12 +2250,22 @@ tmp_specifiers_awk='
 	}'
 
 # The literal rule path behind a path field, or "" for globs, escapes and
-# specifiers other than %T. Needs tmpfiles_fields_awk and tmp_specifiers_awk.
+# specifiers other than %T. A set literal_glob reads * ? [ as literal bytes and
+# expands only %%, as d/D/v/q/Q/C rules do. Needs tmpfiles_fields_awk and
+# tmp_specifiers_awk.
 literal_path_awk='
-	function literal_path(field, path) {
-		if ((path = simple_path(field)) == "" || path ~ /[[*?]/ || index(path, "\\")) return ""
-		path = expand_tmp(path, 1)
-		if (substr(path, 1, 1) != "/" || path ~ /[[*?]/ || index(path, "\\")) return ""
+	function literal_path(field, literal_glob, path, specifiers) {
+		if ((path = simple_path(field)) == "" || index(path, "\\")) return ""
+		if (literal_glob) {
+			specifiers = path; gsub(/%%/, "", specifiers)
+			if (index(specifiers, "%")) return ""
+			gsub(/%%/, "%", path)
+		} else {
+			if (path ~ /[[*?]/) return ""
+			path = expand_tmp(path, 1)
+			if (path ~ /[[*?]/ || index(path, "\\")) return ""
+		}
+		if (substr(path, 1, 1) != "/") return ""
 		gsub(/\/+/, "/", path)
 		if (path != "/") sub(/\/$/, "", path)
 		return path
@@ -3608,7 +3618,8 @@ if [ -n "$check$check0" ]; then
 			if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) return
 			split_rule_fields(line, f)
 			has_age = (6 in f) && rule_age(f[6]) != ""
-			root = literal_path(f[2])
+			# d/D/v/q/Q/C rules take * ? [ literally.
+			root = literal_path(f[2], action ~ /^[dDvqQC]/)
 			if (root == "") {
 				if (has_age || action ~ /^X/) note_unparsed(f[2])
 				return

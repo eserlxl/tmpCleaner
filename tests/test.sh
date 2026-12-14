@@ -3686,7 +3686,7 @@ mkdir -p "$clean_src_root/deep" "$clean_src_root/glob-1" "$clean_src_root/keep-x
 	"$dir/clean-source-none" "$dir/clean-source-aged-x" "${clean_src_dropin%/*}"
 printf 'd %s - - - amM:12h\nX %s/keep-x\nX %s/clean-source-aged-x - - - amM:1h\n' \
 	"$clean_src_root" "$clean_src_root" "$dir" > "$clean_src_conf"
-printf 'd %s/deep - - - amM:6h\nd %s/glob-* - - - amM:6h\nX %s/aged-x-short - - - amM:1h\nX %s/aged-x-long - - - amM:7d\nd %s/aged-x-blocked\nX %s/aged-x-blocked - - - amM:1h\n' \
+printf 'd %s/deep - - - amM:6h\nX %s/glob-* - - - amM:6h\nX %s/aged-x-short - - - amM:1h\nX %s/aged-x-long - - - amM:7d\nd %s/aged-x-blocked\nX %s/aged-x-blocked - - - amM:1h\n' \
 	"$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" "$clean_src_root" > "$clean_src_dropin"
 for clean_src_name in young deep/young glob-1/young keep-x/young aged-x-short/young aged-x-blocked/young; do
 	printf 'young\n' > "$clean_src_root/$clean_src_name"
@@ -3701,7 +3701,7 @@ for clean_src_case in \
 	"aged-x-short/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/aged-x-short - - - amM:1h\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin" "$clean_src_root" "$clean_src_conf")|an aged X governed by an owning d rule" \
 	"aged-x-blocked/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/aged-x-blocked - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_src_root" "$clean_src_dropin")|an aged X whose same-path unaged d suppresses inheritance" \
 	"../clean-source-aged-x/young|$(printf '%s\ntmpcleaner: cleanup rule: X %s/clean-source-aged-x - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$dir" "$clean_src_conf")|an aged X with no owning d rule" \
-	"glob-1/young|$clean_src_fallback|a deeper glob root" \
+	"glob-1/young|$clean_src_fallback|a deeper X glob root" \
 	"../clean-source-none/young|$(printf '%s\ntmpcleaner: no selected cleanup rule reaches this path' "$clean_src_fallback")|no cleanup rule"; do
 	clean_src_rel=${clean_src_case%%|*}
 	clean_src_rest=${clean_src_case#*|}
@@ -3740,7 +3740,7 @@ for clean_src_case in \
 	"aged-x-long/old|$(printf 'tmpcleaner: cleanup rule: X %s/aged-x-long - - - amM:7d\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_dropin" "$clean_src_root" "$clean_src_conf")|an aged X governed by an owning d rule" \
 	"aged-x-blocked/old|$(printf 'tmpcleaner: cleanup rule: X %s/aged-x-blocked - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_root" "$clean_src_dropin")|an aged X whose same-path unaged d suppresses inheritance" \
 	"../clean-source-aged-x/old|$(printf 'tmpcleaner: cleanup rule: X %s/clean-source-aged-x - - - amM:1h\ntmpcleaner: rule source: %s' "$dir" "$clean_src_conf")|an aged X with no owning d rule" \
-	"glob-1/old||a deeper glob root"; do
+	"glob-1/old||a deeper X glob root"; do
 	clean_src_rel=${clean_src_case%%|*}
 	clean_src_rest=${clean_src_case#*|}
 	clean_src_err=${clean_src_rest%|*}
@@ -3893,6 +3893,49 @@ if [ "$clean_shadow_major" -ge 262 ]; then
 	fi
 fi
 rm -rf "$clean_shadow_root" "$clean_shadow_conf" "$cfg/clean-shadow.err" "$cfg/clean-shadow.probe"
+# d, D, v, q, Q and C rules take * ? [ as literal bytes. Such a root owns the
+# files below it when aged, leaves a sibling it only matches as a glob to the
+# parent rule, and keeps the parent rule out of its path when unaged.
+clean_lit_root=$dir/clean-literal
+clean_lit_conf=$cfg/clean-literal.conf
+clean_lit_parent=$(printf 'd %s - - - amM:12h' "$clean_lit_root")
+mkdir -p "$clean_lit_root/job1" "$cfg/clean-literal-source"
+printf 'young\n' > "$clean_lit_root/job1/young"
+for clean_lit_name in 'job*' 'job?' 'job[1]'; do
+	mkdir "$clean_lit_root/$clean_lit_name"
+	printf 'old\n' > "$clean_lit_root/$clean_lit_name/old"
+	old "$clean_lit_root/$clean_lit_name/old"
+done
+for clean_lit_type in d D v q Q C; do
+	clean_lit_arg=
+	[ "$clean_lit_type" != C ] || clean_lit_arg=" $cfg/clean-literal-source"
+	for clean_lit_name in 'job*' 'job?' 'job[1]'; do
+		clean_lit_aged="$clean_lit_type $clean_lit_root/$clean_lit_name - - - amM:1h$clean_lit_arg"
+		for clean_lit_case in \
+			"$clean_lit_name/old|$clean_lit_aged|0|$(printf 'tmpcleaner: cleanup rule: %s\ntmpcleaner: rule source: %s' "$clean_lit_aged" "$clean_lit_conf")|an aged rule owns the files below it" \
+			"job1/young|$clean_lit_aged|1|$(printf '%s\ntmpcleaner: cleanup rule: %s\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_lit_parent" "$clean_lit_conf")|an aged rule leaves a sibling to the parent rule" \
+			"$clean_lit_name/old|$clean_lit_type $clean_lit_root/$clean_lit_name - - - -$clean_lit_arg|1|$(printf '%s\ntmpcleaner: no selected cleanup rule reaches this path' "$clean_src_fallback")|an unaged rule keeps the parent rule out"; do
+			clean_lit_target=$clean_lit_root/${clean_lit_case%%|*}
+			clean_lit_rest=${clean_lit_case#*|}
+			printf '%s\n%s\n' "$clean_lit_parent" "${clean_lit_rest%%|*}" > "$clean_lit_conf"
+			clean_lit_rest=${clean_lit_rest#*|}
+			clean_lit_status=${clean_lit_rest%%|*}
+			clean_lit_rest=${clean_lit_rest#*|}
+			clean_lit_err=${clean_lit_rest%|*}
+			clean_lit_what=${clean_lit_rest##*|}
+			clean_lit_verdict="kept: $clean_lit_target"
+			[ "$clean_lit_status" -ne 0 ] || clean_lit_verdict="would be removed: $clean_lit_target"
+			status=0
+			clean_lit_out=$(TMPCLEANER_CONF=$clean_lit_conf sh "$here/tmpcleaner" --check "$clean_lit_target" --with-sources 2>"$cfg/clean-literal.err") || status=$?
+			if [ "$status" -ne "$clean_lit_status" ] || [ "$clean_lit_out" != "$clean_lit_verdict" ] ||
+				[ "$(cat "$cfg/clean-literal.err")" != "$clean_lit_err" ]; then
+				echo "FAIL: --check --with-sources must read glob characters in a $clean_lit_type root literally ($clean_lit_name: $clean_lit_what)"
+				fail=1
+			fi
+		done
+	done
+done
+rm -rf "$clean_lit_root" "$clean_lit_conf" "$cfg/clean-literal-source" "$cfg/clean-literal.err"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'
@@ -5967,6 +6010,11 @@ override_rel=${override_root#/tmp/}
 mkdir -p "$override_root/keep/nested" "$override_root/keep-sibling" "$override_quoted" "$override_boot/nested"
 touch "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old" "$override_boot/nested/old"
 old "$override_root/keep/old" "$override_root/keep/nested/old" "$override_root/keep-sibling/old" "$override_quoted/old" "$override_boot/nested/old"
+for override_name in 'job*' 'job?' 'job[1]'; do
+	mkdir -p "$override_root/lit-keep/$override_name"
+	touch "$override_root/lit-keep/$override_name/old"
+	old "$override_root/lit-keep/$override_name/old"
+done
 # The file selector defaults to all timestamps, including ctime and birth time.
 sleep 2
 # An e root at the excluded path honours the x rule, so d, D, v, q, Q and C
@@ -5989,6 +6037,19 @@ for cleanup_type in d D v q Q C; do
 		if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/$override_path" ] ||
 			[ "$(cat "$cfg/check-override.err")" != "$expected_err" ] || [ ! -e "$override_root/$override_path" ]; then
 			echo 'FAIL: --check should advise only when a literal x exclusion is overridden by a cleanup root'
+			fail=1
+		fi
+	done
+	# Glob characters in these roots are literal bytes, so the note names the root.
+	for override_name in 'job*' 'job?' 'job[1]'; do
+		printf 'x %s/lit-keep\n%s %s/lit-keep/%s - - - M:1s%s\n' \
+			"$override_root" "$cleanup_type" "$override_root" "$override_name" "$cleanup_arg" > "$cfg/check-override.conf"
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/lit-keep/$override_name/old" \
+			2> "$cfg/check-override.err") || status=$?
+		if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/lit-keep/$override_name/old" ] ||
+			[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/lit-keep is excluded, but the cleanup rule for $override_root/lit-keep/$override_name still cleans it" ]; then
+			echo "FAIL: --check should name a $cleanup_type cleanup root with literal glob characters below a literal x exclusion ($override_name)"
 			fail=1
 		fi
 	done
