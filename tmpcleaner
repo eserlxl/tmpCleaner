@@ -3065,12 +3065,82 @@ if [ -n "$check$check0" ]; then
 	judge_check
 	# A closed output pipe can signal the shell during a verdict printf.
 	trap 'exit 2' PIPE
+	# The rule-ownership walk shared by print_cleanup_source and the excluded-but-cleaned
+	# note. Feed each rules line to walk_rule, then call resolve_x in END. The caller
+	# sets check and defines the hooks: block_above(root) for a root that keeps every
+	# shallower cleanup root out, record(root, line, strict, x_owner) for a root that
+	# may clean (strict skips the root itself; x_owner is the aged d/D/v/q/Q rule an
+	# X inherits from), and note_unparsed(field) for an aged or X rule without a
+	# literal path. Needs path_helpers_awk, tmpfiles_fields_awk and literal_path_awk.
+	cleanup_walk_awk='
+		# The aged d/D/v/q/Q rule that governs an X rule, or "".
+		function owner_of(root, p) {
+			if ((root in owners) && !owners[root]) return ""
+			p = root
+			do {
+				if ((p in owners) && owners[p]) return owner_lines[p]
+			} while (sub(/\/[^/]*$/, "", p) && p != "")
+			return ""
+		}
+		# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
+		# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
+		# and ignores any later x/X whose aged/unaged state differs from the first.
+		function walk_rule(line, action, f, has_age, root) {
+			action = decode_action(line)
+			if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) return
+			split_rule_fields(line, f)
+			has_age = (6 in f) && rule_age(f[6]) != ""
+			root = literal_path(f[2])
+			if (root == "") {
+				if (has_age || action ~ /^X/) note_unparsed(f[2])
+				return
+			}
+			# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
+			# shallower cleanup root out of the path. Record it before skipping it.
+			if (action ~ /^[dDvqQ]/) {
+				if (root in owners) return
+				owners[root] = has_age
+				owner_lines[root] = line
+				if (!has_age) { block_above(root); return }
+			}
+			# A lowercase r cleans only its own path, yet keeps shallower roots out.
+			if (action ~ /^r/) {
+				if (root in first_r) return
+				first_r[root] = 1
+				block_above(root)
+				if (has_age && check == root) record(root, line, 0, "")
+				return
+			}
+			if (action ~ /^[xX]/) {
+				if (!(root in first_keep)) first_keep[root] = has_age
+				if (first_keep[root] != has_age) return
+				# X rules wait for resolve_x, once every owner is known.
+				if (action ~ /^X/) {
+					if (has_age) aged_x_seen[root] = 1
+					if (under(check, root) && check != root) {
+						x_roots[++x_n] = root
+						x_lines[x_n] = line
+						x_aged[x_n] = has_age
+					}
+					return
+				}
+				if (has_age && !(root in aged_x_seen)) record(root, line, 1, "")
+				return
+			}
+			if (has_age) record(root, line, 0, "")
+		}
+		function resolve_x(i, x_owner) {
+			for (i = 1; i <= x_n; i++) {
+				x_owner = owner_of(x_roots[i])
+				if (x_owner != "" || x_aged[i]) record(x_roots[i], x_lines[i], 1, x_owner)
+			}
+		}'
 	# Name the deepest selected literal cleanup root at or above the path, chosen as
 	# the excluded-but-cleaned note chooses it, and the file that holds its rule.
 	# clean-sources has one line per rules-raw rule that may clean, in order.
 	# A non-empty $1 marks a removal verdict, which never reports a missing rule.
 	print_cleanup_source() {
-		CHECK=$check REMOVED=$1 LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
+		CHECK=$check REMOVED=$1 LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
 			function depth(path) { return path == "/" ? 0 : gsub(/\//, "/", path) }
 			function block_above(root) {
 				if (!under(check, root) || length(root) <= length(blocked_root)) return
@@ -3081,21 +3151,11 @@ if [ -n "$check$check0" ]; then
 					owner = ""
 				}
 			}
-			function record(root, line, strict) {
-				if (!under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(cleanup_root)) return 0
+			function record(root, line, strict, x_owner) {
+				if (!under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(cleanup_root)) return
 				cleanup_root = root
 				cleanup_line = line
-				owner = ""
-				return 1
-			}
-			# The aged d/D/v/q/Q rule that governs an X rule, or "".
-			function owner_of(root, p) {
-				if ((root in owners) && !owners[root]) return ""
-				p = root
-				do {
-					if ((p in owners) && owners[p]) return owner_lines[p]
-				} while (sub(/\/[^/]*$/, "", p) && p != "")
-				return ""
+				owner = x_owner
 			}
 			# Remember the deepest glob root that may be the path or one of its ancestors.
 			# An escape or a specifier other than %T may root a rule anywhere.
@@ -3128,57 +3188,10 @@ if [ -n "$check$check0" ]; then
 				if (!($0 in ordinal)) ordinal[$0] = rule_n
 				next
 			}
-			{
-				# Mirror the excluded-but-cleaned note: an unaged rule cleans nothing,
-				# except an unaged X that inherits from an aged d/D/v/q/Q.
-				action = decode_action($0)
-				if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) next
-				split_rule_fields($0, f)
-				has_age = (6 in f) && rule_age(f[6]) != ""
-				root = literal_path(f[2])
-				if (root == "") {
-					if (has_age || action ~ /^X/) note_unparsed(f[2])
-					next
-				}
-				# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
-				# shallower cleanup root out of the path. Record it before skipping it.
-				if (action ~ /^[dDvqQ]/) {
-					if (root in owners) next
-					owners[root] = has_age
-					owner_lines[root] = $0
-					if (!has_age) { block_above(root); next }
-				}
-				# A lowercase r cleans only its own path, yet keeps shallower roots out.
-				if (action ~ /^r/) {
-					if (root in first_r) next
-					first_r[root] = 1
-					block_above(root)
-					if (has_age && check == root) record(root, $0, 0)
-					next
-				}
-				if (action ~ /^[xX]/) {
-					if (!(root in first_keep)) first_keep[root] = has_age
-					if (first_keep[root] != has_age) next
-					if (action ~ /^X/) {
-						if (has_age) aged_x_seen[root] = 1
-						if (under(check, root) && check != root) {
-							x_roots[++x_n] = root
-							x_lines[x_n] = $0
-							x_aged[x_n] = has_age
-						}
-						next
-					}
-					if (has_age && !(root in aged_x_seen)) record(root, $0, 1)
-					next
-				}
-				if (has_age) record(root, $0, 0)
-			}
+			{ walk_rule($0) }
 			END {
 				if (failed) exit 2
-				for (i = 1; i <= x_n; i++) {
-					x_owner = owner_of(x_roots[i])
-					if ((x_owner != "" || x_aged[i]) && record(x_roots[i], x_lines[i], 1)) owner = x_owner
-				}
+				resolve_x()
 				# A glob that may root deeper than the literal rule leaves the answer open.
 				# Some rule removes a removed path, so it stays silent without a literal root.
 				if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {
@@ -3191,7 +3204,7 @@ if [ -n "$check$check0" ]; then
 	}
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
+			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
 				function block_above(root) {
 					if (!under(check, root) || length(root) <= length(blocked_root)) return
 					blocked_root = root
@@ -3200,16 +3213,8 @@ if [ -n "$check$check0" ]; then
 						excluded = ""
 					}
 				}
-				function has_owner(root, p) {
-					if ((root in owners) && !owners[root]) return 0
-					p = root
-					do {
-						if ((p in owners) && owners[p]) return 1
-					} while (sub(/\/[^/]*$/, "", p) && p != "")
-					return 0
-				}
-				function record_override(root, strict, i) {
-					if (root == "" || !under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(best_root)) return
+				function record(root, line, strict, x_owner, i) {
+					if (!under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(best_root)) return
 					for (i = 1; i <= configured; i++) {
 						if (keeps[i] == "" || !under(root, keeps[i])) continue
 						excluded = keeps[i]
@@ -3217,6 +3222,8 @@ if [ -n "$check$check0" ]; then
 						break
 					}
 				}
+				# A glob rule cannot name the cleanup root the note reports.
+				function note_unparsed(field) {}
 				BEGIN { check = ENVIRON["CHECK"] }
 				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				ARGIND == 1 {
@@ -3228,50 +3235,10 @@ if [ -n "$check$check0" ]; then
 					}
 					next
 				}
-				{
-					# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
-					# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
-					# and ignores any later x/X whose aged/unaged state differs from the first.
-					action = decode_action($0)
-					if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) next
-					split_rule_fields($0, f)
-					root = literal_path(f[2])
-					if (root == "") next
-					has_age = (6 in f) && rule_age(f[6]) != ""
-					# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
-					# shallower cleanup root out of the path. Record it before skipping it.
-					if (action ~ /^[dDvqQ]/) {
-						if (root in owners) next
-						owners[root] = has_age
-						if (!has_age) { block_above(root); next }
-					}
-					# A lowercase r cleans only its own path, yet keeps shallower roots out.
-					if (action ~ /^r/) {
-						if (root in first_r) next
-						first_r[root] = 1
-						block_above(root)
-						if (has_age && check == root) record_override(root, 0)
-						next
-					}
-					if (action ~ /^[xX]/) {
-						if (!(root in first_keep)) first_keep[root] = has_age
-						if (first_keep[root] != has_age) next
-						if (action ~ /^X/ && !has_age) {
-							if (under(check, root) && check != root) inherit_x[++inherit_n] = root
-							next
-						}
-						if (!has_age) next
-						record_override(root, 1)
-						next
-					}
-					if (!has_age) next
-					record_override(root, 0)
-				}
+				{ walk_rule($0) }
 				END {
 					if (failed) exit 2
-					for (i = 1; i <= inherit_n; i++) {
-						if (has_owner(inherit_x[i])) record_override(inherit_x[i], 1)
-					}
+					resolve_x()
 					if (best_root == "") exit
 					print "tmpcleaner: note: " masked(excluded) " is excluded, but the cleanup rule for " masked(best_root) " still cleans it"
 					if (fflush() != 0) exit 2
