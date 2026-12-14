@@ -14009,6 +14009,30 @@ if [ "$status_without" -ne 0 ] || [ -e "$dir/job/deep/old" ] || [ ! -e "$marker_
 	fail=1
 fi
 rm -f "$cfg/marker-default.err" "$cfg/marker.check0"
+# TMPCLEANER_MARKER_DEPTH=5 keeps a depth-5 marked directory, raises the
+# misplaced-marker walk to file depth 7 so a depth-6 marker warns without
+# protecting its directory, and stops before file depth 8.
+mkdir -p "$dir/job/d5/a/b" "$dir/job/d6/a/b/c" "$dir/job/d7/a/b/c/d"
+touch "$dir/job/d5/a/b/.tmpcleaner-keep" "$dir/job/d5/a/b/old" \
+	"$dir/job/d6/a/b/c/.tmpcleaner-keep" "$dir/job/d6/a/b/c/old" \
+	"$dir/job/d7/a/b/c/d/.tmpcleaner-keep"
+old "$dir/job/d5/a/b/.tmpcleaner-keep" "$dir/job/d5/a/b/old" "$dir/job/d5/a/b" "$dir/job/d5/a" "$dir/job/d5" \
+	"$dir/job/d6/a/b/c/.tmpcleaner-keep" "$dir/job/d6/a/b/c/old" "$dir/job/d6/a/b/c" "$dir/job/d6/a/b" "$dir/job/d6/a" "$dir/job/d6" \
+	"$dir/job/d7/a/b/c/d/.tmpcleaner-keep" "$dir/job/d7/a/b/c/d" "$dir/job/d7/a/b/c" "$dir/job/d7/a/b" "$dir/job/d7/a" "$dir/job/d7" \
+	"$dir/job"
+status=0
+shim env TMPCLEANER_MARKER_DEPTH=5 TMPCLEANER_CONF=$cfg/marker.conf \
+	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/d5/a/b/.tmpcleaner-keep" "$cfg/marker.err" ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/d6/a/b/c/.tmpcleaner-keep" "$cfg/marker.err" ||
+	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/d7/a/b/c/d/.tmpcleaner-keep" "$cfg/marker.err" ||
+	grep -Fq "Would remove \"$dir/job/d5/a/b/old\"" "$cfg/marker.err" ||
+	! grep -Fq "Would remove \"$dir/job/d6/a/b/c/old\"" "$cfg/marker.err"; then
+	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=5 --dry-run must keep a depth-5 marked directory, warn on a depth-6 marker without protecting it, and stop before file depth 8'
+	fail=1
+fi
+rm -rf "$dir/job/d5" "$dir/job/d6" "$dir/job/d7"
 # Restore the depth-3 fixture the default run cleaned for the checks below.
 mkdir -p "$dir/job/deep"
 touch "$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old"

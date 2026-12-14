@@ -2134,7 +2134,9 @@ rules() {
 		deep_marker="$deep_marker/*"
 		marker_level=$((marker_level + 1))
 	done
-	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth 6 -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
+	warn_depth=$((marker_depth + 2))
+	[ "$warn_depth" -ge 6 ] || warn_depth=6
+	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$warn_depth" -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
 		\( -path /tmp/.tmpcleaner-keep -o -path "$deep_marker/.tmpcleaner-keep" \) -print0 2>/dev/null |
 		LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
 		warn_capped_paths 'ignored .tmpcleaner-keep at unsupported depth' || :

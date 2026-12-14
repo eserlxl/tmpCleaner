@@ -218,7 +218,9 @@ levels below `/tmp` (`/tmp/<a>` or `/tmp/<a>/<b>`). For nested job trees such
 as `/tmp/ci/<runner>/<job>`, set `TMPCLEANER_MARKER_DEPTH` to the deepest level
 a marker may keep, from `2` to `5`; `3` lets `/tmp/ci/<runner>/<job>` be marked
 directly. A marker directly in `/tmp` or in a directory deeper than the
-configured level keeps nothing and is reported as `ignored .tmpcleaner-keep at unsupported depth`.
+configured level keeps nothing; the warning walk reports such markers up to
+file depth `6` (directory depth `5`), or file depth `7` (directory depth `6`)
+when `TMPCLEANER_MARKER_DEPTH=5`, as `ignored .tmpcleaner-keep at unsupported depth`.
 The setting only adds protection and applies to real runs, previews,
 `--check`, `--check0`, `--print-markers0` and the marked-directories metric.
 Unset or empty keeps the default of `2`; any other value stops the run before
