@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -9632,6 +9632,206 @@ if [ "$status" -ne 1 ] ||
 	fail=1
 fi
 rm -rf "$dropin_root" "$cfg/conf.d" "$cfg/badkeep.conf" "$cfg/badkeep.conf.d" "$cfg/dropin.out" "$cfg/dropin.err" "$cfg/dropin.clean"
+# TMPCLEANER_CONF_D overrides the drop-in directory independently of TMPCLEANER_CONF:
+# unset or empty keeps $TMPCLEANER_CONF.d (including allowing it to be absent), while a
+# non-empty value loads *.conf in C-locale byte order and fails closed if missing or unreadable.
+confd_root=$(mktemp -d "$dir/confd.XXXXXX")
+mkdir -p "$cfg/confd.conf.d" "$cfg/alt.d" "$cfg/alt.d/00-subdir.conf" "$cfg/alt-empty.d"
+touch "$confd_root/default-kept" "$confd_root/custom-kept" "$confd_root/order-Z" "$confd_root/order-a" "$confd_root/removed"
+old "$confd_root/default-kept" "$confd_root/custom-kept" "$confd_root/order-Z" "$confd_root/order-a" "$confd_root/removed"
+printf 'd %s - - - amM:12h\n' "$confd_root" > "$cfg/confd.conf"
+printf 'd %s - - - amM:12h\n' "$confd_root" > "$cfg/confd-nodir.conf"
+printf 'x %s/default-kept\n' "$confd_root" > "$cfg/confd.conf.d/50-default.conf"
+printf 'x %s/order-Z' "$confd_root" > "$cfg/alt.d/10-Z.conf"
+printf 'x %s/order-a\n' "$confd_root" > "$cfg/alt.d/10-a.conf"
+printf 'x %s/custom-kept\n' "$confd_root" > "$cfg/alt.d/50-custom.conf"
+printf 'x %s/removed\n' "$confd_root" > "$cfg/alt.d/50-custom.conf.bak"
+# Empty TMPCLEANER_CONF_D behaves like unset: missing $conf.d is allowed and existing $conf.d is read.
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd-nodir.conf" TMPCLEANER_CONF_D='' \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(sed -n '1p' "$cfg/confd.out")" != "d $confd_root - - - amM:12h" ]; then
+	echo 'FAIL: empty TMPCLEANER_CONF_D must allow a missing default .conf.d directory'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D='' \
+	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || ! grep -Fxq "# source: $cfg/confd.conf.d/50-default.conf" "$cfg/confd.out" ||
+	! grep -Fxq "x $confd_root/default-kept" "$cfg/confd.out"; then
+	echo 'FAIL: empty TMPCLEANER_CONF_D must read drop-ins from $TMPCLEANER_CONF.d'
+	fail=1
+fi
+# Non-empty TMPCLEANER_CONF_D loads *.conf in C-locale byte order, labels # source:, and ignores $conf.d.
+confd_expected=$(printf '%s\n' \
+	"# source: $cfg/confd.conf" "d $confd_root - - - amM:12h" \
+	"# source: $cfg/alt.d/10-Z.conf" "x $confd_root/order-Z" \
+	"# source: $cfg/alt.d/10-a.conf" "x $confd_root/order-a" \
+	"# source: $cfg/alt.d/50-custom.conf" "x $confd_root/custom-kept")
+for confd_val in "$cfg/alt.d" "$cfg/alt.d/"; do
+	status=0
+	env -u LC_ALL LANG=C.UTF-8 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$confd_val" \
+		sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+	if [ "$status" -ne 0 ] || [ "$(grep -v '^$' "$cfg/confd.out" | sed -n '1,8p')" != "$confd_expected" ] ||
+		grep -Fq 'default-kept' "$cfg/confd.out" || grep -Fq "$confd_root/removed" "$cfg/confd.out"; then
+		echo "FAIL: TMPCLEANER_CONF_D=$confd_val must load *.conf in C-locale byte order with # source: labels and ignore default .conf.d"
+		fail=1
+	fi
+done
+# Symlink to a valid directory and empty readable directory are accepted.
+ln -s "$cfg/alt.d" "$cfg/alt-link.d"
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt-link.d" \
+	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || ! grep -Fxq "# source: $cfg/alt-link.d/50-custom.conf" "$cfg/confd.out" ||
+	! grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
+	echo 'FAIL: symlink TMPCLEANER_CONF_D targeting a readable directory must load its drop-ins'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt-empty.d" \
+	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'default-kept' "$cfg/confd.out" ||
+	grep -Fq '50-default.conf' "$cfg/confd.out"; then
+	echo 'FAIL: empty readable TMPCLEANER_CONF_D must succeed and ignore default .conf.d'
+	fail=1
+fi
+# A broken default $conf.d must not be touched when TMPCLEANER_CONF_D overrides it.
+mv "$cfg/confd.conf.d" "$cfg/confd.conf.d.saved"
+ln -s "$cfg/missing-target" "$cfg/confd.conf.d"
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || ! grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
+	echo 'FAIL: valid TMPCLEANER_CONF_D must ignore a broken default .conf.d'
+	fail=1
+fi
+rm -f "$cfg/confd.conf.d"
+mv "$cfg/confd.conf.d.saved" "$cfg/confd.conf.d"
+# --check --with-sources, --dry-run and real runs honor TMPCLEANER_CONF_D and never weaken what is kept.
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
+	sh "$here/tmpcleaner" --check "$confd_root/custom-kept" --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 1 ] || [ "$(cat "$cfg/confd.out")" != "kept: $confd_root/custom-kept" ] ||
+	! grep -Fxq "tmpcleaner: kept by configuration rule: x $confd_root/custom-kept" "$cfg/confd.err" ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/alt.d/50-custom.conf" "$cfg/confd.err"; then
+	echo 'FAIL: --check --with-sources must attribute a kept path to its TMPCLEANER_CONF_D drop-in'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
+	sh "$here/tmpcleaner" --check "$confd_root/default-kept" --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(cat "$cfg/confd.out")" != "would be removed: $confd_root/default-kept" ] ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/confd.conf" "$cfg/confd.err"; then
+	echo 'FAIL: --check with TMPCLEANER_CONF_D must not load exclusions from default .conf.d'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
+	sh "$here/tmpcleaner" --dry-run > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || ! grep -Fq "$confd_root/removed" "$cfg/confd.err" ||
+	! grep -Fq "$confd_root/default-kept" "$cfg/confd.err" ||
+	grep -Fq "$confd_root/custom-kept" "$cfg/confd.err" || [ ! -e "$confd_root/removed" ]; then
+	echo 'FAIL: --dry-run with TMPCLEANER_CONF_D must preview custom exclusions without deleting'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
+	sh "$here/tmpcleaner" > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 0 ] || [ ! -e "$confd_root/custom-kept" ] || [ ! -e "$confd_root/order-Z" ] ||
+	[ ! -e "$confd_root/order-a" ] || [ -e "$confd_root/removed" ] || [ -e "$confd_root/default-kept" ]; then
+	echo 'FAIL: real run with TMPCLEANER_CONF_D must keep custom drop-in paths and clean unexcluded files'
+	fail=1
+fi
+# Fail-closed refusal of missing, control-named missing, dangling, non-directory, and unreadable TMPCLEANER_CONF_D.
+ln -s "$cfg/missing-target" "$cfg/dangling-conf.d"
+touch "$cfg/file-conf.d"
+confd_ctrl_missing=$(printf '%s/missing\tdir\r' "$cfg")
+for confd_bad_kind in missing missing-ctrl dangling file; do
+	case "$confd_bad_kind" in
+		missing)
+			confd_bad_path="$cfg/no-such-conf.d"
+			confd_bad_shown="$cfg/no-such-conf.d"
+			;;
+		missing-ctrl)
+			confd_bad_path="$confd_ctrl_missing"
+			confd_bad_shown="$cfg/missing?dir?"
+			;;
+		dangling)
+			confd_bad_path="$cfg/dangling-conf.d"
+			confd_bad_shown="$cfg/dangling-conf.d"
+			;;
+		file)
+			confd_bad_path="$cfg/file-conf.d"
+			confd_bad_shown="$cfg/file-conf.d"
+			;;
+	esac
+	for confd_mode in real dry check rules raw check-config; do
+		case "$confd_mode" in
+			real) set -- ;;
+			dry) set -- --dry-run ;;
+			check) set -- --check "$confd_root/custom-kept" ;;
+			rules) set -- --print-rules ;;
+			raw) set -- --print-in-use0 ;;
+			check-config) set -- --check-config ;;
+		esac
+		rm -f "$cfg/confd.clean"
+		status=0
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/confd.clean" \
+			TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$confd_bad_path" \
+			sh "$here/tmpcleaner" "$@" > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+		expected=1; [ "$confd_mode" != check ] || expected=2
+		if [ "$status" -ne "$expected" ] || [ -s "$cfg/confd.out" ] || [ -e "$cfg/confd.clean" ] ||
+			[ ! -e "$confd_root/custom-kept" ] ||
+			! grep -Fxq "tmpcleaner: cannot read $confd_bad_shown" "$cfg/confd.err"; then
+			echo "FAIL: $confd_bad_kind TMPCLEANER_CONF_D must stop $confd_mode before cleaning"
+			fail=1
+		fi
+	done
+done
+status=0
+CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/confd.clean" TMPCLEANER_SUMMARY=json \
+	TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/no-such-conf.d" \
+	sh "$here/tmpcleaner" > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/confd.out" ] || [ -e "$cfg/confd.clean" ] ||
+	! grep -Fq '"failure":"config"' "$cfg/confd.err"; then
+	echo 'FAIL: missing TMPCLEANER_CONF_D must report config failure in JSON summary'
+	fail=1
+fi
+if ! TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/no-such-conf.d" sh "$here/tmpcleaner" --help >/dev/null 2>&1; then
+	echo 'FAIL: --help must still exit 0 with a missing TMPCLEANER_CONF_D'
+	fail=1
+fi
+if [ "$(id -u)" -ne 0 ]; then
+	mkdir -p "$cfg/unreadable-conf.d"
+	for confd_perm in 000 400; do
+		chmod "$confd_perm" "$cfg/unreadable-conf.d"
+		for confd_mode in real dry check rules raw check-config; do
+			case "$confd_mode" in
+				real) set -- ;;
+				dry) set -- --dry-run ;;
+				check) set -- --check "$confd_root/custom-kept" ;;
+				rules) set -- --print-rules ;;
+				raw) set -- --print-in-use0 ;;
+				check-config) set -- --check-config ;;
+			esac
+			rm -f "$cfg/confd.clean"
+			status=0
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/confd.clean" \
+				TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/unreadable-conf.d" \
+				sh "$here/tmpcleaner" "$@" > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
+			expected=1; [ "$confd_mode" != check ] || expected=2
+			if [ "$status" -ne "$expected" ] || [ -s "$cfg/confd.out" ] || [ -e "$cfg/confd.clean" ] ||
+				[ ! -e "$confd_root/custom-kept" ] ||
+				! grep -Fxq "tmpcleaner: cannot read $cfg/unreadable-conf.d" "$cfg/confd.err"; then
+				echo "FAIL: mode-$confd_perm TMPCLEANER_CONF_D must stop $confd_mode before cleaning"
+				fail=1
+			fi
+		done
+	done
+	chmod 700 "$cfg/unreadable-conf.d"
+fi
+rm -rf "$confd_root" "$cfg/confd.conf" "$cfg/confd-nodir.conf" "$cfg/confd.conf.d" "$cfg/alt.d" "$cfg/alt-empty.d" "$cfg/alt-link.d" "$cfg/dangling-conf.d" "$cfg/file-conf.d" "$cfg/unreadable-conf.d" "$cfg/confd.out" "$cfg/confd.err" "$cfg/confd.clean"
 # An aged X can clean its old child even in a probe containing only exclusions.
 aged_root=$(mktemp -d "$dir/aged-X.XXXXXX")
 aged_dir="$aged_root/aged directory"
@@ -9957,7 +10157,69 @@ for cc_err_name in prefixed unprefixed mixed; do
 		fail=1
 	fi
 done
-rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom" "$cfg/cc.mountinfo"
+# TMPCLEANER_CONF_D lets --check-config validate a staged main config against a live drop-in
+# directory (catching cross-file conflicts such as d vs X-glob narrowing) or a candidate drop-in
+# directory against an existing main config without building a synthetic *.conf.d tree.
+mkdir -p "$cc_root/job-free/cache" "$cfg/cc-live.d" "$cfg/cc-cand.d"
+printf 'd %s - - - amM:12h\n' "$cc_root" > "$cfg/cc-staged.tmp"
+printf 'x %s/keep\n' "$cc_root" > "$cfg/cc-live.d/10-good.conf"
+rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
+cc_status=0
+env TMPCLEANER_FULL_AGE=1h TMPCLEANER_METRICS="$cfg/cc.prom" \
+	FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" \
+	TMPCLEANER_CONF="$cfg/cc-staged.tmp" TMPCLEANER_CONF_D="$cfg/cc-live.d" \
+	sh "$here/tmpcleaner" --check-config > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must accept a valid staged main file combined with live TMPCLEANER_CONF_D'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+printf 'd "%s/job-free" - - - mM:1h\n' "$cc_root" > "$cfg/cc-staged.tmp"
+printf 'X "%s/job-*/cache"\n' "$cc_root" > "$cfg/cc-live.d/50-cache.conf"
+rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
+cc_status=0
+env FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" \
+	TMPCLEANER_CONF="$cfg/cc-staged.tmp" \
+	sh "$here/tmpcleaner" --check-config > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: staged main file alone without a sibling .conf.d should pass --check-config before combining drop-ins'
+	fail=1
+fi
+rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
+cc_status=0
+env FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" \
+	TMPCLEANER_CONF="$cfg/cc-staged.tmp" TMPCLEANER_CONF_D="$cfg/cc-live.d" \
+	sh "$here/tmpcleaner" --check-config > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config with TMPCLEANER_CONF_D must catch cross-file d/X-glob conflicts between staged main and live drop-ins'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+printf 'd %s/new - - - bogusage\n' "$cc_root" > "$cfg/cc-cand.d/50-bad.conf"
+cc_env="TMPCLEANER_CONF_D=$cfg/cc-cand.d"
+cc_run
+cc_env=
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq "tmpcleaner: cannot parse rule: d $cc_root/new - - - bogusage (" "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config with TMPCLEANER_CONF_D must reject an invalid rule in a candidate drop-in directory'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_env="TMPCLEANER_CONF_D=$cfg/cc-missing.d"
+cc_run
+cc_env=
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: cannot read $cfg/cc-missing.d" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject a missing TMPCLEANER_CONF_D'
+	fail=1
+fi
+rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom" "$cfg/cc.mountinfo"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
@@ -13632,6 +13894,10 @@ printf '%s\n' "$help_out" | grep -Fq -- '--check PATH' || {
 }
 printf '%s\n' "$help_out" | grep -Fq -- '--check-config' || {
 	echo "FAIL: help should mention --check-config"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_CONF_D' || {
+	echo "FAIL: help should mention TMPCLEANER_CONF_D"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_AGE' || {

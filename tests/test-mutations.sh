@@ -73,6 +73,7 @@ check-config-status73-notice	if (pri % 8 > 3) next	if (0) next	FAIL: --check-con
 check-config-status73-error	/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }	0 { parse_error = 1; exit 1 }	FAIL: --check-config must reject status 73 with an error <stdin>:N: diagnostic and name the rule
 scan-duration-metric	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEANER_METRICS:-}" ]; then	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then	FAIL: scan duration must measure scan and snapshot time independently of backend delay
 expired-markers-export	if [ "$expired_markers_sorted" != 1 ]; then	if false; then	FAIL: --print-expired-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure
+conf-d-missing-refusal	if [ -n "${TMPCLEANER_CONF_D:-}" ] || [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	if [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	missing.conf.d): rc 0, want 1
 EOF
 }
 

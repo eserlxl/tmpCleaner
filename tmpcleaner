@@ -204,7 +204,11 @@ When the in-use scan fails, nothing is removed and every mode exits non-zero.
 Environment variables:
   TMPCLEANER_CONF           Path to configuration file
                             (default: /etc/tmpcleaner/tmpcleaner.conf)
-                            Drop-ins: <path>.d/*.conf, read after it in byte order
+                            Drop-ins: TMPCLEANER_CONF_D/*.conf when set, else
+                            <path>.d/*.conf, read after it in byte order
+  TMPCLEANER_CONF_D         Override drop-in directory holding *.conf files
+                            (unset or empty: <TMPCLEANER_CONF>.d; when set, must
+                            exist as a readable, searchable directory)
   TMPCLEANER_AGE            Override duration on every aged d and D rule
                             (e.g. 6h, 30m)
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
@@ -983,18 +987,18 @@ tmp_age_rule() {
 	' "$1"
 }
 
-# Validate the $conf.d/*.conf drop-ins in byte order. With an argument, also
+# Validate the $conf_d/*.conf drop-ins in byte order. With an argument, also
 # call "$1" "$dropin" for each accepted regular file, so the files that are
 # read are the files that were validated; a callback failure returns 1.
 dropins() {
-	if [ -e "$conf.d" ] || [ -L "$conf.d" ]; then
-		[ -d "$conf.d" ] && [ -r "$conf.d" ] && [ -x "$conf.d" ] || {
-			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf.d")" >&2
+	if [ -n "${TMPCLEANER_CONF_D:-}" ] || [ -e "$conf_d" ] || [ -L "$conf_d" ]; then
+		[ -d "$conf_d" ] && [ -r "$conf_d" ] && [ -x "$conf_d" ] || {
+			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf_d")" >&2
 			exit "$errstatus"
 		}
 		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
 		LC_ALL=C
-		for dropin in "$conf.d"/*.conf; do
+		for dropin in "${conf_d%/}"/*.conf; do
 			[ -e "$dropin" ] || [ -L "$dropin" ] || continue
 			[ -d "$dropin" ] && continue
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
@@ -1011,6 +1015,7 @@ dropins() {
 }
 
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
+conf_d=${TMPCLEANER_CONF_D:-$conf.d}
 { [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
 dropins
 env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul

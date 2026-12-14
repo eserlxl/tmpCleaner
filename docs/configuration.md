@@ -16,14 +16,18 @@ x /tmp/my-long-job-*
 ```
 
 Regular files matching `/etc/tmpcleaner/tmpcleaner.conf.d/*.conf` (or
+`$TMPCLEANER_CONF_D/*.conf` when `TMPCLEANER_CONF_D` is non-empty, else
 `$TMPCLEANER_CONF.d/*.conf`) are read after the main file in byte order (`C`
 locale), each followed by a newline, so packages and configuration management
 tools can install their own exclusions (for example
 `/etc/tmpcleaner/tmpcleaner.conf.d/50-my-job.conf`) without editing
 `tmpcleaner.conf`. Other filenames and subdirectories in the directory are
-ignored, and a missing or empty directory is not an error; a dangling
-`*.conf.d` symlink, a non-directory `*.conf.d` entry, an unreadable or
-unsearchable `*.conf.d` directory, a dangling `*.conf` symlink, or any other
+ignored. When `TMPCLEANER_CONF_D` is unset or empty, a missing or empty
+`*.conf.d` directory is not an error; when `TMPCLEANER_CONF_D` is non-empty,
+that path must exist as a readable, searchable directory so a typo never
+silently drops drop-in exclusions. A missing or unreadable `TMPCLEANER_CONF_D`,
+a dangling `*.conf.d` symlink, a non-directory `*.conf.d` entry, an unreadable
+or unsearchable `*.conf.d` directory, a dangling `*.conf` symlink, or any other
 unreadable or non-regular `*.conf` entry stops the run before cleaning. An
 `x`/`X` line that `systemd-tmpfiles` cannot parse stops every mode before
 cleaning.
@@ -31,7 +35,14 @@ cleaning.
 To validate a configuration before installing it, for example from a
 configuration management tool or CI, run
 `TMPCLEANER_CONF=/path/to/candidate.conf tmpcleaner --check-config`; its
-drop-ins are read from `/path/to/candidate.conf.d`. It needs no root and runs
+drop-ins are read from `/path/to/candidate.conf.d` unless `TMPCLEANER_CONF_D`
+is set. Pass `TMPCLEANER_CONF_D` to validate a staged main file alongside the
+installed drop-in directory (for example, in an Ansible `template` or `copy`
+task:
+`validate: 'env TMPCLEANER_CONF=%s TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d tmpcleaner --check-config'`)
+or to validate a candidate drop-in directory in CI against the shipped main
+file (`TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D=/path/to/candidate.conf.d tmpcleaner --check-config`).
+It needs no root and runs
 neither the in-use scan nor any `/tmp` walk. Unlike `--print-rules`, which
 parses only `x`/`X` lines, it passes every rule to `systemd-tmpfiles`, so an
 invalid age, mode, user or type on a `d`, `e` or `R` line fails too. It exits
@@ -98,7 +109,8 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 
 ## Environment variables
 
-- `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it).
+- `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it unless `TMPCLEANER_CONF_D` is set).
+- `TMPCLEANER_CONF_D`: Path to the drop-in directory holding `*.conf` files read after the main file in `C`-locale byte order (unset or empty: `$TMPCLEANER_CONF.d`, which may be absent). When non-empty, the directory must exist as a readable, searchable directory; a missing path, dangling symlink, non-directory, or unreadable directory stops every mode before cleaning.
 - `TMPCLEANER_AGE`: Override duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
 - `TMPCLEANER_MARKER_DEPTH`: Deepest directory level below `/tmp` whose `.tmpcleaner-keep` marker keeps it (`2` to `5`; unset or empty: `2`, so `/tmp/<a>` and `/tmp/<a>/<b>`). Other values stop before cleaning.
@@ -116,10 +128,12 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_METRICS`: Absolute path of a `*.prom` file for the `node_exporter` textfile collector (real runs only).
 
 A configuration file other than the installed one can be previewed with
-`sudo env TMPCLEANER_CONF=/path/to/custom.conf tmpcleaner --dry-run`; an
-unreadable file, dangling `*.conf.d` symlink, non-directory `*.conf.d` entry,
-unreadable `*.conf.d` directory, or `*.conf` drop-in (including a dangling
-symlink) stops the run before cleaning.
+`sudo env TMPCLEANER_CONF=/path/to/custom.conf tmpcleaner --dry-run` (add
+`TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d` to keep the installed
+drop-ins, or point it at an alternate drop-in directory); an unreadable file,
+missing or invalid `TMPCLEANER_CONF_D` directory, dangling `*.conf.d` symlink,
+non-directory `*.conf.d` entry, unreadable `*.conf.d` directory, or `*.conf`
+drop-in (including a dangling symlink) stops the run before cleaning.
 
 ## Rehearse timer runs
 
