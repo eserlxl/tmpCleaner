@@ -11066,6 +11066,66 @@ for ef_chk_bad in "$cfg/ef-missing.env" "$cfg/ef-badkey.env"; do
 		fail=1
 	fi
 done
+# Failing --env-file on a cleanup run emits a config-failure JSON record matching caller
+# preview mode and leaves an existing TMPCLEANER_METRICS file untouched.
+printf 'tmpcleaner_last_success_timestamp_seconds 12345\ntmpcleaner_runs_total 9\n' > "$cfg/ef.prom"
+cp "$cfg/ef.prom" "$cfg/ef.prom.want"
+ef_run_fail_json='{"tmpcleaner":"run","exit_status":1,"failure":"config","removed_files":0,"removed_directories":0,"removed_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}'
+ef_preview_fail_json='{"tmpcleaner":"preview","exit_status":1,"failure":"config","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}'
+for ef_fail_path in "$cfg/ef-missing.env" "$cfg/ef-badkey.env" "$cfg/ef-nul.env" "$cfg/ef-ctrl.env"; do
+	rm -rf "$cfg/ef.clean" "$cfg/ef.lck"
+	ef_status=0
+	FIND_SHIM_ROOT="$ef_root" CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/ef.prom" \
+		sh "$here/tmpcleaner" "--env-file=$ef_fail_path" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] || [ -e "$cfg/ef.clean" ] || [ -e "$cfg/ef.lck" ] ||
+		[ ! -f "$ef_root/old.txt" ] || ! cmp -s "$cfg/ef.prom.want" "$cfg/ef.prom" ||
+		[ "$(grep '^[{]' "$cfg/ef.err")" != "$ef_run_fail_json" ] ||
+		grep -Fq 'cannot write metrics' "$cfg/ef.err"; then
+		echo "FAIL: failing --env-file on plain cleanup run must emit run config-failure JSON and preserve existing metrics ($ef_fail_path)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+	for ef_prev_mode in dry-first dry-second preview; do
+		rm -rf "$cfg/ef.clean" "$cfg/ef.lck"
+		ef_status=0
+		case "$ef_prev_mode" in
+			dry-first)
+				FIND_SHIM_ROOT="$ef_root" CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+					TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/ef.prom" \
+					sh "$here/tmpcleaner" --dry-run "--env-file=$ef_fail_path" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+				;;
+			dry-second)
+				FIND_SHIM_ROOT="$ef_root" CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+					TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/ef.prom" \
+					sh "$here/tmpcleaner" "--env-file=$ef_fail_path" --dry-run > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+				;;
+			preview)
+				FIND_SHIM_ROOT="$ef_root" CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+					TMPCLEANER_PREVIEW=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/ef.prom" \
+					sh "$here/tmpcleaner" "--env-file=$ef_fail_path" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+				;;
+		esac
+		if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] || [ -e "$cfg/ef.clean" ] || [ -e "$cfg/ef.lck" ] ||
+			[ ! -f "$ef_root/old.txt" ] || ! cmp -s "$cfg/ef.prom.want" "$cfg/ef.prom" ||
+			[ "$(grep '^[{]' "$cfg/ef.err")" != "$ef_preview_fail_json" ] ||
+			grep -Fq 'cannot write metrics' "$cfg/ef.err"; then
+			echo "FAIL: failing --env-file under $ef_prev_mode must emit preview config-failure JSON and preserve existing metrics ($ef_fail_path)"
+			sed 's/^/  /' "$cfg/ef.err"
+			fail=1
+		fi
+	done
+done
+ef_status=0
+FIND_SHIM_ROOT="$ef_root" TMPCLEANER_CONF="$cfg/ef=main 1.conf" TMPCLEANER_PREVIEW=1 TMPCLEANER_SUMMARY=json \
+	TMPCLEANER_METRICS="$cfg/ef.prom" sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-missing.env" \
+	> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] || [ -e "$cfg/ef.lck" ] ||
+	! cmp -s "$cfg/ef.prom.want" "$cfg/ef.prom" || grep -q '^[{]' "$cfg/ef.err"; then
+	echo 'FAIL: failing --env-file on --check-config must not emit JSON even with TMPCLEANER_PREVIEW=1'
+	sed 's/^/  /' "$cfg/ef.err"
+	fail=1
+fi
 # Invalid --env-file CLI syntax, repeats, and standalone --print-*-0 modes exit 2 before config or scratch.
 for ef_bad_arg in --env-file --env-file= --env-file=relative.env --env-file=./rel.env --env-file=-; do
 	ef_status=0
@@ -11114,7 +11174,7 @@ rm -rf "$ef_root" "$cfg/ef=main 1.conf" "$cfg/ef conf.d" "$cfg/ef-dropin.tmp" "$
 	"$cfg/ef-check0.want" "$cfg/ef-preview.env" "$cfg/ef-strict.env" "$cfg/ef-badage.env" \
 	"$cfg/ef-badkey.env" "$cfg/ef-atomic.env" "$cfg/ef-bad.env" "$cfg/ef-nul.env" \
 	"$cfg/ef-ctrl.env" "$cfg/ef-dangling.env" "$cfg/ef-fifo.env" "$cfg/ef-unreadable.env" \
-	"$cfg/ef-canary" "$cfg/ef.out" "$cfg/ef.err" "$cfg/ef.proc" "$cfg/ef.clean" "$cfg/ef.prom" "$cfg/ef.lck"
+	"$cfg/ef-canary" "$cfg/ef.out" "$cfg/ef.err" "$cfg/ef.proc" "$cfg/ef.clean" "$cfg/ef.prom" "$cfg/ef.prom.want" "$cfg/ef.lck"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")

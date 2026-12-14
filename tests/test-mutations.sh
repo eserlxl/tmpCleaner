@@ -85,6 +85,12 @@ env-file-caller-precedence	TMPCLEANER_AGE) [ -n "${TMPCLEANER_AGE+x}" ] || { TMP
 env-file-preview-recompute	if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then	if false; then	FAIL: TMPCLEANER_PREVIEW=1 from --env-file must preview without removing files or writing metrics
 env-file-nul-refusal	if (index(line, "\0")) {	if (0) {	FAIL: --env-file must reject raw NUL bytes
 age-override-finite-guard	if (finite_timespan(substr(age, RLENGTH + 1))) {	if (1) {	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+metrics-lock-symlink	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } &&	FAIL: symlinked .lck must be rejected before stat or flock without altering the link
+metrics-lock-owner	[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] &&	[ -n "$(stat -c %u -- "$mlock" 2>/dev/null)" ] &&	FAIL: foreign-owned .lck must be rejected after stat ownership check without calling flock
+metrics-prior-symlink	if [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_METRICS" ]; then	if [ -f "$TMPCLEANER_METRICS" ]; then	FAIL: metrics symlink must be replaced without inheriting prior counters or modifying target
+metrics-counter-failure-gate	if (ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	if (0 && ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	FAIL: failed runs must increment only their failure category and preserve cumulative removal totals
+env-file-preview-json	if [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then	if false; then	FAIL: failing --env-file under dry-first must emit preview config-failure JSON and preserve existing metrics
+env-file-preview-cleanup-gate	if [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then	if [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then	FAIL: failing --env-file on --check-config must not emit JSON even with TMPCLEANER_PREVIEW=1
 EOF
 }
 
