@@ -91,6 +91,9 @@ metrics-prior-symlink	if [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_MET
 metrics-counter-failure-gate	if (ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	if (0 && ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	FAIL: failed runs must increment only their failure category and preserve cumulative removal totals
 env-file-preview-json	if [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then	if false; then	FAIL: failing --env-file under dry-first must emit preview config-failure JSON and preserve existing metrics
 env-file-preview-cleanup-gate	if [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then	if [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then	FAIL: failing --env-file on --check-config must not emit JSON even with TMPCLEANER_PREVIEW=1
+rule-age-infinity-unset	|| infinite_age(age)) ? "" : age	) ? "" : age	FAIL: explicit infinity-aged X under abcmBCM:12h must refuse before walking on systemd 261
+rule-age-infinity-selector	return age ~ /^~?([abcmABCM]+:)?[ \t]*infinity[ \t]*$/	return age ~ /^infinity$/	FAIL: explicit mM:infinity-aged X under abcmBCM:12h must refuse before walking on systemd 261
+owner-state-infinity-unaged	&& f[6] != "-" && !infinite_age(f[6])) ? 1 : 0)	&& f[6] != "-") ? 1 : 0)	FAIL: first-wins unaged strict-ancestor duplicate d (infinity) must allow narrowing X glob
 EOF
 }
 

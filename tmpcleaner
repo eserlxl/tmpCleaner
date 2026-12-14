@@ -1203,10 +1203,15 @@ tmpfiles_fields_awk='
 		if (field ~ /^"[^"]*"$/ || field ~ /^\047[^\047]*\047$/) return substr(field, 2, length(field) - 2)
 		return field ~ /["\047]/ ? "" : field
 	}
+	function infinite_age(age) {
+		gsub(/["\047]/, "", age)
+		return age ~ /^~?([abcmABCM]+:)?[ \t]*infinity[ \t]*$/
+	}
 	function rule_age(age) {
 		gsub(/["\047]/, "", age)
-		# A C-escaped dash also leaves the age unset.
-		return age ~ /^(-|\\(055|x2[dD]|u002[dD]|U0000002[dD]))$/ ? "" : age
+		# A C-escaped dash also leaves the age unset, and so does infinity,
+		# with or without "~" and age-by letters: such a rule cleans nothing.
+		return (age ~ /^(-|\\(055|x2[dD]|u002[dD]|U0000002[dD]))$/ || infinite_age(age)) ? "" : age
 	}'
 
 # Shorten overlong exclusion paths and encode tmpfiles quoted fields in the C locale.
@@ -2895,10 +2900,11 @@ filter_rules() {
 				if (type ~ /^[xX]$/) emit(type " " raw_field)
 				next
 			}
-			# First d/D/v/q/Q wins per path: 2 = aged, 1 = quoted/escaped non-dash, 0 = unaged.
-			# Record selected owners even if protected so narrowing cannot drop them.
+			# First d/D/v/q/Q wins per path: 2 = aged, 1 = quoted/escaped non-dash, 0 = unaged
+			# (an infinity age included). Record selected owners even if protected so
+			# narrowing cannot drop them.
 			if (type ~ /^[dDvqQ]$/ && action !~ /!/) {
-				owner_state = has_age ? 2 : (((6 in f) && f[6] != "-") ? 1 : 0)
+				owner_state = has_age ? 2 : (((6 in f) && f[6] != "-" && !infinite_age(f[6])) ? 1 : 0)
 				if (!(lexical in owners)) owners[lexical] = owner_state
 			}
 			if (!allowed) {

@@ -2204,28 +2204,31 @@ for atime_mode in rules dry check check0 real; do
 		fail=1
 	fi
 done
-# Explicit dash age on X and specifier-bearing imported X follow the same 261 vs 262 gate.
-printf 'd %s - - - abcmBCM:12h\nX %s/keep - - - -\n' "$atime_root" "$atime_root" > "$cfg/atime.conf"
-for atime_ver in 261 262; do
-	rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
-	status=0
-	PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
-		MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
-		FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=/dev/null \
-		FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
-		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
-	if [ "$atime_ver" = 261 ]; then
-		if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
-			[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
-			echo 'FAIL: explicit dash-aged X under abcmBCM:12h must refuse before walking on systemd 261'
+# Explicit dash or infinity age on X and specifier-bearing imported X follow the same 261 vs 262 gate.
+# An infinity age leaves the X unaged, so it inherits the owning directory age like a dash.
+for atime_x_age in - infinity mM:infinity '~mM:infinity'; do
+	printf 'd %s - - - abcmBCM:12h\nX %s/keep - - - %s\n' "$atime_root" "$atime_root" "$atime_x_age" > "$cfg/atime.conf"
+	for atime_ver in 261 262; do
+		rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
+		status=0
+		PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
+			FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=/dev/null \
+			FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		if [ "$atime_ver" = 261 ]; then
+			if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+				[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+				echo "FAIL: explicit $atime_x_age-aged X under abcmBCM:12h must refuse before walking on systemd 261"
+				fail=1
+			fi
+		elif [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+			! grep -Fq "X $atime_root/keep - - - $atime_x_age" "$cfg/atime.out" ||
+			grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+			echo "FAIL: explicit $atime_x_age-aged X under abcmBCM:12h must succeed without unshare on systemd 262"
 			fail=1
 		fi
-	elif [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
-		! grep -Fq "X $atime_root/keep - - - -" "$cfg/atime.out" ||
-		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
-		echo 'FAIL: explicit dash-aged X under abcmBCM:12h must succeed without unshare on systemd 262'
-		fail=1
-	fi
+	done
 done
 mkdir -p "$atime_root/owned" "$atime_root/other"
 printf 'd %s/owned - - - abcmBCM:12h\n' "$atime_root" > "$cfg/atime.conf"
@@ -3785,6 +3788,9 @@ for clean_shadow_case in \
 	"parent/unaged/old|$clean_shadow_parent|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child d rule" \
 	"parent/unaged/deep/old|$(printf '%s\nd %s/parent/unaged/deep - - - amM:6h' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: d %s/parent/unaged/deep - - - amM:6h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an aged d rule below an unaged child d rule" \
 	"parent/unaged/keep-x/old|$(printf '%s\nX %s/parent/unaged/keep-x' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an unaged X inheriting across an unaged child d rule" \
+	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nd %s/parent/unaged - - - infinity' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an infinity child d rule" \
+	"parent/unaged/keep-x/old|$(printf 'd %s/parent - - - amM:1h\nd %s/parent/unaged - - - mM:infinity\nX %s/parent/unaged/keep-x' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an unaged X inheriting across an infinity child d rule" \
+	"own/old|$(printf 'd %s/own - - - ~mM:infinity' "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an old file below an infinity d root" \
 	"parent/unaged/aged-x/old|$(printf '%s\nX %s/parent/unaged/aged-x - - - amM:1h' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/aged-x - - - amM:1h\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an aged X governed across an unaged child d rule" \
 	"own|$(printf 'd %s/own - - - amM:1h' "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an old directory at its own aged d root" \
 	"own|$(printf 'e %s/own - - - amM:1h' "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an old directory at its own aged e root" \
@@ -5240,6 +5246,16 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unaged_out" | grep -Fq 'system
 	echo "FAIL: --suggest-exclusions should not warn when the /tmp rule in --cat-config has age -"
 	fail=1
 fi
+# An infinity age leaves the age unset, with or without "~" and age-by letters.
+for suggest_inf_age in infinity mM:infinity '~mM:infinity' '"mM: infinity"'; do
+	printf 'q /tmp 1777 root root %s\nq /tmp 1777 root root 10d\n' "$suggest_inf_age" > "$cfg/suggest.cat"
+	status=0
+	suggest_inf_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_inf_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+		echo "FAIL: --suggest-exclusions should not warn when the /tmp rule in --cat-config has age $suggest_inf_age"
+		fail=1
+	fi
+done
 printf 'q /tmp 1777 root root -\nq /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_shadowed_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
@@ -5484,11 +5500,11 @@ if [ "$status" -ne 0 ] || [ "$warned" != 1 ] || [ ! -e "$argdir/old.txt" ]; then
 	echo 'FAIL: --prefix matching only an unaged x rule should warn once that no cleanup rule was selected, keep exit 0 and remove nothing'
 	fail=1
 fi
-# Boot-only, unaged and create-only rules clean nothing under --clean, so they select no cleanup rule.
+# Boot-only, unaged, infinity-aged and create-only rules clean nothing under --clean, so they select no cleanup rule.
 mkdir "$argdir/rule"
 touch "$argdir/rule/old.txt"
 old "$argdir/rule/old.txt" "$argdir/rule"
-for prefix_rule in 'd! %s - - - 1h' 'd %s' 'f %s/old.txt'; do
+for prefix_rule in 'd! %s - - - 1h' 'd %s' 'f %s/old.txt' 'd %s - - - infinity' 'D %s - - - mM:infinity' 'q %s - - - ~mM:infinity' 'x %s - - - infinity'; do
 	# shellcheck disable=SC2059 # each rule template carries the path placeholder
 	{ cat "$conf"; printf "\\n$prefix_rule\\n" "$argdir/rule"; } > "$cfg/prefix-x.conf"
 	status=0
@@ -9464,12 +9480,15 @@ for owner_age in mM:1h '"-"' '\x2d'; do
 done
 # First directory rule wins per path: an unaged strict-ancestor d still permits
 # narrowing even before a duplicate aged d, while an earlier aged d still blocks it.
-for unaged_case in dash omitted; do
-	if [ "$unaged_case" = dash ]; then
-		printf 'd "%s/job-free" 0755 - - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
-	else
-		printf 'd "%s/job-free" 0755 - -\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
-	fi
+# An infinity age, even quoted, leaves the directory unaged.
+for unaged_case in dash omitted infinity quoted-infinity; do
+	case "$unaged_case" in
+		dash) unaged_age=' -' ;;
+		omitted) unaged_age= ;;
+		infinity) unaged_age=' infinity' ;;
+		quoted-infinity) unaged_age=' "~mM:infinity"' ;;
+	esac
+	printf 'd "%s/job-free" 0755 - -%s\nd "%s/job-free" 0755 - - mM:1h\n' "$marker_top" "$unaged_age" "$marker_top" > "$cfg/root-filter.conf"
 	status=0
 	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --print-rules \
 		> "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
