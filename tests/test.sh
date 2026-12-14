@@ -608,6 +608,10 @@ if [ "\${AWK_SHIM_FULL_VERDICTS:-}" = 1 ] && [ "\${CHECK0:-}" = 1 ]; then
 	# Send only the verdict scratch writes to the full device.
 	exec > /dev/full
 fi
+if [ "\${AWK_SHIM_FULL_REASONS:-}" = 1 ] && [ -n "\${VERDICTS:-}" ]; then
+	# Send only the --with-reasons scratch writes to the full device.
+	exec > /dev/full
+fi
 if [ "\${AWK_SHIM_UNREADABLE_SNAPSHOT:-}" = 1 ]; then
 	# Pass the scratch directory where the parser expects its second snapshot.
 	for arg do
@@ -703,6 +707,44 @@ if [ -n "\${AWK_SHIM_CHECK_ENTRIES:-}" ] && [ -n "\${CHECK_RESULT:-}" ]; then
 	for arg do
 		shift
 		case "\$arg" in */check-entries) arg=\$AWK_SHIM_CHECK_ENTRIES ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_REASONS_VERDICTS:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	export VERDICTS="\$AWK_SHIM_REASONS_VERDICTS"
+fi
+if [ -n "\${AWK_SHIM_REASONS_EXCLUDES:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */excludes) arg=\$AWK_SHIM_REASONS_EXCLUDES ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_REASONS_FROM0:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */excludes-from0) arg=\$AWK_SHIM_REASONS_FROM0 ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_REASONS_INUSE:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */inuse) arg=\$AWK_SHIM_REASONS_INUSE ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_REASONS_MARKERS:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */markers) arg=\$AWK_SHIM_REASONS_MARKERS ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
+if [ -n "\${AWK_SHIM_REASONS_ENTRIES:-}" ] && [ -n "\${VERDICTS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */check-entries) arg=\$AWK_SHIM_REASONS_ENTRIES ;; esac
 		set -- "\$@" "\$arg"
 	done
 fi
@@ -6449,12 +6491,15 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	echo "FAIL: --check0 --with-reasons should add an empty reason to removed records and a reason token to kept ones"
 	fail=1
 fi
-# Every --check0 --with-reasons token must name the class of the reason --check gives the same path.
-mkdir "$dir/reasons-hold" "$dir/reasons-marked"
+# Every --check0 --with-reasons token must name the class of the reason --check gives the same path
+# (except holds-mount, where --check names the held mount entry that stays).
+mkdir -p "$dir/reasons-hold" "$dir/reasons-marked" "$dir/reasons-both-ancestor" "$dir/reasons-mount-parent/sub"
 touch "$dir/reasons-hold/held" "$dir/reasons-marked/.tmpcleaner-keep" "$dir/reasons-marked/f" \
-	"$dir/reasons-prefix.txt" "$dir/reasons-from0.txt"
+	"$dir/reasons-prefix.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" \
+	"$dir/reasons-from0.txt" "$dir/reasons-mount-parent/sub/f"
 old "$dir/reasons-hold/held" "$dir/reasons-hold" "$dir/reasons-marked/f" "$dir/reasons-marked" \
-	"$dir/reasons-prefix.txt" "$dir/reasons-from0.txt"
+	"$dir/reasons-prefix.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" "$dir/reasons-both-ancestor" \
+	"$dir/reasons-from0.txt" "$dir/reasons-mount-parent/sub/f" "$dir/reasons-mount-parent/sub" "$dir/reasons-mount-parent"
 # shellcheck disable=SC2217 # sleep only holds the file open for the in-use scan
 sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
 pids="$pids $reasons_pid"
@@ -6463,13 +6508,37 @@ until [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ] || [ "$waited" 
 	waited=$((waited + 1))
 	sleep 0.1
 done
-printf '%s\0' "$dir/reasons-from0.txt" > "$cfg/reasons.from0"
-set -- "--exclude-prefix=$dir/reasons-prefix.txt" "--exclude-from0=$cfg/reasons.from0"
+cat /proc/self/mountinfo > "$cfg/reasons.mountinfo"
+printf '999998 1 0:998 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/reasons-mount-parent/sub" >> "$cfg/reasons.mountinfo"
+printf '%s\0%s\0%s\0' "$dir/reasons-from0.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" > "$cfg/reasons.from0"
+set -- "--exclude-prefix=$dir/reasons-prefix.txt" "--exclude-prefix=$dir/reasons-both.txt" \
+	"--exclude-prefix=$dir/reasons-both-ancestor" "--exclude-from0=$cfg/reasons.from0"
 : > "$cfg/reasons.parity"
-for reasons_path in "$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
-	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt"; do
+: > "$cfg/reasons.paths"
+: > "$cfg/check0.expected"
+for reasons_spec in \
+	"removed|$dir/old.txt|" \
+	"kept|$dir/open a%b.txt|in-use" \
+	"kept|$dir/reasons-hold|holds-in-use" \
+	"kept|$dir/workdir/f|inside-in-use" \
+	"kept|$dir/reasons-marked|marker" \
+	"kept|$dir/reasons-marked/f|marker" \
+	"kept|$dir/reasons-prefix.txt|exclude-prefix" \
+	"kept|$dir/reasons-both.txt|exclude-prefix" \
+	"kept|$dir/reasons-both-ancestor/f|exclude-prefix" \
+	"kept|$dir/reasons-from0.txt|exclude-from0" \
+	"kept|$dir/reasons-mount-parent/sub|nested-mount" \
+	"kept|$dir/reasons-mount-parent/sub/f|nested-mount" \
+	"kept|$dir/reasons-mount-parent|holds-mount" \
+	"kept|$dir/new.txt|other"; do
+	IFS='|' read -r exp_verdict reasons_path exp_reason <<EOF
+$reasons_spec
+EOF
+	printf '%s\0' "$reasons_path" >> "$cfg/reasons.paths"
+	printf '%s\0%s\0%s\0' "$exp_verdict" "$reasons_path" "$exp_reason" >> "$cfg/check0.expected"
 	status=0
-	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$reasons_path" "$@" > /dev/null 2> "$cfg/check.err" || status=$?
+	MOUNTINFO_SHIM_FILE=$cfg/reasons.mountinfo TMPCLEANER_CONF=$conf \
+		sh "$here/tmpcleaner" --check "$reasons_path" "$@" > /dev/null 2> "$cfg/check.err" || status=$?
 	case "$status:$(head -n 1 "$cfg/check.err")" in
 		0:*) verdict=removed reason_class= ;;
 		1:'tmpcleaner: in use by a running process'*) verdict=kept reason_class=in-use ;;
@@ -6479,18 +6548,16 @@ for reasons_path in "$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir
 		1:'tmpcleaner: kept by an explicit --exclude-prefix') verdict=kept reason_class=exclude-prefix ;;
 		1:'tmpcleaner: kept by an explicit --exclude-from0 entry') verdict=kept reason_class=exclude-from0 ;;
 		1:'tmpcleaner: kept because it is on a nested /tmp mount') verdict=kept reason_class=nested-mount ;;
+		1:"tmpcleaner: kept because it still holds an entry that stays: $dir/reasons-mount-parent/sub")
+			verdict=kept reason_class=holds-mount ;;
 		1:*) verdict=kept reason_class=other ;;
 		*) verdict=error reason_class=error ;;
 	esac
 	printf '%s\0%s\0%s\0' "$verdict" "$reasons_path" "$reason_class" >> "$cfg/reasons.parity"
 done
-printf 'removed\0%s\0\0kept\0%s\0in-use\0kept\0%s\0holds-in-use\0kept\0%s\0inside-in-use\0kept\0%s\0marker\0kept\0%s\0exclude-prefix\0kept\0%s\0exclude-from0\0kept\0%s\0other\0' \
-	"$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
-	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt" > "$cfg/check0.expected"
 status=0
-printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/reasons-hold" "$dir/workdir/f" \
-	"$dir/reasons-marked/f" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" "$dir/new.txt" |
-	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 --with-reasons "$@" \
+MOUNTINFO_SHIM_FILE=$cfg/reasons.mountinfo TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --check0 --with-reasons "$@" < "$cfg/reasons.paths" \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/reasons.parity" ||
 	! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
@@ -6499,8 +6566,36 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/reasons.parity" 
 fi
 kill "$reasons_pid" 2>/dev/null || :
 wait "$reasons_pid" 2>/dev/null || :
-rm -rf "$dir/reasons-hold" "$dir/reasons-marked" "$dir/reasons-prefix.txt" "$dir/reasons-from0.txt" \
-	"$cfg/reasons.from0" "$cfg/reasons.parity"
+rm -rf "$dir/reasons-hold" "$dir/reasons-marked" "$dir/reasons-prefix.txt" "$dir/reasons-both.txt" \
+	"$dir/reasons-both-ancestor" "$dir/reasons-from0.txt" "$dir/reasons-mount-parent" \
+	"$cfg/reasons.mountinfo" "$cfg/reasons.from0" "$cfg/reasons.parity" "$cfg/reasons.paths"
+mkdir -p "$dir/reasons-marked-parent/sub"
+touch "$dir/reasons-marked-parent/sub/.tmpcleaner-keep" "$dir/reasons-marked-parent/sub/f"
+old "$dir/reasons-marked-parent/sub/.tmpcleaner-keep" "$dir/reasons-marked-parent/sub/f" \
+	"$dir/reasons-marked-parent/sub" "$dir/reasons-marked-parent"
+status=0
+check_out=$(TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" \
+	--check "$dir/reasons-marked-parent" 2> "$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/reasons-marked-parent" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by a .tmpcleaner-keep marker in $dir/reasons-marked-parent/sub" ]; then
+	echo "FAIL: --check must name a child .tmpcleaner-keep marker for its parent directory"
+	fail=1
+fi
+for reasons_mark_excl in '' "--exclude-prefix=$dir/reasons-marked-parent"; do
+	set --
+	[ -z "$reasons_mark_excl" ] || set -- "$reasons_mark_excl"
+	status=0
+	printf '%s\0%s\0%s\0' "$dir/old.txt" "$dir/reasons-marked-parent" "$dir/reasons-marked-parent/sub" |
+		TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" \
+		--check0 --with-reasons "$@" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	printf 'removed\0%s\0\0kept\0%s\0marker\0kept\0%s\0marker\0' \
+		"$dir/old.txt" "$dir/reasons-marked-parent" "$dir/reasons-marked-parent/sub" > "$cfg/check0.expected"
+	if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+		echo "FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory"
+		fail=1
+	fi
+done
+rm -rf "$dir/reasons-marked-parent"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
@@ -6569,6 +6664,17 @@ printf '%s\0%s' "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir/zzz_fresh" > 
 printf '%s' "$dir/open a%b.txt" > "$cfg/check-inuse-trunc"
 printf '%s\0' "$dir/open a%b.txt" > "$cfg/check-holders-odd"
 printf '%s\0%s' "$dir/open a%b.txt" 1 > "$cfg/check-holders-trunc"
+printf 'removed\0%s\0kept\0%s' "$dir/old.txt" "$dir/new.txt" > "$cfg/check0-verdicts-trunc"
+printf 'removed\0%s\0' "$dir/old.txt" > "$cfg/check0-verdicts-short"
+printf 'removed\0' > "$cfg/check0-verdicts-odd"
+printf 'removed\0%s\0kept\0%s\0removed\0%s\0' "$dir/old.txt" "$dir/new.txt" "$dir/old.txt" > "$cfg/check0-verdicts-extra"
+printf 'removed\0%s\0kept\0%s\0' "$dir/new.txt" "$dir/old.txt" > "$cfg/check0-verdicts-mismatch"
+printf 'bogus\0%s\0kept\0%s\0' "$dir/old.txt" "$dir/new.txt" > "$cfg/check0-verdicts-bad"
+printf '%s\0%s' "$dir/old.txt" "$dir/new.txt" > "$cfg/check0-excludes-trunc"
+printf '%s\0' "$dir/new.txt" > "$cfg/check0-from0-ok"
+printf '%s\0%s' "$dir/new.txt" "$dir/old.txt" > "$cfg/check0-from0-trunc"
+printf '%s' "$dir/check-desc-dir" > "$cfg/check0-markers-trunc"
+printf '%s\0%s\0' "$dir/old.txt" "$dir/old.txt" > "$cfg/check0-entries-short"
 for check_fail_case in \
 	nested-dir nested-trunc check0-nested-dir check0-nested-trunc \
 	entries-dir entries-trunc check0-entries-dir check0-entries-trunc \
@@ -6576,7 +6682,16 @@ for check_fail_case in \
 	v0-keep-rules-dir \
 	holders-dir holders-odd holders-trunc \
 	keep-rules-dir inuse-dir inuse-trunc \
-	preview-full check0-preview-full; do
+	preview-full check0-preview-full \
+	check0-reasons-verdicts-dir check0-reasons-verdicts-trunc \
+	check0-reasons-verdicts-short check0-reasons-verdicts-odd \
+	check0-reasons-verdicts-extra check0-reasons-verdicts-mismatch \
+	check0-reasons-verdicts-bad \
+	check0-reasons-excludes-dir check0-reasons-excludes-trunc \
+	check0-reasons-from0-dir check0-reasons-from0-trunc \
+	check0-reasons-inuse-trunc check0-reasons-markers-trunc \
+	check0-reasons-entries-trunc check0-reasons-entries-short \
+	check0-reasons-full; do
 	status=0
 	case "$check_fail_case" in
 		nested-dir)
@@ -6647,6 +6762,72 @@ for check_fail_case in \
 			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
 				MKTEMP_SHIM_FAIL=full-preview TMPCLEANER_CONF=$conf \
 				sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-dir)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-short)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-short TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-odd)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-odd TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-extra)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-extra TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-mismatch)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-mismatch TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-verdicts-bad)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_VERDICTS=$cfg/check0-verdicts-bad TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-excludes-dir)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_EXCLUDES=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-excludes-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_EXCLUDES=$cfg/check0-excludes-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons "--exclude-prefix=$dir/old.txt" \
+				> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-from0-dir)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_FROM0=$cfg TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-from0-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_FROM0=$cfg/check0-from0-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons "--exclude-from0=$cfg/check0-from0-ok" \
+				> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-inuse-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_INUSE=$cfg/check-inuse-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-markers-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_MARKERS=$cfg/check0-markers-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-entries-trunc)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_ENTRIES=$cfg/check0-entries-trunc TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-entries-short)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_REASONS_ENTRIES=$cfg/check0-entries-short TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
+		check0-reasons-full)
+			printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
+				AWK_SHIM_FULL_REASONS=1 TMPCLEANER_CONF=$conf \
+				sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$? ;;
 	esac
 	check_fail_mode=--check
 	case "$check_fail_case" in check0-*) check_fail_mode=--check0 ;; esac
@@ -6660,7 +6841,11 @@ done
 rm -rf "$dir/check-desc-dir" "$cfg/check-mountinfo" "$cfg/check-mountinfo-sub" \
 	"$cfg/check-mounts-trunc" "$cfg/check-entries-trunc" "$cfg/check0-entries-trunc" \
 	"$cfg/check-desc-trunc" "$cfg/check-inuse-trunc" \
-	"$cfg/check-holders-odd" "$cfg/check-holders-trunc"
+	"$cfg/check-holders-odd" "$cfg/check-holders-trunc" \
+	"$cfg/check0-verdicts-trunc" "$cfg/check0-verdicts-short" "$cfg/check0-verdicts-odd" \
+	"$cfg/check0-verdicts-extra" "$cfg/check0-verdicts-mismatch" "$cfg/check0-verdicts-bad" \
+	"$cfg/check0-excludes-trunc" "$cfg/check0-from0-ok" "$cfg/check0-from0-trunc" \
+	"$cfg/check0-markers-trunc" "$cfg/check0-entries-short"
 # keep-rules must hold only configured and imported exclusions, and neither
 # --check verdict awk pass may read $scratch/sorted.
 keep_only_root=$(mktemp -d "$dir/check-keep-only.XXXXXX")
@@ -9608,6 +9793,26 @@ printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/p
 printf 'removed\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0kept\0%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf" "$nested_sim" > "$cfg/nested.expected"
 if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
 	echo "FAIL: --check0 must keep paths on a nested /tmp mount without descending into foreign entries"
+	fail=1
+fi
+status=0
+printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf" "$nested_sim" |
+	MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check0 --with-reasons > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
+printf 'removed\0%s\0\0kept\0%s\0nested-mount\0kept\0%s\0nested-mount\0kept\0%s\0nested-mount\0kept\0%s\0nested-mount\0kept\0%s\0holds-mount\0' \
+	"$nested_sim/plain" "$nested_sim/submount" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf" "$nested_sim" > "$cfg/nested.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
+	echo "FAIL: --check0 --with-reasons must report nested-mount and holds-mount without descending into foreign entries"
+	fail=1
+fi
+status=0
+printf '%s\0' "$nested_sim/plain" "$nested_sim/submount" "$nested_sim" |
+	MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check0 --with-reasons "--exclude-prefix=$nested_sim" > "$cfg/nested.out" 2> "$cfg/nested.err" || status=$?
+printf 'kept\0%s\0exclude-prefix\0kept\0%s\0exclude-prefix\0kept\0%s\0exclude-prefix\0' \
+	"$nested_sim/plain" "$nested_sim/submount" "$nested_sim" > "$cfg/nested.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/nested.expected" "$cfg/nested.out" || [ -s "$cfg/nested.err" ]; then
+	echo "FAIL: --check0 --with-reasons must prefer exclude-prefix over nested-mount and holds-mount"
 	fail=1
 fi
 status=0

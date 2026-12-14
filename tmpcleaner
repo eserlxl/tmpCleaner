@@ -3023,7 +3023,8 @@ check0_reasons() {
 			printf "%s%c%s%c%s%c", verdict, 0, requested, 0, reason, 0
 		}
 		END {
-			if (failed || (getline verdict < verdicts) != 0 || close(verdicts) != 0 || fflush() != 0) exit 2
+			# Flush the records first: gawk flushes stdout inside close() and drops a write error there.
+			if (failed || fflush() != 0 || (getline verdict < verdicts) != 0 || close(verdicts) != 0) exit 2
 		}
 	' "$scratch/inuse" "$scratch/markers" "$scratch/excludes" "$scratch/excludes-from0" "$scratch/check-entries"
 }
