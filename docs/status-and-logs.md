@@ -164,8 +164,8 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_expired_markers`, `tmpcleaner_partial_protection_walk`,
 `tmpcleaner_last_run_timestamp_seconds`,
 `tmpcleaner_last_success_timestamp_seconds`, `tmpcleaner_last_exit_status`,
-`tmpcleaner_last_failure`, `tmpcleaner_pressure_mode_active`, and
-`tmpcleaner_last_run_duration_seconds`
+`tmpcleaner_last_failure`, `tmpcleaner_pressure_mode_active`,
+`tmpcleaner_last_run_duration_seconds`, and `tmpcleaner_scan_duration_seconds`
 gauges for the Prometheus `node_exporter` textfile collector. Preview modes
 (`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-removable0`, `--check`, `--check0`,
@@ -314,6 +314,30 @@ decimal places and are independent of wall-clock changes; unavailable or
 invalid timing produces `NaN` while other gauges are still published.
 Previews and runs without metrics do not sample duration. This interval does
 not exactly match the service's `TimeoutStartSec` interval.
+
+`tmpcleaner_scan_duration_seconds` uses `/proc/uptime` to measure elapsed
+seconds from just before the in-use scan to immediately before
+`systemd-tmpfiles --clean` runs — covering the in-use scan, marker walk, rule
+generation, and pre-cleanup snapshot, while excluding backend deletion and
+post-cleanup accounting. It measures the same interval as
+`TMPCLEANER_MAX_SCAN_AGE` with two decimal places, even when
+`TMPCLEANER_MAX_SCAN_AGE` is unset. When `TMPCLEANER_MAX_SCAN_AGE` refuses a
+stale snapshot, the gauge publishes the offending duration; early failures
+before cleanup start and unavailable or invalid `/proc/uptime` readings publish
+`NaN` (without blocking cleanup when `TMPCLEANER_MAX_SCAN_AGE` is unset).
+Previews and runs without `TMPCLEANER_METRICS` or `TMPCLEANER_MAX_SCAN_AGE` do
+not sample scan duration. Alerting below your `TMPCLEANER_MAX_SCAN_AGE` limit
+(for example at 20 seconds for a 30-second limit) surfaces growing scan latency
+before `stale-snapshot` refusals halt cleanup:
+
+```yaml
+groups:
+  - name: tmpcleaner-scan
+    rules:
+      - alert: TmpcleanerScanDurationHigh
+        expr: tmpcleaner_scan_duration_seconds > 20
+        for: 15m
+```
 
 Metrics publication is armed after CLI and metrics-path validation and preview
 classification, before scratch creation. Real runs that fail after that point

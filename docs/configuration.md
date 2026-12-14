@@ -332,9 +332,13 @@ For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 Environment=TMPCLEANER_MAX_SCAN_AGE=30
 ```
 
-Choose a limit above the usual scan and snapshot time. A slow or large tree
-can otherwise prevent cleanup on every run. This bounds snapshot age at
-cleanup start; it does not protect files opened after the scan. See
+Choose a limit above the usual scan and snapshot time. With
+`TMPCLEANER_METRICS` enabled, `tmpcleaner_scan_duration_seconds` publishes this
+exact interval on every real run (including `stale-snapshot` refusals), so you
+can observe normal scan latency and alert before it reaches
+`TMPCLEANER_MAX_SCAN_AGE`; see [run metrics](status-and-logs.md). A slow or
+large tree can otherwise prevent cleanup on every run. This bounds snapshot age
+at cleanup start; it does not protect files opened after the scan. See
 [protection limits](what-gets-deleted.md#limits).
 
 ## Use a different age when /tmp is nearly full

@@ -71,6 +71,7 @@ json-partial-protection-walk	1) partial_walk_json=true ;;	1) partial_walk_json=f
 expired-markers-metric	if [ "$expired_markers_sorted" = 1 ] &&	if true &&	FAIL: real run must publish tmpcleaner_expired_markers NaN, warn once and exit 0 when sorting expired markers fails after partial output
 check-config-status73-notice	if (pri % 8 > 3) next	if (0) next	FAIL: --check-config must accept status 73 with only non-error <stdin>:N: notices and permission denials
 check-config-status73-error	/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }	0 { parse_error = 1; exit 1 }	FAIL: --check-config must reject status 73 with an error <stdin>:N: diagnostic and name the rule
+scan-duration-metric	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEANER_METRICS:-}" ]; then	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ]; then	FAIL: scan duration must measure scan and snapshot time independently of backend delay
 EOF
 }
 

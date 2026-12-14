@@ -913,8 +913,9 @@ case "\$*" in
 	*'-v mode=--suggest-exclusions '*)
 		[ "\${AWK_SHIM_ESCAPE_FAIL:-}" != suggest ] || exit 1 ;;
 	*'elapsed = int(finish * 100'*)
-		# One uptime helper serves both intervals: a LIMIT marks the scan-age check.
-		if [ -n "\${LIMIT:-}" ]; then
+		# One uptime helper serves both intervals: INTERVAL=scan marks the scan-age check.
+		if [ "\${INTERVAL:-}" = scan ]; then
+			[ -z "\${SCAN_AGE_SHIM_MARKER:-}" ] || : > "\$SCAN_AGE_SHIM_MARKER"
 			[ -z "\${SCAN_AGE_SHIM_FAIL:-}" ] || exit 1
 		else
 			[ -z "\${DURATION_SHIM_MARKER:-}" ] || : > "\$DURATION_SHIM_MARKER"
@@ -968,6 +969,7 @@ failure_metrics_ok() {
 	[ "$(grep -Ec '^tmpcleaner_last_failure\{category="(config|protection|stale-snapshot|backend|signal|error)"\} 0$' "$cfg/failure.prom")" = 5 ] &&
 	grep -Fxq "tmpcleaner_pressure_mode_active ${1:-0}" "$cfg/failure.prom" &&
 	grep -Eq '^tmpcleaner_last_run_duration_seconds (NaN|[0-9]+[.][0-9][0-9])$' "$cfg/failure.prom" &&
+	grep -Fxq 'tmpcleaner_scan_duration_seconds NaN' "$cfg/failure.prom" &&
 	grep -Eq '^tmpcleaner_last_run_timestamp_seconds [1-9][0-9]*$' "$cfg/failure.prom"
 }
 mkdir -p "$dir/emptydir" "$dir/freshdir" "$dir/olddir" "$dir/.X11-unix" "$dir/systemd-private-abc/tmp" "$dir/workdir" "$dir/quoted dir"
@@ -11688,7 +11690,7 @@ printf 'd %s - - - amM:12h\n' "$scan_root" > "$cfg/scan-age.conf"
 touch "$scan_root/old"
 old "$scan_root/old"
 for scan_list in '' nul; do
-	rm -f "$cfg/scan-age.called"
+	rm -f "$cfg/scan-age.called" "$cfg/scan-age.prom"
 	scan_metrics=''
 	[ "$scan_list" != nul ] || scan_metrics=$cfg/scan-age.prom
 	status=0
@@ -11696,10 +11698,11 @@ for scan_list in '' nul; do
 		TMPCLEANER_METRICS=$scan_metrics \
 		CLEAN_SHIM_MARKER=$cfg/scan-age.called TMPCLEANER_CONF=$cfg/scan-age.conf \
 		sh "$here/tmpcleaner" > "$cfg/scan-age.out" 2> "$cfg/scan-age.err" || status=$?
+	scan_err_age=$(LC_ALL=C gawk 'match($0, /^tmpcleaner: in-use snapshot is ([0-9]+[.][0-9][0-9])s old \(limit 1s\); nothing was removed$/, m) { print m[1]; exit }' "$cfg/scan-age.err")
 	if [ "$status" -ne 1 ] || [ ! -e "$scan_root/old" ] || [ -e "$cfg/scan-age.called" ] ||
-		[ -s "$cfg/scan-age.out" ] ||
-		{ [ -n "$scan_metrics" ] && ! grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 1' "$scan_metrics"; } ||
-		! grep -Eq '^tmpcleaner: in-use snapshot is [0-9]+[.][0-9][0-9]s old \(limit 1s\); nothing was removed$' "$cfg/scan-age.err"; then
+		[ -s "$cfg/scan-age.out" ] || [ -z "$scan_err_age" ] ||
+		{ [ -n "$scan_metrics" ] && ! { grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 1' "$scan_metrics" &&
+			grep -Fxq "tmpcleaner_scan_duration_seconds $scan_err_age" "$scan_metrics"; }; }; then
 		echo 'FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend'
 		fail=1
 	fi
@@ -11715,11 +11718,15 @@ if [ "$status" -ne 1 ] || [ ! -e "$scan_root/old" ] || [ -e "$cfg/scan-age.calle
 	echo 'FAIL: slow in-use scan alone must expire the snapshot without calling the backend'
 	fail=1
 fi
-rm -f "$cfg/scan-age.called"
+rm -f "$cfg/scan-age.called" "$cfg/scan-age.prom"
 status=0
-SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_MAX_SCAN_AGE=999999 CLEAN_SHIM_MARKER=$cfg/scan-age.called \
+SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_MAX_SCAN_AGE=999999 TMPCLEANER_METRICS=$cfg/scan-age.prom \
+	CLEAN_SHIM_MARKER=$cfg/scan-age.called \
 	TMPCLEANER_CONF=$cfg/scan-age.conf sh "$here/tmpcleaner" >/dev/null 2> "$cfg/scan-age.err" || status=$?
 if [ "$status" -ne 1 ] || [ ! -e "$scan_root/old" ] || [ -e "$cfg/scan-age.called" ] ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="stale-snapshot"} 1' "$cfg/scan-age.prom" ||
+	! grep -Fxq 'tmpcleaner_scan_duration_seconds NaN' "$cfg/scan-age.prom" ||
+	! grep -Eq '^tmpcleaner_last_run_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/scan-age.prom" ||
 	! grep -Fxq 'tmpcleaner: in-use snapshot is ?s old (limit 999999s); nothing was removed' "$cfg/scan-age.err"; then
 	echo 'FAIL: unavailable snapshot age must refuse cleanup'
 	fail=1
@@ -12739,7 +12746,7 @@ for mode in --print-rules --print-in-use0 --dry-run --check preview; do
 		status=0
 		# An empty value is accepted as an unset shim failure flag.
 		shim env "${previewfail:-CAT_SHIM_FAIL=}" TMPCLEANER_PREVIEW=$preview_env TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m \
-			DURATION_SHIM_MARKER=$cfg/duration.called TMPCLEANER_METRICS=$cfg/metrics.prom TMPCLEANER_CONF="$conf" \
+			DURATION_SHIM_MARKER=$cfg/duration.called SCAN_AGE_SHIM_MARKER=$cfg/duration.called TMPCLEANER_METRICS=$cfg/metrics.prom TMPCLEANER_CONF="$conf" \
 			sh "$here/tmpcleaner" "$@" >/dev/null 2>&1 || status=$?
 		if ! cmp -s "$cfg/metrics.expected" "$cfg/metrics.prom" || [ -e "$cfg/duration.called" ]; then
 			echo "FAIL: preview must preserve existing metrics ($mode $previewfail, status $status)"
@@ -12826,7 +12833,11 @@ for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 		! grep -Fxq "tmpcleaner_last_run_timestamp_seconds ${duration_case%:*}" "$cfg/duration.prom" ||
 		! grep -Fxq "tmpcleaner_last_success_timestamp_seconds $expected_success" "$cfg/duration.prom" ||
 		! grep -Fxq "tmpcleaner_last_exit_status ${duration_case#*:}" "$cfg/duration.prom" ||
-		! LC_ALL=C gawk '$1 == "tmpcleaner_last_run_duration_seconds" { found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/ || $2 + 0 < 0.20) exit 1 } END { if (found != 1) exit 1 }' "$cfg/duration.prom"; then
+		! LC_ALL=C gawk '
+			$1 == "tmpcleaner_last_run_duration_seconds" { run_found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/ || $2 + 0 < 0.20) exit 1; run = $2 + 0 }
+			$1 == "tmpcleaner_scan_duration_seconds" { scan_found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/) exit 1; scan = $2 + 0 }
+			END { if (run_found != 1 || scan_found != 1 || run - scan < 0.19) exit 1 }
+		' "$cfg/duration.prom"; then
 		echo 'FAIL: run duration must cover backend delay independently of wall-clock changes'
 		fail=1
 	fi
@@ -12835,6 +12846,7 @@ status=0
 shim env DURATION_SHIM_FAIL=1 CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN' "$cfg/duration.prom" ||
+	! grep -Eq '^tmpcleaner_scan_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/duration.prom" ||
 	! grep -Fxq "tmpcleaner_last_success_timestamp_seconds $success_ts" "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 42' "$cfg/duration.prom" ||
 	! grep -Fxq 'tmpcleaner_removed_files 0' "$cfg/duration.prom" ||
@@ -12844,6 +12856,35 @@ if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN
 	echo 'FAIL: duration calculation failure must retain other gauges and status without a warning'
 	fail=1
 fi
+rm -f "$cfg/scan-duration.prom"
+status=0
+shim env FIND_SHIM_SNAPSHOT_DELAY=0.2 CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=0 \
+	TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/scan-duration.prom \
+	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	! LC_ALL=C gawk '
+		$1 == "tmpcleaner_last_run_duration_seconds" { run_found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/) exit 1; run = $2 + 0 }
+		$1 == "tmpcleaner_scan_duration_seconds" { scan_found++; if ($2 !~ /^[0-9]+[.][0-9][0-9]$/ || $2 + 0 < 0.20) exit 1; scan = $2 + 0 }
+		END { if (run_found != 1 || scan_found != 1 || run - scan < 0.19) exit 1 }
+	' "$cfg/scan-duration.prom"; then
+	echo 'FAIL: scan duration must measure scan and snapshot time independently of backend delay'
+	fail=1
+fi
+touch "$dir/duration/old"
+old "$dir/duration/old"
+rm -f "$cfg/scan-duration.prom"
+status=0
+shim env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/scan-duration.prom \
+	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$dir/duration/old" ] ||
+	! grep -Fxq 'tmpcleaner_scan_duration_seconds NaN' "$cfg/scan-duration.prom" ||
+	! grep -Eq '^tmpcleaner_last_run_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/scan-duration.prom" ||
+	grep -Fq 'cannot write metrics' "$cfg/duration.err" ||
+	grep -Fq 'in-use snapshot is' "$cfg/duration.err"; then
+	echo 'FAIL: scan duration failure without TMPCLEANER_MAX_SCAN_AGE must publish NaN and keep cleaning'
+	fail=1
+fi
+rm -rf "$cfg/scan-duration.prom" "$cfg/scan-duration.lck"
 # Hold the first writer at rename until the second waits for its lock or
 # finishes its own rename. Without the lock the first writer publishes last.
 metrics_race=$(mktemp -d "$cfg/metrics-race.XXXXXX")
@@ -12907,7 +12948,7 @@ for order in 42:0 0:42; do
 done
 rm -rf "$metrics_race"
 rm -f "$cfg/duration.called"
-shim env DURATION_SHIM_MARKER=$cfg/duration.called CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/duration.conf \
+shim env DURATION_SHIM_MARKER=$cfg/duration.called SCAN_AGE_SHIM_MARKER=$cfg/duration.called CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/duration.conf \
 	sh "$here/tmpcleaner" >/dev/null 2>&1
 if [ -e "$cfg/duration.called" ]; then
 	echo 'FAIL: metrics-disabled run must not invoke the duration calculation'
@@ -13058,7 +13099,10 @@ if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq 'tmpcleaner_pressure_mode_active 0' "$cfg/metrics.prom" &&
 	grep -Fxq '# HELP tmpcleaner_last_run_duration_seconds Elapsed seconds from metrics initialization to publication.' "$cfg/metrics.prom" &&
 	grep -Fxq '# TYPE tmpcleaner_last_run_duration_seconds gauge' "$cfg/metrics.prom" &&
-	grep -Eq '^tmpcleaner_last_run_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom"; }; then
+	grep -Eq '^tmpcleaner_last_run_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom" &&
+	grep -Fxq '# HELP tmpcleaner_scan_duration_seconds Elapsed seconds from the start of the in-use scan to cleanup start (NaN when unknown).' "$cfg/metrics.prom" &&
+	grep -Fxq '# TYPE tmpcleaner_scan_duration_seconds gauge' "$cfg/metrics.prom" &&
+	grep -Eq '^tmpcleaner_scan_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/metrics.prom"; }; then
 	echo "FAIL: real run should write all gauges matching the summary counts and pressure decision"
 	fail=1
 fi
