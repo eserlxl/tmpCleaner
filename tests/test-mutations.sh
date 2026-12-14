@@ -56,6 +56,16 @@ json-preview-counts-gating	if [ "$preview_counts" != true ] || { [ "$exit_status
 check0-reasons-holds-marker	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	else if ((path in markers) || inside(path, markers)) reason = "marker"	FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory
 check-sources-unparsed-glob	if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {	if (1) {	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper glob root)
 top-depth-components	for (i = 1; i <= depth; i++) {	for (i = 1; i <= 1; i++) {	FAIL: TMPCLEANER_TOP_DEPTH should regroup the --dry-run breakdown by job directory with unchanged totals (TMPCLEANER_TOP=entries)
+cleanup-walk-first-wins	if (root in first_dir) return	if (0) return	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (an aged d rule shadowed by an earlier unaged duplicate)
+cleanup-walk-unaged-block	if (length(cleanup_root) < length(blocked_root)) {	if (0) {	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (a parent d rule blocked by an unaged child d rule)
+cleanup-walk-r-scope	if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }	if (action ~ /^r/) record(root, line, 0, "")	FAIL: --check --with-sources must limit a lowercase r rule to its own path and honour first-wins and unaged r/R rules (an old file beneath an ancestor r rule)
+cleanup-walk-aged-x-owner	if (x_owner != "" || x_aged[i]) record(x_roots[i], x_lines[i], 1, x_owner)	if (x_owner != "" || x_aged[i]) record(x_roots[i], x_lines[i], 1, x_aged[i] ? "" : x_owner)	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (an aged X governed by an owning d rule)
+marker-depth-warn-walk	warn_depth=$((marker_depth + 2))	warn_depth=6	FAIL: TMPCLEANER_MARKER_DEPTH=5 --dry-run must keep a depth-5 marked directory, warn on a depth-6 marker without protecting it, and stop before file depth 8
+age-overflow-refusal	exit (usec * scale >= 9e18)	exit (usec * scale > 9e18)	FAIL: overflowing duration TMPCLEANER_AGE=9000000000000000000us should be rejected
+prefix-unselected-x-glob	if (!selected) { emit(type " " raw_field); next }	if (!selected) next	FAIL: --prefix selecting a deeper cleanup rule must keep configured x exclusions in real mode
+prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0) emit(type " " raw_field)	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
+tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
+tmpfiles-version-255	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 254 ]; then	FAIL: with-sources-254 on systemd 254 must name the version it needs before the in-use scan
 EOF
 }
 
