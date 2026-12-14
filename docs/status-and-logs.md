@@ -129,7 +129,7 @@ cannot emit a completion record. Preview modes emit no completion record,
 including when they fail. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit a
 [preview record](#preview-records) instead; `--check`, `--check0`,
 `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
+`--print-markers0`, `--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
 record.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
@@ -168,7 +168,7 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_last_run_duration_seconds`, and `tmpcleaner_scan_duration_seconds`
 gauges for the Prometheus `node_exporter` textfile collector. Preview modes
 (`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-removable0`, `--check`, `--check0`,
+`--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`, `--check0`,
 `--check-config`, `--suggest-exclusions`) never touch the file, and a write
 failure logs one line to stderr without changing the run's exit status.
 
@@ -223,7 +223,11 @@ protection by touching the marker; see
 expired by `TMPCLEANER_MARKER_AGE` during the last run's marker walk, or `0`
 when `TMPCLEANER_MARKER_AGE` is unset or when the run failed before its cleanup
 rules were generated. Unlike the stderr warning (which caps at five paths),
-this gauge reports the exact count of expired markers found in the walk. If
+this gauge reports the exact count of expired markers found in the walk. To list
+every expired `.tmpcleaner-keep` path the gauge counts without the five-path cap
+or `?`-masked control bytes, run
+`sudo env TMPCLEANER_MARKER_AGE=1h tmpcleaner --print-expired-markers0 | xargs -0 -r stat --`
+(it prints nothing when `TMPCLEANER_MARKER_AGE` is unset). If
 `TMPCLEANER_MARKER_AGE` is set and the rules were generated, but sorting or
 counting the expired markers fails, the gauge is `NaN` and the run logs the
 warning `cannot count expired markers`. Alerting on `tmpcleaner_expired_markers > 0`

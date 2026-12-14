@@ -34,6 +34,7 @@ expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
 expect 0 "owned by that process's" --help
 expect 0 '--check-config   Validate the configuration' --help
+expect 0 '--print-expired-markers0' --help
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
@@ -69,6 +70,12 @@ extra_arg=
 expect 1 "cannot read $home/missing.conf" --check-config TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_AGE: 6 hours' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'
 expect 1 'invalid TMPCLEANER_MARKER_DEPTH: 9' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_DEPTH=9
+# --print-expired-markers0 refuses extra arguments, a missing file and invalid settings before any scan.
+extra_arg=--dry-run
+expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg=
+expect 1 "cannot read $home/missing.conf" --print-expired-markers0 TMPCLEANER_CONF="$home/missing.conf"
+expect 1 'invalid TMPCLEANER_MARKER_AGE: bogus' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_AGE=bogus
 
 [ "$fail" -eq 0 ] && echo PASS
 exit "$fail"

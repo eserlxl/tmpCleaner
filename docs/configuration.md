@@ -105,7 +105,7 @@ Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the uni
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`; unset or empty keeps normal cleanup. Other values stop before cleaning.
-- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
 - `TMPCLEANER_FULL_AGE`: Age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
@@ -214,7 +214,11 @@ Real runs and `--dry-run` warn on stderr, and so in the journal, about each
 expired marker as
 `tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH`,
 for up to 5 paths, then `tmpcleaner: ... and N more`. The warning does not change the exit status. `--check` instead prints a
-note when the checked path's own marker has expired.
+note when the checked path's own marker has expired. To inspect every expired
+marker without the five-path cap or `?`-masked control bytes, run
+`sudo env TMPCLEANER_MARKER_AGE=1h tmpcleaner --print-expired-markers0 | xargs -0 -r stat --`
+(when `TMPCLEANER_MARKER_AGE` is unset, `--print-expired-markers0` outputs
+nothing and exits `0`).
 
 With `TMPCLEANER_METRICS` enabled, real runs also publish the exact unique
 count of expired markers as `tmpcleaner_expired_markers` (not capped at five,
@@ -241,8 +245,8 @@ configured level keeps nothing; the warning walk reports such markers up to
 file depth `6` (directory depth `5`), or file depth `7` (directory depth `6`)
 when `TMPCLEANER_MARKER_DEPTH=5`, as `ignored .tmpcleaner-keep at unsupported depth`.
 The setting only adds protection and applies to real runs, previews,
-`--check`, `--check0`, `--print-markers0` and the marked-directories and
-expired-markers metrics.
+`--check`, `--check0`, `--print-markers0`, `--print-expired-markers0`, and the
+marked-directories and expired-markers metrics.
 Unset or empty keeps the default of `2`; any other value stops the run before
 cleaning with exit status 1 (2 for `--check` and `--check0`).
 
@@ -370,7 +374,7 @@ including `TMPCLEANER_AGE`, and reports
 `tmpcleaner: /tmp is N% full (blocks B%, inodes I%), using age X` on stderr.
 Below the threshold, the configured age or `TMPCLEANER_AGE` applies; preview
 modes (`--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-removable0`, `--check`,
+`--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`,
 `--check0`, `--suggest-exclusions`, `--dry-run`) and cleanup runs under
 `TMPCLEANER_PREVIEW=1` report
 `tmpcleaner: /tmp is N% full (blocks B%, inodes I%), below T%; keeping the configured age`

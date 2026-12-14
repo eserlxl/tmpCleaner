@@ -3123,8 +3123,8 @@ else
 	echo 'SKIP: worker thread protection (cc is unavailable)'
 fi
 
-for opt in --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
-	for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --help '' positional; do
+for opt in --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions; do
+	for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --help '' positional; do
 		expected_status=2
 		expected_err='accepts no other arguments|unsupported argument'
 		# --print-removable0 and --suggest-exclusions take trailing filters; they are tested with their output below.
@@ -5224,7 +5224,7 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/sources.out" ] ||
 	fail=1
 fi
 rm -rf "$sources_conf" "$sources_conf.d" "$cfg/sources.cat" "$cfg/sources.out" "$cfg/sources.err"
-for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
+for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
 	case "$sources_mode" in
 		clean) set -- ;;
 		*) set -- "$sources_mode" ;;
@@ -5236,7 +5236,7 @@ for sources_mode in clean --dry-run --prefix=/tmp --check0 --print-in-use0 --pri
 		fail=1
 	fi
 done
-for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
+for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check-config -h --help; do
 	case "$reasons_mode" in
 		clean) set -- ;;
 		--check) set -- --check "$dir/old.txt" ;;
@@ -6041,7 +6041,7 @@ for alias_root in "$check_root/keep/." "$check_root/fake/../keep" "$check_root//
 		fail=1
 	fi
 	if [ "$alias_error" = 'cleanup root has a . or .. component' ]; then
-		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check0 preview; do
+		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check0 preview; do
 			expected_status=1
 			alias_preview=
 			case "$alias_mode" in
@@ -9639,7 +9639,7 @@ mkdir "$aged_dir" "$aged_root/clean"
 aged_rule="X \"$aged_dir\" - - - amM:12h"
 printf 'd "%s" - - - amM:12h\n%s\n' "$aged_root" "$aged_rule" > "$cfg/aged-X.conf"
 printf '%s\0' "$aged_dir/old" > "$cfg/aged-X.in"
-for mode in --dry-run preview --check --check0 --print-rules rules-255 --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
+for mode in --dry-run preview --check --check0 --print-rules rules-255 --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions; do
 	old "$aged_dir/old"
 	preview_option='' legacy_probe=''
 	set -- "$mode"
@@ -11746,7 +11746,7 @@ for scan_limit in 0 000000 -1 +1 1.5 1s 1000000 ' 1' "1${nl}" bogus; do
 		fi
 	done
 done
-for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions --check --check0; do
+for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check --check0; do
 	set -- "$scan_mode"
 	scan_preview=''
 	[ "$scan_mode" != preview ] || { set --; scan_preview=1; }
@@ -12629,7 +12629,7 @@ done
 rm -f "$cfg/summary.prom" "$cfg/summary.called"
 touch "$summary_root/old"
 old "$summary_root/old"
-for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-removable0 --suggest-exclusions; do
+for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions; do
 	set -- "$mode"
 	[ "$mode" != --check ] || set -- "$mode" "$summary_root/old"
 	expected_status=0
@@ -14041,6 +14041,43 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] ||
 	echo 'FAIL: --print-markers0 must omit expired markers under TMPCLEANER_MARKER_AGE and keep renewed markers'
 	fail=1
 fi
+status=0
+TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-expired.prom \
+	TMPCLEANER_SUMMARY=json sh "$here/tmpcleaner" --print-expired-markers0 \
+	> "$cfg/marker.expired0" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.err" ] || [ -e "$cfg/marker-expired.prom" ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$ctrl_job/old" ] || [ ! -e "$dir/symlink-job/old" ] ||
+	! JOB="$dir/job/.tmpcleaner-keep" TOP="$marker_top/.tmpcleaner-keep" CTRL="$ctrl_job/.tmpcleaner-keep" SYM="$dir/symlink-job/.tmpcleaner-keep" LC_ALL=C gawk '
+		BEGIN { RS = "\0" }
+		RT != "\0" { bad = 1 }
+		prev != "" && $0 <= prev { bad = 1 }
+		{ prev = $0 }
+		$0 == ENVIRON["JOB"] { job++ }
+		$0 == ENVIRON["CTRL"] { ctrl++ }
+		$0 == ENVIRON["TOP"] || $0 == ENVIRON["SYM"] { bad = 1 }
+		END { exit !(job == 1 && ctrl == 1 && !bad) }
+	' "$cfg/marker.expired0"; then
+	echo 'FAIL: --print-expired-markers0 must export expired regular marker paths once as sorted NUL records, preserve control bytes, omit active and symlinked markers, and remove nothing'
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-expired.prom TMPCLEANER_SUMMARY=json \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker.expired0" 2>"$cfg/marker.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker.expired0" ] || [ -s "$cfg/marker.err" ] || [ -e "$cfg/marker-expired.prom" ] ||
+	[ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ ! -e "$ctrl_job/old" ] || [ ! -e "$dir/symlink-job/old" ]; then
+	echo 'FAIL: --print-expired-markers0 must output nothing and exit 0 when TMPCLEANER_MARKER_AGE is unset'
+	fail=1
+fi
+for extra in --dry-run --prefix=/tmp --exclude-prefix=/tmp --print-expired-markers0 '' positional; do
+	status=0
+	TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" --print-expired-markers0 "$extra" > "$cfg/marker.out" 2>"$cfg/marker.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/marker.out" ] ||
+		[ "$(cat "$cfg/marker.err")" != 'tmpcleaner: --print-expired-markers0 accepts no other arguments' ]; then
+		echo 'FAIL: --print-expired-markers0 must reject extra arguments with exit 2'
+		fail=1
+	fi
+done
+rm -f "$cfg/marker.expired0"
 touch -m "$marker_top/.tmpcleaner-keep"
 touch -a -d '13 hours ago' "$marker_top/.tmpcleaner-keep"
 status=0
@@ -14147,6 +14184,52 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must cap expired marker warnings at five paths and count the rest'
 	fail=1
 fi
+printf '%s\0' \
+	"$expiry_root/stale1/.tmpcleaner-keep" \
+	"$expiry_root/stale2/.tmpcleaner-keep" \
+	"$expiry_root/stale3/.tmpcleaner-keep" \
+	"$expiry_root/stale4/.tmpcleaner-keep" \
+	"$expiry_root/stale5/.tmpcleaner-keep" \
+	"$expiry_root/stale6/.tmpcleaner-keep" > "$cfg/marker-expiry.expected"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	TMPCLEANER_METRICS=$cfg/marker-expiry-export.prom TMPCLEANER_SUMMARY=json \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$cfg/marker-expiry-export.prom" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	grep -Fq '{"tmpcleaner":' "$cfg/marker-expiry.err" ||
+	! cmp -s "$cfg/marker-expiry.expected" "$cfg/marker-expiry.out"; then
+	echo 'FAIL: --print-expired-markers0 must export all expired markers beyond the 5-path cap in byte order without warnings, metrics, or JSON'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --print-expired-markers0 must exit 0 with empty stdout and no expiry warning when TMPCLEANER_MARKER_AGE is unset'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
+	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	! grep -Fq 'cannot apply path protections; nothing was removed' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --print-expired-markers0 must fail with empty stdout on an incomplete marker walk under TMPCLEANER_REQUIRE_COMPLETE_SCAN=1'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
+	TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	! cmp -s "$cfg/marker-expiry.expected" "$cfg/marker-expiry.out"; then
+	echo 'FAIL: --print-expired-markers0 must tolerate an incomplete marker walk when TMPCLEANER_REQUIRE_COMPLETE_SCAN is unset'
+	fail=1
+fi
+rm -f "$cfg/marker-expiry.expected"
 # Real runs with TMPCLEANER_METRICS publish tmpcleaner_expired_markers as 0 when
 # TMPCLEANER_MARKER_AGE is unset or before rule generation succeeds, as the exact
 # unique expired count (even above the 5-path stderr cap) once rules are built,
@@ -14227,6 +14310,17 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	echo 'FAIL: real run must publish tmpcleaner_expired_markers NaN, warn once and exit 0 when sorting expired markers fails after partial output'
 	fail=1
 fi
+status=0
+PATH="$cfg/expired-sort-bin:$PATH" FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
+	TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/expired-sort-export.prom \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] || [ -e "$cfg/expired-sort-export.prom" ] ||
+	[ ! -e "$expiry_root/fresh/old" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	[ "$(grep -Fxc 'tmpcleaner: cannot export expired markers' "$cfg/marker-expiry.err")" -ne 1 ]; then
+	echo 'FAIL: --print-expired-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure'
+	fail=1
+fi
 rm -rf "$cfg/expired-sort-bin"
 printf '%s' "$expiry_root/stale1/.tmpcleaner-keep" > "$cfg/metrics-expired-trunc"
 for expired_fail_case in expired-dir expired-trunc; do
@@ -14270,6 +14364,14 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	! grep -Fxq 'tmpcleaner_marked_directories 1' "$cfg/marker-expiry-zero.prom" ||
 	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
 	echo 'FAIL: real run with TMPCLEANER_MARKER_AGE set and no expired markers must publish tmpcleaner_expired_markers 0'
+	fail=1
+fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --print-expired-markers0 must exit 0 with empty stdout when TMPCLEANER_MARKER_AGE is set and no markers are expired'
 	fail=1
 fi
 rm -rf "$cfg/marker-expiry-zero.prom" "$cfg/marker-expiry-zero.lck"
@@ -14329,7 +14431,19 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must not name a mounted .tmpcleaner-keep marker as expired'
 	fail=1
 fi
-rm -rf "$expiry_root/mounted" "$cfg/mount.expiry"
+mkdir "$expiry_root/mounted-dir"
+touch -m -d '2 hours ago' "$expiry_root/mounted-dir/.tmpcleaner-keep"
+cp "$cfg/mount.expiry" "$cfg/mount.expiry.export"
+printf '998 1 0:97 /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry.export"
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	! printf '%s\0' "$expiry_root/stale/.tmpcleaner-keep" | cmp -s - "$cfg/marker-expiry.out"; then
+	echo 'FAIL: --print-expired-markers0 must prune mounted directories and mounted .tmpcleaner-keep files'
+	fail=1
+fi
+rm -rf "$expiry_root/mounted" "$expiry_root/mounted-dir" "$cfg/mount.expiry" "$cfg/mount.expiry.export"
 # A marker one level deeper than TMPCLEANER_MARKER_DEPTH protects nothing, so it never expires.
 mkdir -p "$expiry_root/outer/inner"
 touch -m -d '2 hours ago' "$expiry_root/outer/inner/.tmpcleaner-keep"
@@ -14342,9 +14456,17 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must not name an expired marker deeper than TMPCLEANER_MARKER_DEPTH'
 	fail=1
 fi
+status=0
+shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
+	! printf '%s\0' "$expiry_root/stale/.tmpcleaner-keep" | cmp -s - "$cfg/marker-expiry.out"; then
+	echo 'FAIL: --print-expired-markers0 must not export an expired marker deeper than TMPCLEANER_MARKER_DEPTH'
+	fail=1
+fi
 rm -rf "$expiry_root/outer"
 # Rule and exclusion printers stay silent about expired markers.
-for expiry_mode in --print-rules --suggest-exclusions; do
+for expiry_mode in --print-rules --suggest-exclusions --print-expired-markers0; do
 	status=0
 	shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 		sh "$here/tmpcleaner" "$expiry_mode" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
@@ -15029,6 +15151,26 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old
 	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --check must note an expired depth-3 .tmpcleaner-keep marker'
 	fail=1
 fi
+for marker_depth_value in 3 ''; do
+	status=0
+	shim env TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
+		sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker.expired0" 2>"$cfg/marker.err" || status=$?
+	if [ "$status" -ne 0 ] ||
+		grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker.err" ||
+		! DEPTH=$marker_depth_value DEEP="$dir/job/deep/.tmpcleaner-keep" TOP="$marker_top/.tmpcleaner-keep" LC_ALL=C gawk '
+			BEGIN { RS = "\0" }
+			RT != "\0" { bad = 1 }
+			prev != "" && $0 <= prev { bad = 1 }
+			{ prev = $0 }
+			$0 == ENVIRON["DEEP"] { deep++ }
+			$0 == ENVIRON["TOP"] { top++ }
+			END { exit !(deep == (ENVIRON["DEPTH"] == 3) && top == 1 && !bad) }
+		' "$cfg/marker.expired0"; then
+		echo 'FAIL: --print-expired-markers0 must export a depth-3 expired marker only under TMPCLEANER_MARKER_DEPTH=3'
+		fail=1
+	fi
+done
+rm -f "$cfg/marker.expired0"
 for marker_depth_value in 1 6 0 x ' ' '3 ' "3${nl}"; do
 	for marker_depth_mode in real --check; do
 		set --
@@ -16114,7 +16256,7 @@ for rel_case in dot subdir symlink symlink-removed; do
 		echo "FAIL: relative TMPDIR ($rel_case) must produce valid absolute exclusions and remove scratch on exit"
 		fail=1
 	fi
-	for inv_opt in --print-in-use0 --print-holders0 --print-markers0 --print-removable0; do
+	for inv_opt in --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0; do
 		status=0
 		(cd "$rel_run_cwd" && TMPDIR=$rel_tmpdir TMPCLEANER_AGE=0 TMPCLEANER_CONF=$cfg/conf3 \
 			sh "$here/tmpcleaner" "$inv_opt") > "$cfg/scratch.inv" 2> "$cfg/scratch.err" || status=$?

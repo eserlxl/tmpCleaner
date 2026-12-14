@@ -25,7 +25,7 @@ done
 # --dry-run; every other mode only reports and never removes anything.
 cleanup_run=1
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config) cleanup_run=0 ;;
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config) cleanup_run=0 ;;
 esac
 previewing=1
 if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" != 1 ]; then
@@ -141,6 +141,9 @@ Options:
   --print-in-use0  Print unique in-use paths as NUL-separated records and exit
                    Standalone option; accepts no other arguments
   --print-markers0 Print unique marker-protected directories as NUL-separated records and exit
+                   Standalone option; accepts no other arguments
+  --print-expired-markers0
+                   Print unique expired .tmpcleaner-keep paths as NUL-separated records and exit
                    Standalone option; accepts no other arguments
   --print-removable0  Print unique paths cleanup would remove as NUL-separated records and exit
                    Accepts trailing --prefix=PATH, --exclude-prefix=PATH and
@@ -262,6 +265,8 @@ check_mode=--check
 holders_file=
 export_holders=
 [ "${1:-}" != --print-holders0 ] || export_holders=1
+print_expired_markers=
+[ "${1:-}" != --print-expired-markers0 ] || print_expired_markers=1
 # Print a check diagnostic that names the active mode (--check or --check0).
 check_note() {
 	printf '%s\n' "${err_tag}tmpcleaner: $check_mode $1" >&2
@@ -360,7 +365,7 @@ validate_mode_args() {
 				case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;
 			--with-sources|--with-reasons|--dry-run) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
-			--print-in-use0|--print-holders0|--print-markers0)
+			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
 				case "$allowed" in *" standalone "*)
 					[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; }
 					continue ;;
@@ -2136,8 +2141,8 @@ rules() {
 	expired_markers=/dev/null
 	if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 		set -- -mmin "-$marker_age_minutes"
-		# Cleanup runs and --dry-run name expired markers; --check notes its own path.
-		if [ "$cleanup_run" = 1 ]; then
+		# Cleanup runs and --dry-run name expired markers; --print-expired-markers0 exports them; --check notes its own path.
+		if [ "$cleanup_run" = 1 ] || [ -n "$print_expired_markers" ]; then
 			expired_markers=$scratch/expired-markers
 			: > "$expired_markers" || return 1
 		fi
@@ -2156,7 +2161,9 @@ rules() {
 	if [ "$expired_markers" != /dev/null ]; then
 		if LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" > "$scratch/expired-markers-sorted" 2>/dev/null; then
 			expired_markers_sorted=1
-			warn_capped_paths '.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE' < "$scratch/expired-markers-sorted" || :
+			if [ "$cleanup_run" = 1 ]; then
+				warn_capped_paths '.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE' < "$scratch/expired-markers-sorted" || :
+			fi
 		fi
 	fi
 	# Warn about markers deeper than the configured depth; * also matches /.
@@ -2732,6 +2739,17 @@ if [ "${1:-}" = --print-markers0 ]; then
 		exit 1
 	}
 	cat "$scratch/markers-sorted"
+	exit 0
+fi
+
+if [ "${1:-}" = --print-expired-markers0 ]; then
+	generate_rules
+	[ "${TMPCLEANER_MARKER_AGE+x}" ] || exit 0
+	if [ "$expired_markers_sorted" != 1 ]; then
+		echo "${err_tag}tmpcleaner: cannot export expired markers" >&2
+		exit 1
+	fi
+	cat "$scratch/expired-markers-sorted"
 	exit 0
 fi
 
