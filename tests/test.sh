@@ -3222,7 +3222,56 @@ if [ "$status" -ne 2 ] || [ -n "$check_out" ] || [ "$(grep -Fxc -- "$spec_fail_l
 	echo 'FAIL: --check0 must name a failed %T lookup once and exit 2 without a verdict'
 	fail=1
 fi
-rm -rf "$spec_fail_bin" "$spec_fail_root" "$cfg/spec-fail.conf" "$cfg/spec-fail.err"
+# An unaged x %T/... rule skips filter_rules and hits post-preview --check passes;
+# each must report only the journal-tagged specifier failure, with no partial
+# attribution lines, no scratch error and empty stdout.
+touch "$spec_fail_root/fresh"
+printf 'd %s - - - amM:12h\nx %%T/unrelated\n' "$spec_fail_root" > "$cfg/spec-fail.conf"
+: > "$cfg/spec-fail.err"
+spec_fail_journal=$(stat -L -c '%d:%i' "$cfg/spec-fail.err")
+for spec_fail_target in "$spec_fail_root/old" "$spec_fail_root/fresh"; do
+	status=0
+	check_out=$(JOURNAL_STREAM=$spec_fail_journal PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=/dev/null \
+		TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" --check "$spec_fail_target" 2> "$cfg/spec-fail.err") || status=$?
+	if [ "$status" -ne 2 ] || [ -n "$check_out" ] ||
+		[ "$(cat "$cfg/spec-fail.err")" != "<3>$spec_fail_line" ] || [ ! -e "$spec_fail_target" ]; then
+		echo "FAIL: --check must fail cleanly on an unaged x %T rule without scratch or partial diagnostics ($spec_fail_target)"
+		fail=1
+	fi
+done
+rm -f "$cfg/spec-fail.seen"
+cat > "$spec_fail_bin/systemd-path" <<'SHIM'
+#!/bin/sh
+if [ ! -e "$SPEC_FAIL_SEEN" ]; then
+	: > "$SPEC_FAIL_SEEN"
+	printf '/tmp\n'
+	exit 0
+fi
+exit 1
+SHIM
+chmod +x "$spec_fail_bin/systemd-path"
+status=0
+check_out=$(SPEC_FAIL_SEEN=$cfg/spec-fail.seen JOURNAL_STREAM=$spec_fail_journal PATH=$spec_fail_bin:$PATH \
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/spec-fail.conf sh "$here/tmpcleaner" \
+	--check "$spec_fail_root/old" --with-sources 2> "$cfg/spec-fail.err") || status=$?
+if [ "$status" -ne 2 ] || [ -n "$check_out" ] || [ ! -e "$cfg/spec-fail.seen" ] ||
+	[ "$(cat "$cfg/spec-fail.err")" != "<3>$spec_fail_line" ] || [ ! -e "$spec_fail_root/old" ]; then
+	echo 'FAIL: --check --with-sources must tag a print_cleanup_source %T failure without partial rule or scratch diagnostics'
+	fail=1
+fi
+printf '#!/bin/sh\nexit 1\n' > "$spec_fail_bin/systemd-path"
+chmod +x "$spec_fail_bin/systemd-path"
+printf 'd %s - - - amM:12h\n' "$spec_fail_root" > "$cfg/spec-fail.conf"
+printf 'q /tmp 1777 root root 10d\ne %%T - - - 5d\n' > "$cfg/spec-fail.cat"
+status=0
+PATH=$spec_fail_bin:$PATH CAT_SHIM_OUT=$cfg/spec-fail.cat TMPCLEANER_CONF=$cfg/spec-fail.conf \
+	sh "$here/tmpcleaner" --suggest-exclusions > /dev/null 2> "$cfg/spec-fail.err" || status=$?
+if [ "$status" -ne 0 ] || [ "$(grep -Fxc -- "$spec_fail_line" "$cfg/spec-fail.err")" != 1 ] ||
+	grep -Fq -e 'still removes /tmp' -e 'not long-term storage' "$cfg/spec-fail.err"; then
+	echo 'FAIL: --suggest-exclusions must not print partial /tmp age warnings after a failed %T lookup'
+	fail=1
+fi
+rm -rf "$spec_fail_bin" "$spec_fail_root" "$cfg/spec-fail.conf" "$cfg/spec-fail.cat" "$cfg/spec-fail.err" "$cfg/spec-fail.seen"
 # Service runs keep scratch under RUNTIME_DIRECTORY without changing %T exclusions,
 # while manual callers retain their explicit TMPDIR behavior.
 has_scratch_under() {
