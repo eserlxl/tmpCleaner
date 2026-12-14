@@ -10219,7 +10219,251 @@ if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
 	echo 'FAIL: --check-config must reject a missing TMPCLEANER_CONF_D'
 	fail=1
 fi
-rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom" "$cfg/cc.mountinfo"
+# --drop-in=[NAME=]FILE lets --check-config validate one or more staged drop-ins alongside
+# the live main config and sibling drop-ins in C-locale byte order without copying a conf.d tree.
+mkdir -p "$cfg/cc-di.d" "$cfg/cc-di.d/00-dir.conf" "$cfg/cc-di-cache.d"
+printf 'd %s/job - - - amM:12h\n' "$cc_root" > "$cfg/cc-di.conf"
+printf 'd %s/job - - - amM:12h\n' "$cc_root" > "$cfg/cc-di-nodir.conf"
+printf 'd "%s/job-free" - - - mM:1h\n' "$cc_root" > "$cfg/cc-di.d/10-a.conf"
+printf 'X "%s/job-*/cache"\n' "$cc_root" > "$cfg/cc-di.d/50-cache.conf"
+printf 'X "%s/job-*/cache"\n' "$cc_root" > "$cfg/cc-di-cache.d/50-cache.conf"
+printf 'x %s/keep' "$cc_root" > "$cfg/cc-di=ok 1.tmp"
+printf 'd "%s/job-free" - - - -\n' "$cc_root" > "$cfg/cc-di-unaged.tmp"
+printf 'd "%s/job-free" - - - mM:1h\n' "$cc_root" > "$cfg/cc-di-aged.tmp"
+printf 'X "%s/job-*/cache"\n' "$cc_root" > "$cfg/cc-di-xglob.tmp"
+printf 'd %s/new - - - bogusage\n' "$cc_root" > "$cfg/cc-di-bad.tmp"
+printf 'd /var/tmp/tmpcleaner-di - - - amM:12h\n' > "$cfg/cc-di-outside.tmp"
+cc_di_run() {
+	rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
+	cc_status=0
+	env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_FULL_AGE=1h TMPCLEANER_METRICS="$cfg/cc.prom" \
+		FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" \
+		TMPCLEANER_CONF="$cc_di_conf" "${cc_di_env:-TMPCLEANER_LIST=}" \
+		sh "$here/tmpcleaner" --check-config "$@" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+}
+# Valid staged drop-in (both FILE and NAME=FILE, including = and spaces in FILE, and without a .conf.d).
+cc_di_conf=$cfg/cc-di-nodir.conf cc_di_env=
+cc_di_run "--drop-in=$cfg/cc-di=ok 1.tmp" "--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must accept valid staged drop-ins without a sibling .conf.d'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+# Replacing an existing conflicting drop-in slot resolves the conflict; replacing a *.conf subdir works too.
+cc_di_conf=$cfg/cc-di.conf cc_di_env="TMPCLEANER_CONF_D=$cfg/cc-di.d"
+cc_di_run
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: baseline live drop-ins with conflicting d and X-glob must fail --check-config'
+	fail=1
+fi
+cc_di_run "--drop-in=10-a.conf=$cfg/cc-di=ok 1.tmp" "--drop-in=00-dir.conf=$cfg/cc-di=ok 1.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --check-config --drop-in=NAME=FILE must replace an existing drop-in at its slot'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+# C-locale byte-order insertion: 10-Z.conf < 10-a.conf < 10-b.conf < appended anonymous FILE.
+cc_di_run "--drop-in=10-Z.conf=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --check-config --drop-in=NAME=FILE must merge in C-locale byte order (10-Z.conf before 10-a.conf)'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_di_run "--drop-in=10-b.conf=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in=NAME=FILE must merge in C-locale byte order (10-b.conf after 10-a.conf)'
+	fail=1
+fi
+cc_di_run "--drop-in=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in=FILE must append after existing drop-ins'
+	fail=1
+fi
+# Multiple named drop-ins sort by NAME in C-locale order regardless of CLI order, and precede appended FILEs.
+cc_di_env="TMPCLEANER_CONF_D=$cfg/cc-di-cache.d"
+cc_di_run "--drop-in=20-b.conf=$cfg/cc-di-aged.tmp" "--drop-in=10-a.conf=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --check-config --drop-in=NAME=FILE must sort multiple named drop-ins by NAME'
+	fail=1
+fi
+cc_di_run "--drop-in=10-a.conf=$cfg/cc-di-aged.tmp" "--drop-in=20-b.conf=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in=NAME=FILE must keep earlier named aged rule ahead of later unaged rule'
+	fail=1
+fi
+cc_di_run "--drop-in=$cfg/cc-di-aged.tmp" "--drop-in=99-named.conf=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --check-config named --drop-in must precede appended --drop-in=FILE regardless of CLI order'
+	fail=1
+fi
+cc_di_run "--drop-in=$cfg/cc-di-unaged.tmp" "--drop-in=99-named.conf=$cfg/cc-di-aged.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config named aged --drop-in must win over appended unaged --drop-in=FILE'
+	fail=1
+fi
+# Multiple anonymous --drop-in=FILE arguments preserve CLI order.
+cc_di_run "--drop-in=$cfg/cc-di-unaged.tmp" "--drop-in=$cfg/cc-di-aged.tmp"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --check-config repeatable --drop-in=FILE must preserve CLI order (unaged first)'
+	fail=1
+fi
+cc_di_run "--drop-in=$cfg/cc-di-aged.tmp" "--drop-in=$cfg/cc-di-unaged.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config repeatable --drop-in=FILE must preserve CLI order (aged first)'
+	fail=1
+fi
+# Cross-file d/X-glob conflict, syntax error, and outside-/tmp root in a staged drop-in.
+cc_di_conf=$cfg/cc-staged.tmp cc_di_env=
+cc_di_run "--drop-in=50-cache.conf=$cfg/cc-di-xglob.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot narrow X glob across a directory age rule' "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must catch cross-file d/X-glob conflicts with main config'
+	fail=1
+fi
+cc_di_conf=$cfg/cc-di-nodir.conf cc_di_env=
+cc_di_run "--drop-in=50-bad.conf=$cfg/cc-di-bad.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq "tmpcleaner: cannot parse rule: d $cc_root/new - - - bogusage (" "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must reject an invalid rule in a staged drop-in and name it'
+	fail=1
+fi
+cc_di_run "--drop-in=$cfg/cc-di-outside.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq 'tmpcleaner: cannot safely interpret rule with in-use protection: cleanup root is outside /tmp: d /var/tmp/tmpcleaner-di - - - amM:12h' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must reject an outside-/tmp cleanup root in a staged drop-in'
+	fail=1
+fi
+# Explicit missing TMPCLEANER_CONF_D still fails closed even when --drop-in is supplied.
+cc_di_env="TMPCLEANER_CONF_D=$cfg/cc-missing.d"
+cc_di_run "--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: cannot read $cfg/cc-missing.d" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must still reject a missing TMPCLEANER_CONF_D'
+	fail=1
+fi
+# Fail-closed unreadable, non-regular, missing, and control-named --drop-in files (exit 1, masked).
+ln -s "$cfg/cc-di-missing-target" "$cfg/cc-di-dangling.tmp"
+mkfifo "$cfg/cc-di-fifo.tmp"
+cc_di_ctrl=$(printf '%s/cc-di-missing\tname\r' "$cfg")
+cc_di_conf=$cfg/cc-di-nodir.conf cc_di_env=
+for cc_di_bad_kind in missing missing-ctrl dir dangling fifo; do
+	case "$cc_di_bad_kind" in
+		missing) cc_di_bad_path="$cfg/cc-di-missing.tmp"; cc_di_bad_shown="$cfg/cc-di-missing.tmp" ;;
+		missing-ctrl) cc_di_bad_path="$cc_di_ctrl"; cc_di_bad_shown="$cfg/cc-di-missing?name?" ;;
+		dir) cc_di_bad_path="$cfg/cc-di.d"; cc_di_bad_shown="$cfg/cc-di.d" ;;
+		dangling) cc_di_bad_path="$cfg/cc-di-dangling.tmp"; cc_di_bad_shown="$cfg/cc-di-dangling.tmp" ;;
+		fifo) cc_di_bad_path="$cfg/cc-di-fifo.tmp"; cc_di_bad_shown="$cfg/cc-di-fifo.tmp" ;;
+	esac
+	cc_di_run "--drop-in=50-app.conf=$cc_di_bad_path"
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: --drop-in requires a readable regular file: $cc_di_bad_shown" "$cfg/cc.err" ||
+		[ -n "$(tr -d '\n' < "$cfg/cc.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+		echo "FAIL: --check-config must reject $cc_di_bad_kind --drop-in file with exit 1 and masked diagnostic"
+		fail=1
+	fi
+done
+if [ "$(id -u)" -ne 0 ]; then
+	printf 'x %s/keep\n' "$cc_root" > "$cfg/cc-di-unreadable.tmp"
+	chmod 000 "$cfg/cc-di-unreadable.tmp"
+	cc_di_run "--drop-in=$cfg/cc-di-unreadable.tmp"
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: --drop-in requires a readable regular file: $cfg/cc-di-unreadable.tmp" "$cfg/cc.err"; then
+		echo 'FAIL: --check-config must reject an unreadable --drop-in file with exit 1'
+		fail=1
+	fi
+	# Replacing an unreadable existing drop-in succeeds, while an unreplaced unreadable sibling still fails closed.
+	printf 'x %s/keep\n' "$cc_root" > "$cfg/cc-di-cache.d/20-secret.conf"
+	chmod 000 "$cfg/cc-di-cache.d/20-secret.conf"
+	cc_di_env="TMPCLEANER_CONF_D=$cfg/cc-di-cache.d"
+	cc_di_run "--drop-in=20-secret.conf=$cfg/cc-di=ok 1.tmp"
+	if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+		echo 'FAIL: --check-config --drop-in=NAME=FILE must allow replacing an unreadable existing drop-in'
+		fail=1
+	fi
+	cc_di_run "--drop-in=30-other.conf=$cfg/cc-di=ok 1.tmp"
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: cannot read $cfg/cc-di-cache.d/20-secret.conf" "$cfg/cc.err"; then
+		echo 'FAIL: --check-config --drop-in must still reject an unreplaced unreadable sibling drop-in'
+		fail=1
+	fi
+	chmod 600 "$cfg/cc-di-unreadable.tmp" "$cfg/cc-di-cache.d/20-secret.conf"
+fi
+# Invalid --drop-in syntax and duplicate NAMEs exit 2 before config or scratch setup.
+cc_di_nl_name=$(printf '50-a\nb.conf')
+for cc_di_bad_arg in --drop-in --drop-in= --drop-in=relative.tmp --drop-in=50-app.conf=relative.tmp \
+	--drop-in=50-app.conf= --drop-in=50-app.conf=rel=/tmp/x --drop-in==/tmp/x \
+	--drop-in=.conf=/tmp/x --drop-in=.hidden.conf=/tmp/x --drop-in=sub/50-app.conf=/tmp/x \
+	--drop-in=../50-app.conf=/tmp/x --drop-in=50-app.txt=/tmp/x --drop-in=50-app.conf.bak=/tmp/x \
+	"--drop-in=$cc_di_nl_name=/tmp/x"; do
+	cc_status=0
+	MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" --check-config "$cc_di_bad_arg" \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ] || ! grep -Fq 'tmpcleaner: unsupported argument:' "$cfg/cc.err"; then
+		echo "FAIL: --check-config must reject invalid --drop-in argument with exit 2 ($cc_di_bad_arg)"
+		fail=1
+	fi
+done
+cc_status=0
+MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" --check-config \
+	"--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp" "--drop-in=50-app.conf=$cfg/cc-di-unaged.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ] ||
+	! grep -Fxq 'tmpcleaner: duplicate --drop-in name: 50-app.conf' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject duplicate --drop-in names with exit 2'
+	fail=1
+fi
+cc_di_ctrl_name=$(printf '50-a\tb.conf')
+cc_status=0
+MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" --check-config \
+	"--drop-in=$cc_di_ctrl_name=$cfg/cc-di=ok 1.tmp" "--drop-in=$cc_di_ctrl_name=$cfg/cc-di-unaged.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ] ||
+	! grep -Fxq 'tmpcleaner: duplicate --drop-in name: 50-a?b.conf' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must mask control bytes in duplicate --drop-in name diagnostics'
+	fail=1
+fi
+cc_status=0
+MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" --check-config \
+	"--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp" "--drop-in=50-app.conf=$cfg/cc-di-unaged.tmp" --bogus \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ] ||
+	! grep -Fxq 'tmpcleaner: unsupported argument: --bogus' "$cfg/cc.err"; then
+	echo 'FAIL: unsupported arguments must keep precedence over duplicate --drop-in names'
+	fail=1
+fi
+# Every non---check-config mode rejects --drop-in with exit 2 before config or scratch setup.
+for cc_di_mode in clean --dry-run --prefix=/tmp --print-rules --print-removable0 --suggest-exclusions \
+	--check --check0 --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0; do
+	for cc_di_opt in "--drop-in=$cfg/cc-di=ok 1.tmp" "--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp"; do
+		case "$cc_di_mode" in
+			clean) set -- "$cc_di_opt" ;;
+			--check) set -- --check "$cc_root/old.txt" "$cc_di_opt" ;;
+			*) set -- "$cc_di_mode" "$cc_di_opt" ;;
+		esac
+		cc_status=0
+		MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" "$@" \
+			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ]; then
+			echo "FAIL: $cc_di_mode must reject --drop-in with exit 2 ($cc_di_opt)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" \
+	"$cfg/cc-di.conf" "$cfg/cc-di-nodir.conf" "$cfg/cc-di.d" "$cfg/cc-di-cache.d" \
+	"$cfg/cc-di=ok 1.tmp" "$cfg/cc-di-unaged.tmp" "$cfg/cc-di-aged.tmp" "$cfg/cc-di-xglob.tmp" \
+	"$cfg/cc-di-bad.tmp" "$cfg/cc-di-outside.tmp" "$cfg/cc-di-dangling.tmp" "$cfg/cc-di-fifo.tmp" \
+	"$cfg/cc-di-unreadable.tmp" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" \
+	"$cfg/cc.prom" "$cfg/cc.mountinfo"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
@@ -14135,6 +14379,10 @@ printf '%s\n' "$help_out" | grep -Fq -- '--check PATH' || {
 }
 printf '%s\n' "$help_out" | grep -Fq -- '--check-config' || {
 	echo "FAIL: help should mention --check-config"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq -- '--drop-in=[NAME=]FILE' || {
+	echo "FAIL: help should mention --drop-in=[NAME=]FILE"
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_CONF_D' || {

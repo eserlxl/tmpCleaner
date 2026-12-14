@@ -183,7 +183,10 @@ Options:
                    TMPCLEANER_* settings and every rule's syntax and scope
                    without the in-use scan or any /tmp walk, print nothing
                    on success and exit; accepts trailing --prefix=PATH,
-                   --exclude-prefix=PATH and --exclude-from0=FILE filters
+                   --exclude-prefix=PATH, --exclude-from0=FILE filters and
+                   repeatable --drop-in=[NAME=]FILE (--check-config only;
+                   appends FILE, or replaces/inserts at *.conf NAME in C-locale
+                   order)
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):
@@ -357,8 +360,10 @@ canonicalize_check() {
 validate_mode_args() {
 	allowed=" $1 "
 	shift
-	# Standard input can be read only once.
+	# Standard input can be read only once; named --drop-in slots must be unique.
 	from0_stdin=0
+	dropin_names='/'
+	dup_dropin_name=
 	for arg do
 		flag=
 		case "$arg" in
@@ -367,6 +372,26 @@ validate_mode_args() {
 			# relative prefix or a .. component could never select one; . goes too.
 			--prefix=/*)
 				case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;
+			--drop-in=*)
+				spec=${arg#--drop-in=}
+				case "$spec" in
+					/*) flag=--drop-in ;;
+					*=*)
+						dropin_name=${spec%%=*}
+						dropin_file=${spec#*=}
+						case "$dropin_file" in
+							/*)
+								case "$dropin_name" in
+									.*|*/*|*"$nl"*) ;;
+									?*.conf)
+										flag=--drop-in
+										case "$dropin_names" in
+											*"/$dropin_name/"*) [ -n "$dup_dropin_name" ] || dup_dropin_name=$dropin_name ;;
+											*) dropin_names="${dropin_names}${dropin_name}/" ;;
+										esac ;;
+								esac ;;
+						esac ;;
+				esac ;;
 			--with-sources|--with-reasons|--dry-run) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
@@ -378,9 +403,13 @@ validate_mode_args() {
 		case "$flag:$allowed" in ?*:*" $flag "*) continue ;; esac
 		printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2
 	done
-	# Report a repeat only after the loop, so unsupported arguments keep precedence.
+	# Report repeats only after the loop, so unsupported arguments keep precedence.
 	if [ "$from0_stdin" -gt 1 ]; then
 		echo "${err_tag}tmpcleaner: --exclude-from0=- may only be specified once" >&2
+		exit 2
+	fi
+	if [ -n "$dup_dropin_name" ]; then
+		printf '%s\n' "${err_tag}tmpcleaner: duplicate --drop-in name: $(mask_controls "$dup_dropin_name")" >&2
 		exit 2
 	fi
 }
@@ -389,7 +418,8 @@ case "${1:-}" in
 		mode=$1; shift
 		case "$mode" in
 			--print-rules) validate_mode_args '--with-sources --exclude-from0=-' "$@" ;;
-			--print-removable0|--check-config) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
+			--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
+			--check-config) validate_mode_args '--prefix --exclude-from0=- --drop-in' "$@" ;;
 			--suggest-exclusions) validate_mode_args '--exclude-from0=-' "$@" ;;
 		esac
 		set -- "$mode" "$@" ;;
@@ -746,6 +776,8 @@ printf '' > "$scratch/excludes" || exit "$errstatus"
 # --check names --exclude-from0 only for exclusions that came from that list alone.
 printf '' > "$scratch/excludes-from0" || exit "$errstatus"
 include_prefixes=
+dropins_named=
+dropins_append=
 add_exclusion() {
 	path=$2
 	excl_shown=$(mask_controls "$path") || exit "$errstatus"
@@ -793,6 +825,30 @@ if [ "$#" -gt 0 ]; then
 			--prefix=*)
 				include_prefixes=$scratch/include-prefixes
 				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes" || exit "$errstatus"
+				;;
+			--drop-in=*)
+				spec=${arg#--drop-in=}
+				case "$spec" in
+					/*)
+						dropin_name=
+						dropin_file=$spec
+						;;
+					*)
+						dropin_name=${spec%%=*}
+						dropin_file=${spec#*=}
+						;;
+				esac
+				if [ ! -f "$dropin_file" ] || [ ! -r "$dropin_file" ]; then
+					printf '%s\n' "${err_tag}tmpcleaner: --drop-in requires a readable regular file: $(mask_controls "$dropin_file")" >&2
+					exit "$errstatus"
+				fi
+				if [ -n "$dropin_name" ]; then
+					dropins_named=$scratch/dropins-named
+					printf '%s\0%s\0' "$dropin_name" "$dropin_file" >> "$dropins_named" || exit "$errstatus"
+				else
+					dropins_append=$scratch/dropins-append
+					printf '%s\0' "$dropin_file" >> "$dropins_append" || exit "$errstatus"
+				fi
 				;;
 			--exclude-prefix=*) add_exclusion --exclude-prefix "${arg#--exclude-prefix=}" ;;
 			--exclude-from0=*)
@@ -1093,7 +1149,12 @@ tmp_age_rule() {
 # Validate the $conf_d/*.conf drop-ins in byte order. With an argument, also
 # call "$1" "$dropin" for each accepted regular file, so the files that are
 # read are the files that were validated; a callback failure returns 1.
+# When --check-config supplies staged --drop-in files, named slots replace or
+# insert at their C-locale byte-order position and unnamed files follow in order.
 dropins() {
+	if [ -n "$dropins_named$dropins_append" ]; then
+		: > "$scratch/dropins-dir" || exit "$errstatus"
+	fi
 	if [ -n "${TMPCLEANER_CONF_D:-}" ] || [ -e "$conf_d" ] || [ -L "$conf_d" ]; then
 		[ -d "$conf_d" ] && [ -r "$conf_d" ] && [ -x "$conf_d" ] || {
 			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf_d")" >&2
@@ -1104,6 +1165,13 @@ dropins() {
 		for dropin in "${conf_d%/}"/*.conf; do
 			[ -e "$dropin" ] || [ -L "$dropin" ] || continue
 			[ -d "$dropin" ] && continue
+			if [ -n "$dropins_named$dropins_append" ]; then
+				printf '%s\0%s\0' "${dropin##*/}" "$dropin" >> "$scratch/dropins-dir" || {
+					case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+					exit "$errstatus"
+				}
+				continue
+			fi
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
 				printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$dropin")" >&2
 				exit "$errstatus"
@@ -1115,6 +1183,47 @@ dropins() {
 		done
 		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
 	fi
+	[ -n "$dropins_named$dropins_append" ] || return 0
+	DROPINS_DIR=$scratch/dropins-dir DROPINS_NAMED=$dropins_named DROPINS_APPEND=$dropins_append LC_ALL=C gawk '
+		function emit_path(p) {
+			gsub(/\\/, "\\\\&", p)
+			gsub(/\n/, "\\n", p)
+			print p
+		}
+		function read_pairs(file, got, name, path) {
+			if (file == "") return
+			while ((got = (getline name < file)) > 0) {
+				if (RT != "\0" || (getline path < file) <= 0 || RT != "\0") exit 1
+				slots[name] = path
+			}
+			if (got < 0 || close(file) != 0) exit 1
+		}
+		BEGIN {
+			RS = "\0"
+			read_pairs(ENVIRON["DROPINS_DIR"])
+			read_pairs(ENVIRON["DROPINS_NAMED"])
+			n = asorti(slots, ordered, "@ind_str_asc")
+			for (i = 1; i <= n; i++) emit_path(slots[ordered[i]])
+			append = ENVIRON["DROPINS_APPEND"]
+			if (append != "") {
+				while ((got = (getline path < append)) > 0) {
+					if (RT != "\0") exit 1
+					emit_path(path)
+				}
+				if (got < 0 || close(append) != 0) exit 1
+			}
+			if (fflush() != 0) exit 1
+		}
+	' > "$scratch/dropins-merged" || exit "$errstatus"
+	while IFS= read -r encoded_dropin; do
+		dropin=$(printf '%b.' "$encoded_dropin") || exit "$errstatus"
+		dropin=${dropin%.}
+		[ -f "$dropin" ] && [ -r "$dropin" ] || {
+			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$dropin")" >&2
+			exit "$errstatus"
+		}
+		[ $# -eq 0 ] || "$1" "$dropin" || return 1
+	done < "$scratch/dropins-merged"
 }
 
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}

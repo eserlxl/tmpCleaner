@@ -34,6 +34,7 @@ expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
 expect 0 "owned by that process's" --help
 expect 0 '--check-config   Validate the configuration' --help
+expect 0 '--drop-in=[NAME=]FILE' --help
 expect 0 '--print-expired-markers0' --help
 expect 0 'TMPCLEANER_CONF_D' --help
 if ! LC_ALL=C gawk '
@@ -68,6 +69,16 @@ expect 1 'invalid TMPCLEANER_FULL_PERCENT: 101' --print-rules TMPCLEANER_CONF="$
 # --check-config refuses bad arguments, a missing file and invalid settings before any scan.
 extra_arg=--dry-run
 expect 2 'unsupported argument: --dry-run' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--drop-in=$here/tmpcleaner.conf"
+expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg='--drop-in=relative.tmp'
+expect 2 'unsupported argument: --drop-in=relative.tmp' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--drop-in=50-bad.txt=$here/tmpcleaner.conf"
+expect 2 "unsupported argument: --drop-in=50-bad.txt=$here/tmpcleaner.conf" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--drop-in=50-app.conf=$home/missing.tmp"
+expect 1 "--drop-in requires a readable regular file: $home/missing.tmp" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--drop-in=$home"
+expect 1 "--drop-in requires a readable regular file: $home" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg=
 expect 1 "cannot read $home/missing.conf" --check-config TMPCLEANER_CONF="$home/missing.conf"
 expect 1 "cannot read $home/missing.conf.d" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CONF_D="$home/missing.conf.d"

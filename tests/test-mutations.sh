@@ -75,6 +75,10 @@ scan-duration-metric	if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEA
 expired-markers-export	if [ "$expired_markers_sorted" != 1 ]; then	if false; then	FAIL: --print-expired-markers0 must stage sorting, keep stdout empty, and exit 1 on sort failure
 conf-d-missing-refusal	if [ -n "${TMPCLEANER_CONF_D:-}" ] || [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	if [ -e "$conf_d" ] || [ -L "$conf_d" ]; then	missing.conf.d): rc 0, want 1
 metrics-counter-counts-gate	if (ENVIRON["COUNTS_AVAILABLE"] == "true") {	if (1) {	FAIL: backend failure with unavailable counts must preserve cumulative removal counters
+drop-in-duplicate-name	if [ -n "$dup_dropin_name" ]; then	if false; then	FAIL: --check-config must reject duplicate --drop-in names with exit 2
+drop-in-sort-order	for (i = 1; i <= n; i++) emit_path(slots[ordered[i]])	for (i = n; i >= 1; i--) emit_path(slots[ordered[i]])	FAIL: --check-config --drop-in=NAME=FILE must merge in C-locale byte order
+drop-in-replace-slot	read_pairs(ENVIRON["DROPINS_NAMED"])	read_pairs(ENVIRON["DROPINS_NAMED"]); read_pairs(ENVIRON["DROPINS_DIR"])	FAIL: --check-config --drop-in=NAME=FILE must replace an existing drop-in at its slot
+drop-in-mode-guard	--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;	--print-removable0) validate_mode_args '--prefix --exclude-from0=- --drop-in' "$@" ;;	FAIL: --print-removable0 must reject --drop-in with exit 2
 EOF
 }
 

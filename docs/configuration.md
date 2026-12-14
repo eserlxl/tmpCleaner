@@ -42,13 +42,26 @@ task:
 `validate: 'env TMPCLEANER_CONF=%s TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d tmpcleaner --check-config'`)
 or to validate a candidate drop-in directory in CI against the shipped main
 file (`TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D=/path/to/candidate.conf.d tmpcleaner --check-config`).
+To validate a single staged drop-in file alongside the live main configuration
+and existing sibling drop-ins without copying them into a temporary directory,
+pass repeatable `--drop-in=[NAME=]FILE` to `--check-config`:
+`--drop-in=NAME=FILE` replaces an existing `NAME` or inserts `FILE` at `NAME`'s
+`C`-locale byte-order position among the `*.conf` drop-ins (`NAME` must be a
+valid `*.conf` basename without `/` or a leading `.`), and `--drop-in=FILE`
+appends `FILE` after existing and named drop-ins in argument order (each `FILE`
+must be an absolute path to a readable regular file). For example, in an
+Ansible `template` or `copy` task deploying `50-my-job.conf`, use
+`validate: 'tmpcleaner --check-config --drop-in=50-my-job.conf=%s'`, or in a
+Puppet `file` resource, use
+`validate_cmd => 'tmpcleaner --check-config --drop-in=50-my-job.conf=%'`.
+`--drop-in` is accepted only with `--check-config`.
 It needs no root and runs
 neither the in-use scan nor any `/tmp` walk. Unlike `--print-rules`, which
 parses only `x`/`X` lines, it passes every rule to `systemd-tmpfiles`, so an
 invalid age, mode, user or type on a `d`, `e` or `R` line fails too. It exits
 `0` with empty stdout when the configuration, drop-ins, `TMPCLEANER_*` values
-and every rule are valid, `1` naming the offending rule or setting, and `2` on
-unsupported arguments. See [the CLI reference](cli-reference.md#options).
+and every rule are valid, `1` naming the offending rule, file or setting, and
+`2` on unsupported arguments. See [the CLI reference](cli-reference.md#options).
 
 Use lowercase `x` to keep a directory and its contents during a parent cleanup
 walk. With the age omitted or set to `-`, this recursive exclusion may also name
