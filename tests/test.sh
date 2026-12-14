@@ -457,10 +457,15 @@ case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 	primary:-d|both:-d|both:"-d -p /dev/shm") exit 1 ;;
 	primary:"-d -p /dev/shm"|readonly:"-d -p /dev/shm") ;;
 	primary:"-d -p "*|both:"-d -p "*) exit 1 ;;
-	readonly:-d|readonly:"-d -p "*)
+	readonly:-d|readonly:"-d -p "*|readonly-both:-d|readonly-both:"-d -p "*)
 		d=\$("$(command -v mktemp)" "\$@") || exit 1
-		printf '%s\n' "\$d" > "\$MKTEMP_SHIM_PARTIAL"
-		mkdir "\$d/excludes"
+		if [ -n "\${MKTEMP_SHIM_PARTIAL:-}" ]; then
+			case "\$*" in
+				"-d -p /dev/shm") printf '%s\n' "\$d" >> "\$MKTEMP_SHIM_PARTIAL" ;;
+				*) printf '%s\n' "\$d" > "\$MKTEMP_SHIM_PARTIAL" ;;
+			esac
+		fi
+		ln -s /dev/full "\$d/.probe" || exit 1
 		printf '%s\n' "\$d"
 		exit 0
 		;;
@@ -2565,7 +2570,7 @@ if [ "$bind_running" = 1 ]; then
 	fi
 fi
 # Without unshare, scratch creation still falls back to /dev/shm (and removes
-# a partial primary directory when $scratch/excludes cannot be written), and
+# a partial primary directory when a byte cannot be written to scratch), and
 # aborts when both scratch locations fail.
 for mkfail in primary readonly; do
 	fbdir=$(mktemp -d "$dir/fb.XXXXXX")
@@ -2603,22 +2608,109 @@ noscratch=$(mktemp -d "$dir/noscratch.XXXXXX")
 touch "$noscratch/old"
 old "$noscratch/old"
 sed "s#$dir#$noscratch#" "$conf" > "$cfg/noscratch.conf"
-status=0
-printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
-noscratch_err=$(shim env MKTEMP_SHIM_FAIL=both TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_CONF="$cfg/noscratch.conf" sh "$here/tmpcleaner" 2>&1) || status=$?
-if [ "$status" -ne 1 ] || [ ! -e "$noscratch/old" ] ||
-	! printf '%s\n' "$noscratch_err" | grep -Fq 'tmpcleaner: cannot create a scratch directory' || ! failure_metrics_ok; then
-	echo "FAIL: total scratch failure should exit 1, report error, and keep old files"
-	fail=1
+check_noscratch_partials() {
+	[ "$1" = readonly-both ] || return 0
+	primary_partial=$(sed -n '1p' "$cfg/partial" 2>/dev/null || :)
+	shm_partial=$(sed -n '2p' "$cfg/partial" 2>/dev/null || :)
+	case "$shm_partial" in
+		/dev/shm/*) shm_partial_ok=1 ;;
+		*) shm_partial_ok=0 ;;
+	esac
+	if [ -z "$primary_partial" ] || [ -e "$primary_partial" ] ||
+		[ "$shm_partial_ok" -ne 1 ] || [ -e "$shm_partial" ]; then
+		echo "FAIL: $1 ($2) must clean up both primary and /dev/shm scratch directories"
+		chmod 0700 "$primary_partial" "$shm_partial" 2>/dev/null || :
+		rm -rf "$primary_partial" "$shm_partial"
+		fail=1
+	fi
+}
+for mkfail in both readonly-both; do
+	status=0
+	rm -f "$cfg/partial"
+	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
+	noscratch_err=$(shim env MKTEMP_SHIM_FAIL="$mkfail" MKTEMP_SHIM_PARTIAL="$cfg/partial" \
+		TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_CONF="$cfg/noscratch.conf" \
+		sh "$here/tmpcleaner" 2>&1 > "$cfg/noscratch.out") || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
+		[ "$noscratch_err" != 'tmpcleaner: cannot create a scratch directory' ] || ! failure_metrics_ok; then
+		echo "FAIL: total scratch failure ($mkfail) should exit 1, report error, and keep old files"
+		fail=1
+	fi
+	check_noscratch_partials "$mkfail" clean
+	for noscratch_mode in --dry-run --print-rules --print-in-use0 --print-holders0 \
+		--print-markers0 --print-expired-markers0 --print-removable0 \
+		--suggest-exclusions --check-config --check --check0; do
+		expected_status=1
+		set -- "$noscratch_mode"
+		case "$noscratch_mode" in
+			--check) expected_status=2; set -- --check "$noscratch/old" ;;
+			--check0) expected_status=2 ;;
+		esac
+		status=0
+		rm -f "$cfg/partial"
+		noscratch_mode_err=$(printf '%s\0' "$noscratch/old" | shim env MKTEMP_SHIM_FAIL="$mkfail" \
+			MKTEMP_SHIM_PARTIAL="$cfg/partial" TMPCLEANER_CONF="$cfg/noscratch.conf" \
+			sh "$here/tmpcleaner" "$@" 2>&1 > "$cfg/noscratch.out") || status=$?
+		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
+			[ "$noscratch_mode_err" != 'tmpcleaner: cannot create a scratch directory' ]; then
+			echo "FAIL: $noscratch_mode on total scratch failure ($mkfail) should exit $expected_status, report error, and keep old files"
+			fail=1
+		fi
+		check_noscratch_partials "$mkfail" "$noscratch_mode"
+	done
+done
+: > "$cfg/noscratch.err"
+noscratch_jstream=$(stat -L -c '%d:%i' "$cfg/noscratch.err")
+for noscratch_jmode in clean --check; do
+	expected_status=1
+	set --
+	if [ "$noscratch_jmode" = --check ]; then
+		expected_status=2
+		set -- --check "$noscratch/old"
+	fi
+	status=0
+	rm -f "$cfg/partial"
+	shim env JOURNAL_STREAM="$noscratch_jstream" MKTEMP_SHIM_FAIL=readonly-both \
+		MKTEMP_SHIM_PARTIAL="$cfg/partial" TMPCLEANER_CONF="$cfg/noscratch.conf" \
+		sh "$here/tmpcleaner" "$@" > "$cfg/noscratch.out" 2> "$cfg/noscratch.err" || status=$?
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
+		[ "$(cat "$cfg/noscratch.err")" != '<3>tmpcleaner: cannot create a scratch directory' ]; then
+		echo "FAIL: JOURNAL_STREAM matching stderr must tag scratch error with <3> ($noscratch_jmode)"
+		fail=1
+	fi
+	check_noscratch_partials readonly-both "journal:$noscratch_jmode"
+done
+noscratch_ro_probe=$(mktemp -d "$dir/ro-probe.XXXXXX")
+chmod 0500 "$noscratch_ro_probe"
+if ! { printf x > "$noscratch_ro_probe/.probe"; } 2>/dev/null; then
+	mkdir -p "$cfg/ro-mktemp-bin"
+	real_mktemp=$(PATH=${PATH#*"$shimdir:"}; command -v mktemp)
+	cat > "$cfg/ro-mktemp-bin/mktemp" <<SHIM
+#!/bin/sh
+d=\$("$real_mktemp" "\$@") || exit 1
+case "\$*" in
+	-d) printf '%s\n' "\$d" > "$cfg/partial" ;;
+	"-d -p /dev/shm") printf '%s\n' "\$d" >> "$cfg/partial" ;;
+esac
+chmod 0500 "\$d" || exit 1
+printf '%s\n' "\$d"
+SHIM
+	chmod +x "$cfg/ro-mktemp-bin/mktemp"
+	status=0
+	rm -f "$cfg/partial"
+	PATH="$cfg/ro-mktemp-bin:$PATH" TMPCLEANER_CONF="$cfg/noscratch.conf" \
+		sh "$here/tmpcleaner" > "$cfg/noscratch.out" 2> "$cfg/noscratch.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
+		[ "$(cat "$cfg/noscratch.err")" != 'tmpcleaner: cannot create a scratch directory' ]; then
+		echo 'FAIL: empty read-only primary and /dev/shm scratch directories must fail with diagnostic'
+		fail=1
+	fi
+	check_noscratch_partials readonly-both empty-ro
+	rm -rf "$cfg/ro-mktemp-bin"
 fi
-status=0
-noscratch_check_err=$(shim env MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/noscratch.conf" sh "$here/tmpcleaner" --check "$noscratch/old" 2>&1) || status=$?
-if [ "$status" -ne 2 ] || [ ! -e "$noscratch/old" ] ||
-	! printf '%s\n' "$noscratch_check_err" | grep -Fq 'tmpcleaner: cannot create a scratch directory'; then
-	echo "FAIL: --check on total scratch failure should exit 2, report error, and keep old files"
-	fail=1
-fi
-rm -rf "$noscratch" "$cfg/noscratch.conf"
+chmod 0700 "$noscratch_ro_probe"
+rmdir "$noscratch_ro_probe"
+rm -rf "$noscratch" "$cfg/noscratch.conf" "$cfg/noscratch.out" "$cfg/noscratch.err" "$cfg/partial"
 age_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules)
 printf '%s\n' "$age_rules" | grep -Eq "^d $dir - - - amM:8h$" || {
 	echo "FAIL: age override should preserve age-by letters and set 8h"
@@ -3473,6 +3565,26 @@ if ! printf '%s\n' "$rt_ro_rules" | grep -Fxq "$rt_rule" ||
 	rm -rf "$rt_partial"
 	fail=1
 fi
+rm -f "$cfg/partial"
+status=0
+rt_both_err=$(env -u TMPDIR -u TEMP -u TMP RUNTIME_DIRECTORY="$rt_dir" MKTEMP_SHIM_FAIL=readonly-both \
+	MKTEMP_SHIM_PARTIAL="$cfg/partial" CAT_SHIM_OUT=$cfg/rt.cat TMPCLEANER_CONF=$cfg/rt.conf \
+	sh "$here/tmpcleaner" --print-rules 2>&1 > "$cfg/rt-both.out") || status=$?
+rt_primary_partial=$(sed -n '1p' "$cfg/partial" 2>/dev/null || :)
+rt_shm_partial=$(sed -n '2p' "$cfg/partial" 2>/dev/null || :)
+case "$rt_primary_partial:$rt_shm_partial" in
+	"$rt_dir"/*:/dev/shm/*) rt_both_paths_ok=1 ;;
+	*) rt_both_paths_ok=0 ;;
+esac
+if [ "$status" -ne 1 ] || [ -s "$cfg/rt-both.out" ] ||
+	[ "$rt_both_err" != 'tmpcleaner: cannot create a scratch directory' ] ||
+	[ "$rt_both_paths_ok" -ne 1 ] || [ -e "$rt_primary_partial" ] || [ -e "$rt_shm_partial" ] ||
+	[ -n "$(find "$rt_dir" -mindepth 1 -print -quit)" ]; then
+	echo 'FAIL: unwritable RUNTIME_DIRECTORY and /dev/shm scratch must clean up both dirs and exit 1'
+	rm -rf "$rt_primary_partial" "$rt_shm_partial"
+	fail=1
+fi
+rm -f "$cfg/rt-both.out"
 rm -rf "$rt_root" "$rt_dir" "$cfg/rt.conf" "$cfg/rt.cat" "$cfg/rt-manual.conf" "$cfg/rt-manual.cat" "$cfg/rt-file" "$cfg/partial"
 rt_dir=
 # Valid modified, quoted or C-escaped distribution exclusions protect the same aged files
@@ -6987,7 +7099,8 @@ for early_case in full-scratch-paths full-excludes-prefix full-excludes-from0; d
 		printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
 			MKTEMP_SHIM_FAIL=$mkfail TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" \
 			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || [ ! -s "$cfg/check0.err" ] ||
+			grep -Fq 'tmpcleaner: cannot create a scratch directory' "$cfg/check0.err"; then
 			echo "FAIL: $mode must exit 2 with empty stdout when early scratch write fails ($early_case)"
 			fail=1
 		fi

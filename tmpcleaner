@@ -883,18 +883,25 @@ if [ -z "${TMPDIR:-}" ]; then
 		/*) scratch_base=${RUNTIME_DIRECTORY%%:*} ;;
 	esac
 fi
-if [ -n "$scratch_base" ]; then
-	scratch=$(mktemp -d -p "$scratch_base" 2>/dev/null) || scratch=''
-else
-	scratch=$(mktemp -d 2>/dev/null) || scratch=''
-fi
-if [ -z "$scratch" ] || ! { printf x > "$scratch/excludes"; } 2>/dev/null; then
+# Create a scratch directory under $1 (or mktemp's default) and verify a byte write.
+try_scratch() {
+	if [ -n "$1" ]; then
+		scratch=$(mktemp -d -p "$1" 2>/dev/null) || scratch=''
+	else
+		scratch=$(mktemp -d 2>/dev/null) || scratch=''
+	fi
+	# Probe a disposable file so $scratch stays clean and distinct from later files like excludes.
+	if [ -n "$scratch" ] && { printf x > "$scratch/.probe"; } 2>/dev/null &&
+		rm -f -- "$scratch/.probe" 2>/dev/null; then
+		return 0
+	fi
 	[ -z "$scratch" ] || rm -rf -- "$scratch" 2>/dev/null || :
 	scratch=''
-	scratch=$(mktemp -d -p /dev/shm 2>/dev/null) || {
-		echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2
-		exit "$errstatus"
-	}
+	return 1
+}
+if ! try_scratch "$scratch_base" && ! try_scratch /dev/shm; then
+	echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2
+	exit "$errstatus"
 fi
 # Keep using the physical directory even if cleanup removes a symlink in TMPDIR,
 # and resolve the lexical spelling to an absolute path for tmpfiles rules.
