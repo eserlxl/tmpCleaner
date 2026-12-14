@@ -652,6 +652,9 @@ fi
 if [ -n "\${AWK_SHIM_SIZES:-}" ] && [ -n "\${SIZES:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
 	export SIZES="\$AWK_SHIM_SIZES"
 fi
+if [ -n "\${AWK_SHIM_OWNERS:-}" ] && [ -n "\${OWNERS:-}" ] && { [ -n "\${ROOTS_MAP:-}" ] || [ -n "\${COUNTS:-}" ]; }; then
+	export OWNERS="\$AWK_SHIM_OWNERS"
+fi
 if [ -n "\${AWK_SHIM_DISAPPEARED:-}" ] && [ -n "\${COUNTS:-}" ]; then
 	for arg do
 		shift
@@ -4341,22 +4344,30 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/dry-size.out" ] ||
 fi
 printf 'f %s\0%s' "$size_root/a" "f $size_root/fresh" > "$cfg/before-trunc"
 printf '1000 f %s\0%s' "$size_root/a" "2345 f $size_root/olddir/old file" > "$cfg/sizes-trunc"
-for dry_fail_kind in before-dir before-trunc sizes-dir sizes-trunc; do
+printf 'alice' > "$cfg/owners-trunc-name"
+printf 'alice\0' > "$cfg/owners-trunc-owner"
+printf 'alice\0%s' "$size_root/a" > "$cfg/owners-trunc-path"
+for dry_fail_kind in before-dir before-trunc sizes-dir sizes-trunc owners-dir owners-trunc-name owners-trunc-owner owners-trunc-path; do
+	dry_fail_group=
 	case "$dry_fail_kind" in
 		before-dir) dry_fail_shim=AWK_SHIM_BEFORE=$cfg ;;
 		before-trunc) dry_fail_shim=AWK_SHIM_BEFORE=$cfg/before-trunc ;;
 		sizes-dir) dry_fail_shim=AWK_SHIM_SIZES=$cfg ;;
 		sizes-trunc) dry_fail_shim=AWK_SHIM_SIZES=$cfg/sizes-trunc ;;
+		owners-dir) dry_fail_shim=AWK_SHIM_OWNERS=$cfg; dry_fail_group=owner ;;
+		owners-trunc-name) dry_fail_shim=AWK_SHIM_OWNERS=$cfg/owners-trunc-name; dry_fail_group=owner ;;
+		owners-trunc-owner) dry_fail_shim=AWK_SHIM_OWNERS=$cfg/owners-trunc-owner; dry_fail_group=owner ;;
+		owners-trunc-path) dry_fail_shim=AWK_SHIM_OWNERS=$cfg/owners-trunc-path; dry_fail_group=owner ;;
 	esac
 	# TMPCLEANER_PREVIEW=1 wraps a plain run in the same --dry-run summary; its
 	# preview notice is not a failure diagnostic.
 	for dry_fail_mode in --dry-run TMPCLEANER_PREVIEW=1; do
 		status=0
 		if [ "$dry_fail_mode" = --dry-run ]; then
-			env "$dry_fail_shim" TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" --dry-run \
+			env "$dry_fail_shim" TMPCLEANER_TOP_GROUP="$dry_fail_group" TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" --dry-run \
 				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
 		else
-			env "$dry_fail_shim" TMPCLEANER_PREVIEW=1 TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" \
+			env "$dry_fail_shim" TMPCLEANER_TOP_GROUP="$dry_fail_group" TMPCLEANER_PREVIEW=1 TMPCLEANER_CONF="$cfg/dry-size.conf" sh "$here/tmpcleaner" \
 				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
 		fi
 		if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
@@ -4379,18 +4390,23 @@ for dry_fail_status in 0 73; do
 			set -- --dry-run
 			dry_fail_preview=
 		fi
-		status=0
-		AWK_SHIM_SIZES=$cfg CLEAN_SHIM_POST_STATUS=$dry_fail_status TMPCLEANER_SUMMARY=json \
-			TMPCLEANER_PREVIEW=$dry_fail_preview TMPCLEANER_CONF=$cfg/dry-size.conf \
-			sh "$here/tmpcleaner" "$@" > "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
-		if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
-			grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
-			! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
-			[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ] ||
-			[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
-			echo "FAIL: a failed --dry-run summary must print an error preview record without counts (backend $dry_fail_status, $dry_fail_mode)"
-			fail=1
-		fi
+		for dry_fail_shim in "AWK_SHIM_SIZES=$cfg" "AWK_SHIM_OWNERS=$cfg"; do
+			dry_fail_group=
+			case "$dry_fail_shim" in AWK_SHIM_OWNERS=*) dry_fail_group=owner ;; esac
+			status=0
+			env "$dry_fail_shim" CLEAN_SHIM_POST_STATUS=$dry_fail_status TMPCLEANER_SUMMARY=json \
+				TMPCLEANER_TOP_GROUP="$dry_fail_group" TMPCLEANER_PREVIEW=$dry_fail_preview \
+				TMPCLEANER_CONF=$cfg/dry-size.conf sh "$here/tmpcleaner" "$@" \
+				> "$cfg/dry-size.out" 2> "$cfg/dry-size.err" || status=$?
+			if [ "$status" -ne 1 ] || [ -s "$cfg/dry-size.out" ] ||
+				grep -Fq 'tmpcleaner: would remove ' "$cfg/dry-size.err" ||
+				! grep -Fxq 'tmpcleaner: --dry-run cannot summarize the preview' "$cfg/dry-size.err" ||
+				[ "$(grep '^[{]' "$cfg/dry-size.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"error","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false}' ] ||
+				[ ! -f "$size_root/a" ] || [ ! -f "$size_root/olddir/old file" ] || [ ! -f "$size_root/fresh" ]; then
+				echo "FAIL: a failed --dry-run summary must print an error preview record without counts ($dry_fail_shim, backend $dry_fail_status, $dry_fail_mode)"
+				fail=1
+			fi
+		done
 	done
 done
 for dry_fail_kind in dir trunc; do
@@ -4408,7 +4424,8 @@ for dry_fail_kind in dir trunc; do
 		fail=1
 	fi
 done
-rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err" "$cfg/before-trunc" "$cfg/sizes-trunc"
+rm -rf "$size_root" "$cfg/dry-size.conf" "$cfg/dry-size.out" "$cfg/dry-size.err" "$cfg/before-trunc" "$cfg/sizes-trunc" \
+	"$cfg/owners-trunc-name" "$cfg/owners-trunc-owner" "$cfg/owners-trunc-path"
 # An old directory that keeps a fresh entry stays, so the summary leaves it out.
 size_root=$(mktemp -d "$dir/dry-blocked.XXXXXX")
 mkdir "$size_root/olddir"
@@ -4582,6 +4599,77 @@ for top_mode in entries bytes; do
 	fi
 done
 rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.base" "$cfg/top-depth.one" "$cfg/top-depth.out" "$cfg/top-depth.err"
+# Files shallower than TMPCLEANER_TOP_DEPTH form their own group, TMPCLEANER_TOP_GROUP=path keeps
+# path grouping, and --suggest-exclusions ignores both TMPCLEANER_TOP_DEPTH and TMPCLEANER_TOP_GROUP.
+mkdir -p "$dir/jobs/a/sub" "$dir/jobs/b"
+printf 'x' > "$dir/jobs/a/1"
+printf 'x' > "$dir/jobs/a/2"
+printf '01' > "$dir/jobs/a/sub/1"
+printf '01' > "$dir/jobs/a/sub/2"
+printf '0123456789' > "$dir/jobs/b/1"
+printf '01234567890123456789' > "$dir/jobs/shallow"
+old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/a/sub/1" "$dir/jobs/a/sub/2" "$dir/jobs/b/1" "$dir/jobs/shallow"
+printf 'd "%s/jobs" - - - amM:12h\n' "$dir" > "$cfg/top-depth.conf"
+for top_mode in entries bytes; do
+	status=0
+	TMPCLEANER_TOP_DEPTH=4 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+	TMPCLEANER_TOP_DEPTH=4 TMPCLEANER_TOP_GROUP=path TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf \
+		sh "$here/tmpcleaner" --dry-run > "$cfg/top-depth.path.out" 2> "$cfg/top-depth.path" || status=$?
+	TMPCLEANER_TOP_DEPTH=2 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> "$cfg/top-depth.two.out" 2> "$cfg/top-depth.two" || status=$?
+	TMPCLEANER_TOP_DEPTH=5 TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --dry-run \
+		> "$cfg/top-depth.five.out" 2> "$cfg/top-depth.five" || status=$?
+	if [ "$top_mode" = bytes ]; then
+		depth_expected=$(printf 'tmpcleaner:   1 (20 bytes) under %s\ntmpcleaner:   1 (10 bytes) under %s\ntmpcleaner:   2 (4 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s' \
+			"$dir/jobs/shallow" "$dir/jobs/b/1" "$dir/jobs/a/sub" "$dir/jobs/a/1" "$dir/jobs/a/2")
+		depth_two_expected=$(printf 'tmpcleaner:   6 (36 bytes) under %s' "$dir/jobs")
+		depth_five_expected=$(printf 'tmpcleaner:   1 (20 bytes) under %s\ntmpcleaner:   1 (10 bytes) under %s\ntmpcleaner:   1 (2 bytes) under %s\ntmpcleaner:   1 (2 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s' \
+			"$dir/jobs/shallow" "$dir/jobs/b/1" "$dir/jobs/a/sub/1" "$dir/jobs/a/sub/2" "$dir/jobs/a/1" "$dir/jobs/a/2")
+		suggest_expected=$(printf '# 1 entries (20 bytes) would be removed under %s\nx "%s"\n# 1 entries (10 bytes) would be removed under %s\nx "%s"\n# 4 entries (6 bytes) would be removed under %s\nx "%s"' \
+			"$dir/jobs/shallow" "$dir/jobs/shallow" "$dir/jobs/b" "$dir/jobs/b" "$dir/jobs/a" "$dir/jobs/a")
+	else
+		depth_expected=$(printf 'tmpcleaner:   2 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s' \
+			"$dir/jobs/a/sub" "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/b/1" "$dir/jobs/shallow")
+		depth_two_expected=$(printf 'tmpcleaner:   6 under %s' "$dir/jobs")
+		depth_five_expected=$(printf 'tmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s' \
+			"$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/a/sub/1" "$dir/jobs/a/sub/2" "$dir/jobs/b/1" "$dir/jobs/shallow")
+		suggest_expected=$(printf '# 4 entries would be removed under %s\nx "%s"\n# 1 entries would be removed under %s\nx "%s"\n# 1 entries would be removed under %s\nx "%s"' \
+			"$dir/jobs/a" "$dir/jobs/a" "$dir/jobs/b" "$dir/jobs/b" "$dir/jobs/shallow" "$dir/jobs/shallow")
+	fi
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.out" ] || [ -s "$cfg/top-depth.path.out" ] ||
+		[ -s "$cfg/top-depth.two.out" ] || [ -s "$cfg/top-depth.five.out" ] ||
+		[ "$(grep '^tmpcleaner: would remove' "$cfg/top-depth.err")" != 'tmpcleaner: would remove 6 files and 0 directories (about 36 bytes)' ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.err")" != "$depth_expected" ] ||
+		[ "$(grep -E '^tmpcleaner: (would remove|  )' "$cfg/top-depth.path")" != \
+			"$(grep -E '^tmpcleaner: (would remove|  )' "$cfg/top-depth.err")" ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.two")" != "$depth_two_expected" ] ||
+		[ "$(grep '^tmpcleaner:   ' "$cfg/top-depth.five")" != "$depth_five_expected" ]; then
+		echo "FAIL: TMPCLEANER_TOP_DEPTH should form own groups for shallower paths and match TMPCLEANER_TOP_GROUP=path in --dry-run (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+	status=0
+	suggest_base=$(TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/top-depth.err") || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.err" ] || [ "$suggest_base" != "$suggest_expected" ]; then
+		echo "FAIL: --suggest-exclusions baseline mismatch for TMPCLEANER_TOP_* check (TMPCLEANER_TOP=$top_mode)"
+		fail=1
+	fi
+	for suggest_case in '4:' ':owner' '4:owner'; do
+		suggest_depth=${suggest_case%:*}
+		suggest_group=${suggest_case#*:}
+		status=0
+		suggest_var=$(TMPCLEANER_TOP_DEPTH=$suggest_depth TMPCLEANER_TOP_GROUP=$suggest_group \
+			TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-depth.conf \
+			sh "$here/tmpcleaner" --suggest-exclusions 2> "$cfg/top-depth.err") || status=$?
+		if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.err" ] || [ "$suggest_var" != "$suggest_base" ]; then
+			echo "FAIL: --suggest-exclusions must ignore TMPCLEANER_TOP_DEPTH='$suggest_depth' and TMPCLEANER_TOP_GROUP='$suggest_group' (TMPCLEANER_TOP=$top_mode)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.out" "$cfg/top-depth.err" \
+	"$cfg/top-depth.path" "$cfg/top-depth.path.out" "$cfg/top-depth.two" "$cfg/top-depth.two.out" \
+	"$cfg/top-depth.five" "$cfg/top-depth.five.out"
 # TMPCLEANER_TOP_GROUP=owner groups the preview breakdown by owning user; totals and JSON stay the same.
 owner_name=$(id -un)
 mkdir -p "$dir/jobs/a" "$dir/jobs/b"
@@ -4639,6 +4727,64 @@ for top_mode in entries bytes; do
 	fi
 done
 rm -rf "$dir/jobs" "$cfg/top-group.conf" "$cfg/top-group.base" "$cfg/top-group.out" "$cfg/top-group.err"
+# Synthetic multi-owner snapshot: byte-order ties keep owners sorting after "u" ahead of
+# "with an unknown owner", control bytes in owner names are masked to ?, and TMPCLEANER_TOP_DEPTH is ignored.
+mkdir -p "$dir/owners/alice/sub" "$dir/owners/uid" "$dir/owners/ctrl" "$dir/owners/zoe" "$dir/owners/anon"
+printf 'abc' > "$dir/owners/alice-shallow"
+printf 'def' > "$dir/owners/alice/sub/2"
+printf '0123456789' > "$dir/owners/uid/1"
+printf '0123456789' > "$dir/owners/ctrl/1"
+printf '0123456789' > "$dir/owners/zoe/1"
+printf '0123456789' > "$dir/owners/anon/1"
+old "$dir/owners/alice-shallow" "$dir/owners/alice/sub/2" "$dir/owners/uid/1" "$dir/owners/ctrl/1" "$dir/owners/zoe/1" "$dir/owners/anon/1"
+printf 'd "%s/owners" - - - amM:12h\n' "$dir" > "$cfg/owners.conf"
+ctrl_owner=$(printf 'ctrl\001\t\n\r\037\177')
+printf '%s\0%s\0' \
+	alice "$dir/owners/alice-shallow" \
+	alice "$dir/owners/alice/sub/2" \
+	12345 "$dir/owners/uid/1" \
+	"$ctrl_owner" "$dir/owners/ctrl/1" \
+	zoe "$dir/owners/zoe/1" > "$cfg/owners.map"
+for top_mode in entries bytes; do
+	if [ "$top_mode" = bytes ]; then
+		owners_expected=$(printf 'tmpcleaner:   1 (10 bytes) owned by 12345\ntmpcleaner:   1 (10 bytes) owned by ctrl??????\ntmpcleaner:   1 (10 bytes) owned by zoe\ntmpcleaner:   1 (10 bytes) with an unknown owner\ntmpcleaner:   2 (6 bytes) owned by alice')
+	else
+		owners_expected=$(printf 'tmpcleaner:   2 owned by alice\ntmpcleaner:   1 owned by 12345\ntmpcleaner:   1 owned by ctrl??????\ntmpcleaner:   1 owned by zoe\ntmpcleaner:   1 with an unknown owner')
+	fi
+	for depth_setting in '' 4; do
+		status=0
+		AWK_SHIM_OWNERS=$cfg/owners.map TMPCLEANER_TOP_GROUP=owner TMPCLEANER_TOP_DEPTH=$depth_setting \
+			TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/owners.conf \
+			sh "$here/tmpcleaner" --dry-run > "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
+		if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] ||
+			[ "$(grep '^tmpcleaner: would remove' "$cfg/owners.err")" != 'tmpcleaner: would remove 6 files and 0 directories (about 46 bytes)' ] ||
+			[ "$(grep '^tmpcleaner:   ' "$cfg/owners.err")" != "$owners_expected" ] ||
+			[ "$(grep '^[{]' "$cfg/owners.err")" != '{"tmpcleaner":"preview","exit_status":0,"failure":null,"would_remove_files":6,"would_remove_directories":0,"would_remove_bytes":46,"counts_available":true,"pressure_active":false}' ] ||
+			[ ! -f "$dir/owners/alice-shallow" ] || [ ! -f "$dir/owners/zoe/1" ] || [ ! -f "$dir/owners/anon/1" ]; then
+			echo "FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH (TMPCLEANER_TOP=$top_mode, depth='$depth_setting')"
+			fail=1
+		fi
+	done
+done
+# An aliased cleanup root still matches the walked owner record via its stable pathname.
+mkdir -p "$dir/owners-real/sub"
+ln -s "$dir/owners-real" "$dir/owners-alias"
+printf 'hi' > "$dir/owners-real/sub/file"
+old "$dir/owners-real/sub/file"
+printf 'd "%s/owners-alias/sub" - - - amM:12h\n' "$dir" > "$cfg/owners-alias.conf"
+printf '%s\0%s\0' alice "$dir/owners-alias/sub/file" > "$cfg/owners-alias.map"
+status=0
+AWK_SHIM_OWNERS=$cfg/owners-alias.map TMPCLEANER_TOP_GROUP=owner TMPCLEANER_TOP=bytes \
+	TMPCLEANER_CONF=$cfg/owners-alias.conf sh "$here/tmpcleaner" --dry-run \
+	> "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] ||
+	[ "$(grep '^tmpcleaner:   ' "$cfg/owners.err")" != 'tmpcleaner:   1 (2 bytes) owned by alice' ] ||
+	[ ! -f "$dir/owners-real/sub/file" ]; then
+	echo 'FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must match aliased cleanup paths to their snapshot owners'
+	fail=1
+fi
+rm -rf "$dir/owners" "$dir/owners-real" "$dir/owners-alias" "$cfg/owners.conf" "$cfg/owners.map" \
+	"$cfg/owners-alias.conf" "$cfg/owners-alias.map" "$cfg/owners.out" "$cfg/owners.err"
 suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
 suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
@@ -11559,12 +11705,16 @@ for accounting_case in sizes:nul sort-before:nul sort-after:nul comm-empty:nul c
 	done
 done
 printf '13 f %s\0%s' "$summary_root/seen" "13 f $summary_root/other" > "$cfg/acct-sizes-trunc"
+printf 'alice' > "$cfg/acct-owners-trunc-name"
+printf 'alice\0' > "$cfg/acct-owners-trunc-owner"
+printf 'alice\0%s' "$summary_root/seen" > "$cfg/acct-owners-trunc-path"
 printf 'f %s' "$summary_root/seen" > "$cfg/acct-before-trunc"
 printf 'f %s\0f %s' "$summary_root/seen" "$summary_root/other" > "$cfg/acct-before-tail-trunc"
 printf '%s' "$summary_root/seen" > "$cfg/acct-disappeared-trunc"
 printf '%s\0%s' "$summary_root" "d $summary_root - - - amM:12h" > "$cfg/acct-walk-roots-trunc"
 for acct_loader_case in \
 	sizes-dir:nul sizes-trunc:nul sizes-trunc:1 \
+	owners-dir:top owners-dir-empty:top owners-trunc-name:top owners-trunc-owner:top owners-trunc-path:top owners-trunc-owner-empty:top \
 	before-dir:nul before-trunc:nul before-tail-trunc:nul before-trunc:1 \
 	before-dir-empty:nul before-trunc-empty:nul \
 	disappeared-dir:nul disappeared-trunc:nul \
@@ -11586,9 +11736,14 @@ for acct_loader_case in \
 		esac
 		: > "$cfg/summary.prom"
 		status=0
+		acct_group_setting=
 		case "$acct_loader" in
 			sizes-dir) set -- "AWK_SHIM_SIZES=$cfg" ;;
 			sizes-trunc) set -- "AWK_SHIM_SIZES=$cfg/acct-sizes-trunc" ;;
+			owners-dir|owners-dir-empty) set -- "AWK_SHIM_OWNERS=$cfg"; acct_group_setting=owner ;;
+			owners-trunc-name) set -- "AWK_SHIM_OWNERS=$cfg/acct-owners-trunc-name"; acct_group_setting=owner ;;
+			owners-trunc-owner|owners-trunc-owner-empty) set -- "AWK_SHIM_OWNERS=$cfg/acct-owners-trunc-owner"; acct_group_setting=owner ;;
+			owners-trunc-path) set -- "AWK_SHIM_OWNERS=$cfg/acct-owners-trunc-path"; acct_group_setting=owner ;;
 			before-dir|before-dir-empty) set -- "AWK_SHIM_BEFORE=$cfg" ;;
 			before-trunc|before-trunc-empty) set -- "AWK_SHIM_BEFORE=$cfg/acct-before-trunc" ;;
 			before-tail-trunc) set -- "AWK_SHIM_BEFORE=$cfg/acct-before-tail-trunc" ;;
@@ -11599,7 +11754,8 @@ for acct_loader_case in \
 		esac
 		env "$@" CLEAN_SHIM_POST_STATUS=$backend_status \
 			TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
-			TMPCLEANER_LIST=$list_setting TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
+			TMPCLEANER_LIST=$list_setting TMPCLEANER_TOP_GROUP="$acct_group_setting" \
+			TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		if [ "$status" -ne "$backend_status" ] || [ -e "$summary_root/seen" ] ||
 			! grep -Fxq "tmpcleaner_last_exit_status $backend_status" "$cfg/summary.prom" ||
@@ -11615,7 +11771,8 @@ for acct_loader_case in \
 		fi
 	done
 done
-rm -f "$cfg/acct-sizes-trunc" "$cfg/acct-before-trunc" "$cfg/acct-before-tail-trunc" \
+rm -f "$cfg/acct-sizes-trunc" "$cfg/acct-owners-trunc-name" "$cfg/acct-owners-trunc-owner" \
+	"$cfg/acct-owners-trunc-path" "$cfg/acct-before-trunc" "$cfg/acct-before-tail-trunc" \
 	"$cfg/acct-disappeared-trunc" "$cfg/acct-walk-roots-trunc"
 # The partial before-walk sees kept but misses its contents. The partial
 # after-walk sees only the root, so even kept itself appears to disappear.
@@ -12631,6 +12788,14 @@ for bad_depth in 0 6 x 10 "3${nl}"; do
 		echo "FAIL: invalid TMPCLEANER_TOP_DEPTH must fail with a config error before cleanup ($bad_depth)"
 		fail=1
 	fi
+	status=0
+	TMPCLEANER_TOP_DEPTH="$bad_depth" TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" --check "$dir/jobs/a/1" \
+		> "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/top-depth.out" ] ||
+		! grep -q '^tmpcleaner: invalid TMPCLEANER_TOP_DEPTH: ' "$cfg/top-depth.err"; then
+		echo "FAIL: --check with invalid TMPCLEANER_TOP_DEPTH must exit 2 ($bad_depth)"
+		fail=1
+	fi
 done
 for top_mode in entries bytes; do
 	printf 'x' > "$dir/jobs/a/1"
@@ -12652,6 +12817,33 @@ for top_mode in entries bytes; do
 		fail=1
 	fi
 done
+mkdir -p "$dir/jobs/a/sub"
+for top_mode in entries bytes; do
+	for group_mode in '' path; do
+		printf 'x' > "$dir/jobs/a/1"
+		printf 'x' > "$dir/jobs/a/2"
+		printf '01' > "$dir/jobs/a/sub/1"
+		printf '01' > "$dir/jobs/a/sub/2"
+		printf '0123456789' > "$dir/jobs/b/1"
+		printf '01234567890123456789' > "$dir/jobs/shallow"
+		old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/a/sub/1" "$dir/jobs/a/sub/2" "$dir/jobs/b/1" "$dir/jobs/shallow"
+		status=0
+		TMPCLEANER_LIST=top TMPCLEANER_TOP_DEPTH=4 TMPCLEANER_TOP_GROUP=$group_mode TMPCLEANER_TOP=$top_mode \
+			TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" > "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
+		if [ "$top_mode" = bytes ]; then
+			top_depth_expected=$(printf 'tmpcleaner: 6 files and 0 directories disappeared during the run\ntmpcleaner:   1 (20 bytes) under %s\ntmpcleaner:   1 (10 bytes) under %s\ntmpcleaner:   2 (4 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s\ntmpcleaner:   1 (1 bytes) under %s' \
+				"$dir/jobs/shallow" "$dir/jobs/b/1" "$dir/jobs/a/sub" "$dir/jobs/a/1" "$dir/jobs/a/2")
+		else
+			top_depth_expected=$(printf 'tmpcleaner: 6 files and 0 directories disappeared during the run\ntmpcleaner:   2 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s\ntmpcleaner:   1 under %s' \
+				"$dir/jobs/a/sub" "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/b/1" "$dir/jobs/shallow")
+		fi
+		if [ "$status" -ne 0 ] || [ -s "$cfg/top-depth.out" ] || [ "$(cat "$cfg/top-depth.err")" != "$top_depth_expected" ] ||
+			[ -e "$dir/jobs/shallow" ] || [ -e "$dir/jobs/a/sub/1" ] || [ -e "$dir/jobs/b/1" ]; then
+			echo "FAIL: TMPCLEANER_LIST=top should make files shallower than TMPCLEANER_TOP_DEPTH their own group (TMPCLEANER_TOP=$top_mode, TMPCLEANER_TOP_GROUP=$group_mode)"
+			fail=1
+		fi
+	done
+done
 rm -rf "$dir/jobs" "$cfg/top-depth.conf" "$cfg/top-depth.called" "$cfg/top-depth.out" "$cfg/top-depth.err"
 # TMPCLEANER_LIST=top groups by owner under TMPCLEANER_TOP_GROUP=owner; invalid values stop before cleaning.
 owner_name=$(id -un)
@@ -12667,6 +12859,14 @@ for bad_group in bogus OWNER user "owner${nl}"; do
 	if [ "$status" -ne 1 ] || [ -s "$cfg/top-group.out" ] || [ -e "$cfg/top-group.called" ] || [ ! -f "$dir/jobs/a/1" ] ||
 		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_TOP_GROUP (expected path, owner or empty)' "$cfg/top-group.err"; then
 		echo "FAIL: invalid TMPCLEANER_TOP_GROUP must fail with a config error before cleanup ($bad_group)"
+		fail=1
+	fi
+	status=0
+	TMPCLEANER_TOP_GROUP="$bad_group" TMPCLEANER_CONF=$cfg/top-group.conf sh "$here/tmpcleaner" --check "$dir/jobs/a/1" \
+		> "$cfg/top-group.out" 2> "$cfg/top-group.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/top-group.out" ] ||
+		[ "$(cat "$cfg/top-group.err")" != 'tmpcleaner: invalid TMPCLEANER_TOP_GROUP (expected path, owner or empty)' ]; then
+		echo "FAIL: --check with invalid TMPCLEANER_TOP_GROUP must exit 2 ($bad_group)"
 		fail=1
 	fi
 done
@@ -12706,6 +12906,74 @@ for top_mode in entries bytes; do
 	done
 done
 rm -rf "$dir/jobs" "$cfg/top-group.conf" "$cfg/top-group.called" "$cfg/top-group.out" "$cfg/top-group.err" "$cfg/top-group.err.owner"
+# Synthetic multi-owner TMPCLEANER_LIST=top snapshot: owner tie ordering, control-byte masking,
+# ignored TMPCLEANER_TOP_DEPTH, and prose fail-closed behavior on load_owners errors.
+mkdir -p "$dir/owners/alice/sub" "$dir/owners/uid" "$dir/owners/ctrl" "$dir/owners/zoe" "$dir/owners/anon"
+printf 'd "%s/owners" - - - amM:12h\n' "$dir" > "$cfg/owners.conf"
+ctrl_owner=$(printf 'ctrl\001\t\n\r\037\177')
+printf '%s\0%s\0' \
+	alice "$dir/owners/alice-shallow" \
+	alice "$dir/owners/alice/sub/2" \
+	12345 "$dir/owners/uid/1" \
+	"$ctrl_owner" "$dir/owners/ctrl/1" \
+	zoe "$dir/owners/zoe/1" > "$cfg/owners.map"
+for top_mode in entries bytes; do
+	if [ "$top_mode" = bytes ]; then
+		owners_lines=$(printf 'tmpcleaner:   1 (10 bytes) owned by 12345\ntmpcleaner:   1 (10 bytes) owned by ctrl??????\ntmpcleaner:   1 (10 bytes) owned by zoe\ntmpcleaner:   1 (10 bytes) with an unknown owner\ntmpcleaner:   2 (6 bytes) owned by alice')
+	else
+		owners_lines=$(printf 'tmpcleaner:   2 owned by alice\ntmpcleaner:   1 owned by 12345\ntmpcleaner:   1 owned by ctrl??????\ntmpcleaner:   1 owned by zoe\ntmpcleaner:   1 with an unknown owner')
+	fi
+	for summary_mode in '' json; do
+		if [ "$summary_mode" = json ]; then
+			owners_expected=$(printf '%s\n%s' "$owners_lines" '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":6,"removed_directories":0,"removed_bytes":46,"counts_available":true,"pressure_active":false}')
+		else
+			owners_expected=$(printf 'tmpcleaner: 6 files and 0 directories disappeared during the run\n%s' "$owners_lines")
+		fi
+		for depth_setting in '' 4; do
+			printf 'abc' > "$dir/owners/alice-shallow"
+			printf 'def' > "$dir/owners/alice/sub/2"
+			printf '0123456789' > "$dir/owners/uid/1"
+			printf '0123456789' > "$dir/owners/ctrl/1"
+			printf '0123456789' > "$dir/owners/zoe/1"
+			printf '0123456789' > "$dir/owners/anon/1"
+			old "$dir/owners/alice-shallow" "$dir/owners/alice/sub/2" "$dir/owners/uid/1" "$dir/owners/ctrl/1" "$dir/owners/zoe/1" "$dir/owners/anon/1"
+			status=0
+			AWK_SHIM_OWNERS=$cfg/owners.map TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=owner \
+				TMPCLEANER_TOP_DEPTH=$depth_setting TMPCLEANER_SUMMARY=$summary_mode TMPCLEANER_TOP=$top_mode \
+				TMPCLEANER_CONF=$cfg/owners.conf sh "$here/tmpcleaner" > "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
+			if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] || [ "$(cat "$cfg/owners.err")" != "$owners_expected" ] ||
+				[ -e "$dir/owners/alice-shallow" ] || [ -e "$dir/owners/alice/sub/2" ] ||
+				[ -e "$dir/owners/uid/1" ] || [ -e "$dir/owners/ctrl/1" ] ||
+				[ -e "$dir/owners/zoe/1" ] || [ -e "$dir/owners/anon/1" ]; then
+				echo "FAIL: TMPCLEANER_LIST=top with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH (TMPCLEANER_TOP=$top_mode, summary=$summary_mode, depth='$depth_setting')"
+				fail=1
+			fi
+		done
+	done
+done
+printf 'alice' > "$cfg/owners-trunc-name"
+printf 'alice\0' > "$cfg/owners-trunc-owner"
+printf 'alice\0%s' "$dir/owners/alice-shallow" > "$cfg/owners-trunc-path"
+for owners_fail_kind in dir trunc-name trunc-owner trunc-path; do
+	case "$owners_fail_kind" in
+		dir) owners_fail_src=$cfg ;;
+		trunc-name) owners_fail_src=$cfg/owners-trunc-name ;;
+		trunc-owner) owners_fail_src=$cfg/owners-trunc-owner ;;
+		trunc-path) owners_fail_src=$cfg/owners-trunc-path ;;
+	esac
+	printf 'abc' > "$dir/owners/alice-shallow"
+	old "$dir/owners/alice-shallow"
+	status=0
+	AWK_SHIM_OWNERS=$owners_fail_src TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=owner \
+		TMPCLEANER_CONF=$cfg/owners.conf sh "$here/tmpcleaner" > "$cfg/owners.out" 2> "$cfg/owners.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] || [ -e "$dir/owners/alice-shallow" ] ||
+		[ "$(cat "$cfg/owners.err")" != 'tmpcleaner: removal counts unavailable: the removal report failed' ]; then
+		echo "FAIL: TMPCLEANER_LIST=top with TMPCLEANER_TOP_GROUP=owner must fail closed in prose mode on load_owners error ($owners_fail_kind)"
+		fail=1
+	fi
+done
+rm -rf "$dir/owners" "$cfg/owners.conf" "$cfg/owners.map" "$cfg/owners-trunc-name" \
+	"$cfg/owners-trunc-owner" "$cfg/owners-trunc-path" "$cfg/owners.out" "$cfg/owners.err"
 top_dry_entries=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   4 under %s\ntmpcleaner:   1 under %s' "$dir" "$ctrl_masked")
 top_dry_bytes=$(printf 'tmpcleaner: would remove 4 files and 1 directories (about 1030 bytes)\ntmpcleaner:   1 (1000 bytes) under %s\ntmpcleaner:   4 (30 bytes) under %s' "$ctrl_masked" "$dir")
 ctrl_top_escaped=$(printf '%s' "$ctrl_top" | LC_ALL=C gawk '
