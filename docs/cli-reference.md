@@ -252,7 +252,8 @@ user that owned each entry in the pre-preview snapshot instead, printed as
 `tmpcleaner:   <count> owned by <user>` (or `<count> (<B> bytes) owned by <user>`;
 `<user>` is a numeric ID when it has no name, and an entry missing from the
 snapshot counts as `<count> with an unknown owner`; ties order owners by name,
-with the unknown-owner group last). Control bytes in `<path>`
+with the unknown-owner group last, and with `TMPCLEANER_TOP=bytes` a tie on
+bytes goes to the group with more entries first). Control bytes in `<path>`
 and `<user>` are printed as `?`. A directory that keeps an entry the preview does not remove is
 announced by the preview but left out of the counts. Run it as root: without
 root, other users' `/proc` entries and root-only directories are omitted, and

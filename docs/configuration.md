@@ -390,8 +390,11 @@ owned each entry when the pre-cleanup (or pre-preview) snapshot was taken, as
 run reclaims. USER is the user name, or the numeric ID when it has no name, with
 control bytes shown as `?`; an entry the snapshot did not record counts as
 `tmpcleaner:   N with an unknown owner`. `TMPCLEANER_TOP_DEPTH` is ignored
-under owner grouping and `--suggest-exclusions` is unaffected. Owner groups tie
-on count (or bytes) in owner byte order, with the unknown-owner group last.
+under owner grouping and `--suggest-exclusions` is unaffected. Owner groups that
+tie on count are ordered by owner byte order, with the unknown-owner group last.
+With `TMPCLEANER_TOP=bytes` they rank by bytes, a tie on bytes goes to the
+group with more entries, and only then to owner byte order; the lines read
+`tmpcleaner:   N (B bytes) owned by USER`.
 Unset, empty or
 `path` keeps the path grouping, and any other value stops the run before
 cleaning.
