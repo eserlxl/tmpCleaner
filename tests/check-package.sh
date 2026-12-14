@@ -35,6 +35,8 @@ expect 0 '(exit 1, or 2 with --check/--check0)' --help
 expect 0 "owned by that process's" --help
 expect 0 '--check-config   Validate the configuration' --help
 expect 0 '--drop-in=[NAME=]FILE' --help
+expect 0 '--env-file=FILE' --help
+expect 0 'EnvironmentFile=' --help
 expect 0 '--print-expired-markers0' --help
 expect 0 'TMPCLEANER_CONF_D' --help
 if ! LC_ALL=C gawk '
@@ -88,9 +90,31 @@ expect 1 'invalid TMPCLEANER_MARKER_DEPTH: 9' --check-config TMPCLEANER_CONF="$h
 # --print-expired-markers0 refuses extra arguments, a missing file and invalid settings before any scan.
 extra_arg=--dry-run
 expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--env-file=$home/missing.env"
+expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg=
 expect 1 "cannot read $home/missing.conf" --print-expired-markers0 TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_MARKER_AGE: bogus' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_AGE=bogus
+# --env-file=FILE rejects relative/repeated paths (exit 2), missing/non-regular/malformed files and
+# unknown keys (exit 1), validates loaded values, and lets explicit caller env win.
+extra_arg='--env-file=relative.env'
+expect 2 'unsupported argument: --env-file=relative.env' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--env-file=$home/second.env"
+expect 2 '--env-file may only be specified once' "--env-file=$home/first.env" TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--env-file=$home/missing.env"
+expect 1 "--env-file requires a readable regular file: $home/missing.env" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--env-file=$home"
+expect 1 "--env-file requires a readable regular file: $home" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+printf 'PATH=/evil\n' > "$home/badkey.env"
+extra_arg="--env-file=$home/badkey.env"
+expect 1 'unsupported variable: PATH' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+printf '# comment\n; semi\nTMPCLEANER_AGE="6 hours"\n' > "$home/badage.env"
+extra_arg="--env-file=$home/badage.env"
+expect 1 'invalid TMPCLEANER_AGE: 6 hours' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+printf 'TMPCLEANER_CONF="%s/from-file.conf"\n' "$home" > "$home/prec.env"
+extra_arg="--env-file=$home/prec.env"
+expect 1 "cannot read $home/from-env.conf" --check-config TMPCLEANER_CONF="$home/from-env.conf"
+extra_arg=
 
 [ "$fail" -eq 0 ] && echo PASS
 exit "$fail"

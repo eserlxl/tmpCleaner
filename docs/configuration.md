@@ -54,7 +54,10 @@ Ansible `template` or `copy` task deploying `50-my-job.conf`, use
 `validate: 'tmpcleaner --check-config --drop-in=50-my-job.conf=%s'`, or in a
 Puppet `file` resource, use
 `validate_cmd => 'tmpcleaner --check-config --drop-in=50-my-job.conf=%'`.
-`--drop-in` is accepted only with `--check-config`.
+`--drop-in` is accepted only with `--check-config`. To validate a candidate
+service environment file without shell sourcing, pass `--env-file=FILE` (for
+example, Ansible `validate: 'tmpcleaner --check-config --env-file=%s'` or
+Puppet `validate_cmd => 'tmpcleaner --check-config --env-file=%'`).
 It needs no root and runs
 neither the in-use scan nor any `/tmp` walk. Unlike `--print-rules`, which
 parses only `x`/`X` lines, it passes every rule to `systemd-tmpfiles`, so an
@@ -119,6 +122,23 @@ Generated exclusions retain their encoded control-byte paths.
 
 Service environment settings below go in a unit drop-in via `sudo systemctl edit tmpcleaner.service` (works for both AUR and source installs).
 Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the unit's `Environment=` lines, and `sudo` drops exported variables, so pass the same settings to preview what the service will do (for example `sudo env TMPCLEANER_AGE=6h tmpcleaner --dry-run`).
+
+To share one set of `TMPCLEANER_*` settings between `tmpcleaner.service` and manual or configuration-management runs without retyping them or sourcing them in a shell, put the settings in a regular file (for example `/etc/tmpcleaner/tmpcleaner.env`) and point the unit drop-in at it with `EnvironmentFile=`:
+
+```ini
+[Service]
+EnvironmentFile=/etc/tmpcleaner/tmpcleaner.env
+```
+
+Then pass the same absolute file to manual previews, checks, rule dumps or validation with `--env-file=FILE`:
+
+```sh
+sudo tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env
+sudo tmpcleaner --check /tmp/my-job/file --env-file=/etc/tmpcleaner/tmpcleaner.env
+tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
+```
+
+`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 17 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0` and `--check-config`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
 
 ## Environment variables
 

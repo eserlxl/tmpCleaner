@@ -79,6 +79,11 @@ drop-in-duplicate-name	if [ -n "$dup_dropin_name" ]; then	if false; then	FAIL: -
 drop-in-sort-order	for (i = 1; i <= n; i++) emit_path(slots[ordered[i]])	for (i = n; i >= 1; i--) emit_path(slots[ordered[i]])	FAIL: --check-config --drop-in=NAME=FILE must merge in C-locale byte order
 drop-in-replace-slot	read_pairs(ENVIRON["DROPINS_NAMED"])	read_pairs(ENVIRON["DROPINS_NAMED"]); read_pairs(ENVIRON["DROPINS_DIR"])	FAIL: --check-config --drop-in=NAME=FILE must replace an existing drop-in at its slot
 drop-in-mode-guard	--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;	--print-removable0) validate_mode_args '--prefix --exclude-from0=- --drop-in' "$@" ;;	FAIL: --print-removable0 must reject --drop-in with exit 2
+env-file-allowlist	if (!(key in allowed)) {	if (0) {	want 1 and 'unsupported variable: PATH'
+env-file-repeat	if [ "$env_file_count" -gt 1 ]; then	if false; then	want 2 and '--env-file may only be specified once'
+env-file-caller-precedence	TMPCLEANER_AGE) [ -n "${TMPCLEANER_AGE+x}" ] || { TMPCLEANER_AGE=$env_val; export TMPCLEANER_AGE; } ;;	TMPCLEANER_AGE) TMPCLEANER_AGE=$env_val; export TMPCLEANER_AGE ;;	FAIL: caller environment must override --env-file TMPCLEANER_AGE
+env-file-preview-recompute	if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then	if false; then	FAIL: TMPCLEANER_PREVIEW=1 from --env-file must preview without removing files or writing metrics
+env-file-nul-refusal	if (index(line, "\0")) {	if (0) {	FAIL: --env-file must reject raw NUL bytes
 EOF
 }
 

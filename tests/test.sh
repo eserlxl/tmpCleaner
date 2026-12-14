@@ -10464,6 +10464,371 @@ rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-
 	"$cfg/cc-di-bad.tmp" "$cfg/cc-di-outside.tmp" "$cfg/cc-di-dangling.tmp" "$cfg/cc-di-fifo.tmp" \
 	"$cfg/cc-di-unreadable.tmp" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" \
 	"$cfg/cc.prom" "$cfg/cc.mountinfo"
+# --env-file=FILE safely loads unset TMPCLEANER_* variables without shell evaluation,
+# validates them through the existing validators, respects caller-env precedence, and fails closed.
+ef_root=$(mktemp -d "$dir/env-file.XXXXXX")
+mkdir -p "$ef_root/job" "$ef_root/keep" "$cfg/ef conf.d"
+printf 'old-file-bytes\n' > "$ef_root/old.txt"
+printf 'old-job-bytes\n' > "$ef_root/job/old.txt"
+printf 'keep-bytes\n' > "$ef_root/keep/kept.txt"
+old "$ef_root/old.txt" "$ef_root/job/old.txt" "$ef_root/keep/kept.txt" "$ef_root/job" "$ef_root/keep"
+printf 'd %s - - - amM:24h\n' "$ef_root" > "$cfg/ef=main 1.conf"
+printf 'x %s/keep\n' "$ef_root" > "$cfg/ef conf.d/10-keep.conf"
+printf 'x %s/job\n' "$ef_root" > "$cfg/ef-dropin.tmp"
+printf '%s\0' "$ef_root/job" > "$cfg/ef.in"
+# All 17 documented TMPCLEANER_* variables, comments (# and ;), blank lines, CRLF,
+# simple single/double quotes (with spaces and =), empty value, and duplicate key (last wins).
+printf '# header comment\r\n  ; semicolon comment\n\n\tTMPCLEANER_CONF="%s/ef=main 1.conf"\r\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=99h\nTMPCLEANER_AGE=6h\nTMPCLEANER_MARKER_AGE="1h"\nTMPCLEANER_MARKER_DEPTH=3\nTMPCLEANER_PROTECT_TMPDIR=1\nTMPCLEANER_REQUIRE_COMPLETE_SCAN=1\nTMPCLEANER_PREVIEW=1\nTMPCLEANER_MAX_SCAN_AGE=30\nTMPCLEANER_FULL_PERCENT=95\nTMPCLEANER_FULL_AGE=30m\nTMPCLEANER_LIST=\nTMPCLEANER_TOP=bytes\nTMPCLEANER_TOP_DEPTH=2\nTMPCLEANER_TOP_GROUP=path\nTMPCLEANER_SUMMARY=json\nTMPCLEANER_METRICS="%s/ef.prom"\n' \
+	"$cfg" "$cfg" "$cfg" > "$cfg/ef-all.env"
+rm -f "$cfg/ef.proc" "$cfg/ef.clean" "$cfg/ef.prom"
+ef_status=0
+FIND_SHIM_PROC_LOG="$cfg/ef.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
+	CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/ef.clean" \
+	sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-all.env" \
+	"--drop-in=50-job.conf=$cfg/ef-dropin.tmp" "--prefix=$ef_root" --exclude-from0=- \
+	< "$cfg/ef.in" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 0 ] || [ -s "$cfg/ef.out" ] || [ -e "$cfg/ef.proc" ] ||
+	[ -e "$cfg/ef.clean" ] || [ -e "$cfg/ef.prom" ] || grep -q '^[{]' "$cfg/ef.err"; then
+	echo 'FAIL: --check-config --env-file must accept all 17 valid TMPCLEANER_* settings alongside --drop-in and stdin filters'
+	sed 's/^/  /' "$cfg/ef.err"
+	fail=1
+fi
+# Empty env file (and comments-only env file) succeeds without altering defaults.
+: > "$cfg/ef-empty.env"
+printf '# only comment\n; another\n   \t  \n' > "$cfg/ef-comments.env"
+for ef_noop in "$cfg/ef-empty.env" "$cfg/ef-comments.env"; do
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef=main 1.conf" TMPCLEANER_CONF_D="$cfg/ef conf.d" \
+		sh "$here/tmpcleaner" --check-config "--env-file=$ef_noop" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 0 ] || [ -s "$cfg/ef.out" ]; then
+		echo "FAIL: --check-config must accept empty or comment-only --env-file ($ef_noop)"
+		fail=1
+	fi
+done
+# Invalid TMPCLEANER_* values loaded via --env-file fail through the existing validators.
+for ef_badval in 'TMPCLEANER_AGE="6 hours"' 'TMPCLEANER_AGE=' 'TMPCLEANER_MARKER_DEPTH=9' \
+	'TMPCLEANER_METRICS=relative.prom' 'TMPCLEANER_PREVIEW=bogus' 'TMPCLEANER_SUMMARY=yaml'; do
+	printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\n%s\n' "$cfg" "$ef_badval" > "$cfg/ef-badval.env"
+	ef_status=0
+	sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-badval.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] ||
+		! grep -Fq "tmpcleaner: invalid ${ef_badval%%=*}" "$cfg/ef.err"; then
+		echo "FAIL: --check-config --env-file must validate loaded setting ($ef_badval)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+done
+# --dry-run (in either argument order), --print-rules, --print-removable0, --suggest-exclusions,
+# --check, and --check0 (with stdin intact) match explicit process environment variables.
+printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=6h\nTMPCLEANER_TOP=bytes\nTMPCLEANER_TOP_DEPTH=2\n' \
+	"$cfg" "$cfg" > "$cfg/ef-run.env"
+for ef_dry_order in dry-first env-first; do
+	case "$ef_dry_order" in
+		dry-first) set -- --dry-run "--env-file=$cfg/ef-run.env" ;;
+		env-first) set -- "--env-file=$cfg/ef-run.env" --dry-run ;;
+	esac
+	ef_status=0
+	sh "$here/tmpcleaner" "$@" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 0 ] || [ ! -f "$ef_root/old.txt" ] || [ ! -f "$ef_root/job/old.txt" ] ||
+		! grep -Fq "Would remove \"$ef_root/old.txt\"" "$cfg/ef.err" ||
+		! grep -Fq "Would remove \"$ef_root/job/old.txt\"" "$cfg/ef.err" ||
+		grep -Fq "$ef_root/keep/kept.txt" "$cfg/ef.err" ||
+		! grep -Fq 'bytes) under ' "$cfg/ef.err"; then
+		echo "FAIL: --dry-run with --env-file must apply loaded TMPCLEANER_* settings ($ef_dry_order)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+done
+# Compare --print-rules, --print-removable0, --suggest-exclusions, --check and --check0 against direct env.
+ef_status=0
+ef_rules_env=$(FIND_SHIM_ROOT="$ef_root" TMPCLEANER_CONF="$cfg/ef=main 1.conf" TMPCLEANER_CONF_D="$cfg/ef conf.d" TMPCLEANER_AGE=6h \
+	sh "$here/tmpcleaner" --print-rules 2>/dev/null) || ef_status=$?
+ef_status2=0
+ef_rules_file=$(FIND_SHIM_ROOT="$ef_root" sh "$here/tmpcleaner" --print-rules "--env-file=$cfg/ef-run.env" 2>/dev/null) || ef_status2=$?
+if [ "$ef_status" -ne 0 ] || [ "$ef_status2" -ne 0 ] ||
+	[ "$(printf '%s\n' "$ef_rules_file" | grep -F "$ef_root")" != "$(printf '%s\n' "$ef_rules_env" | grep -F "$ef_root")" ] ||
+	! printf '%s\n' "$ef_rules_file" | grep -Fxq "d $ef_root - - - amM:6h" ||
+	! printf '%s\n' "$ef_rules_file" | grep -Fxq "x $ef_root/keep"; then
+	echo 'FAIL: --print-rules --env-file must produce the same rules as equivalent process env'
+	fail=1
+fi
+ef_status=0
+FIND_SHIM_ROOT="$ef_root" TMPCLEANER_CONF="$cfg/ef=main 1.conf" TMPCLEANER_CONF_D="$cfg/ef conf.d" TMPCLEANER_AGE=6h \
+	sh "$here/tmpcleaner" --print-removable0 > "$cfg/ef-rem-env.out" 2>/dev/null || ef_status=$?
+ef_status2=0
+FIND_SHIM_ROOT="$ef_root" sh "$here/tmpcleaner" --print-removable0 "--env-file=$cfg/ef-run.env" > "$cfg/ef-rem-file.out" 2>/dev/null || ef_status2=$?
+if [ "$ef_status" -ne 0 ] || [ "$ef_status2" -ne 0 ] ||
+	! cmp -s "$cfg/ef-rem-env.out" "$cfg/ef-rem-file.out" || [ ! -s "$cfg/ef-rem-file.out" ]; then
+	echo 'FAIL: --print-removable0 --env-file must match equivalent process env'
+	fail=1
+fi
+ef_status=0
+ef_sug_env=$(FIND_SHIM_ROOT="$ef_root" TMPCLEANER_CONF="$cfg/ef=main 1.conf" TMPCLEANER_CONF_D="$cfg/ef conf.d" TMPCLEANER_AGE=6h TMPCLEANER_TOP=bytes \
+	sh "$here/tmpcleaner" --suggest-exclusions 2>/dev/null) || ef_status=$?
+ef_status2=0
+ef_sug_file=$(FIND_SHIM_ROOT="$ef_root" sh "$here/tmpcleaner" --suggest-exclusions "--env-file=$cfg/ef-run.env" 2>/dev/null) || ef_status2=$?
+if [ "$ef_status" -ne 0 ] || [ "$ef_status2" -ne 0 ] || [ "$ef_sug_file" != "$ef_sug_env" ] ||
+	! printf '%s\n' "$ef_sug_file" | grep -Fq 'bytes)'; then
+	echo 'FAIL: --suggest-exclusions --env-file must match equivalent process env'
+	fail=1
+fi
+ef_status=0
+ef_chk_out=$(FIND_SHIM_ROOT="$ef_root" sh "$here/tmpcleaner" --check "$ef_root/old.txt" "--env-file=$cfg/ef-run.env" 2> "$cfg/ef.err") || ef_status=$?
+if [ "$ef_status" -ne 0 ] || [ "$ef_chk_out" != "would be removed: $ef_root/old.txt" ]; then
+	echo 'FAIL: --check --env-file must apply loaded TMPCLEANER_AGE'
+	fail=1
+fi
+printf '%s\0%s\0' "$ef_root/old.txt" "$ef_root/keep/kept.txt" > "$cfg/ef-check0.in"
+ef_status=0
+FIND_SHIM_ROOT="$ef_root" sh "$here/tmpcleaner" --check0 "--env-file=$cfg/ef-run.env" < "$cfg/ef-check0.in" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+printf 'removed\0%s\0kept\0%s\0' "$ef_root/old.txt" "$ef_root/keep/kept.txt" > "$cfg/ef-check0.want"
+if [ "$ef_status" -ne 1 ] || ! cmp -s "$cfg/ef-check0.want" "$cfg/ef.out"; then
+	echo 'FAIL: --check0 --env-file must keep stdin intact and match loaded TMPCLEANER_* settings'
+	fail=1
+fi
+# TMPCLEANER_PREVIEW=1 from --env-file recomputes previewing on a plain cleanup run:
+# announces preview, removes nothing, writes no metrics, and emits a JSON preview record.
+printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=6h\nTMPCLEANER_PREVIEW=1\nTMPCLEANER_SUMMARY=json\nTMPCLEANER_METRICS="%s/ef.prom"\n' \
+	"$cfg" "$cfg" "$cfg" > "$cfg/ef-preview.env"
+rm -f "$cfg/ef.prom"
+ef_status=0
+sh "$here/tmpcleaner" "--env-file=$cfg/ef-preview.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 0 ] || [ ! -f "$ef_root/old.txt" ] || [ -e "$cfg/ef.prom" ] ||
+	! grep -Fxq 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' "$cfg/ef.err" ||
+	! grep -Fq '"tmpcleaner":"preview"' "$cfg/ef.err" || grep -Fq '"tmpcleaner":"run"' "$cfg/ef.err"; then
+	echo 'FAIL: TMPCLEANER_PREVIEW=1 from --env-file must preview without removing files or writing metrics'
+	sed 's/^/  /' "$cfg/ef.err"
+	fail=1
+fi
+# Exported TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 loaded from --env-file must reach gawk ENVIRON in in_use().
+printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_REQUIRE_COMPLETE_SCAN=1\n' \
+	"$cfg" "$cfg" > "$cfg/ef-strict.env"
+rm -f "$cfg/ef.clean"
+ef_status=0
+FIND_SHIM_ROOT="$dir" FIND_SHIM_FAIL=walk-partial CLEAN_SHIM_MARKER="$cfg/ef.clean" \
+	sh "$here/tmpcleaner" "--env-file=$cfg/ef-strict.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] || [ ! -f "$ef_root/old.txt" ] ||
+	! grep -Fq 'cannot scan processes in use' "$cfg/ef.err"; then
+	echo 'FAIL: TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 from --env-file must be exported to the in-use scanner'
+	sed 's/^/  /' "$cfg/ef.err"
+	fail=1
+fi
+# Caller-environment precedence: explicit CLI env (including empty values) overrides --env-file.
+ef_status=0
+ef_chk_out=$(TMPCLEANER_AGE=24h sh "$here/tmpcleaner" --check "$ef_root/old.txt" "--env-file=$cfg/ef-run.env" 2> "$cfg/ef.err") || ef_status=$?
+if [ "$ef_status" -ne 1 ] || [ "$ef_chk_out" != "kept: $ef_root/old.txt" ]; then
+	echo 'FAIL: caller environment must override --env-file TMPCLEANER_AGE'
+	fail=1
+fi
+printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\nTMPCLEANER_AGE="6 hours"\n' "$cfg" > "$cfg/ef-badage.env"
+ef_status=0
+TMPCLEANER_AGE=6h sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-badage.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 0 ] || [ -s "$cfg/ef.out" ]; then
+	echo 'FAIL: valid caller TMPCLEANER_AGE must override an invalid value in --env-file'
+	fail=1
+fi
+rm -f "$cfg/ef.clean" "$cfg/ef.prom"
+ef_status=0
+FIND_SHIM_ROOT="$ef_root" TMPCLEANER_PREVIEW='' TMPCLEANER_SUMMARY='' CLEAN_SHIM_STATUS=0 CLEAN_SHIM_MARKER="$cfg/ef.clean" \
+	sh "$here/tmpcleaner" "--env-file=$cfg/ef-preview.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 0 ] || [ ! -s "$cfg/ef.clean" ] || [ ! -f "$cfg/ef.prom" ] ||
+	grep -Fq 'TMPCLEANER_PREVIEW=1: previewing only' "$cfg/ef.err" ||
+	grep -q '^[{]' "$cfg/ef.err"; then
+	echo 'FAIL: explicit empty caller TMPCLEANER_PREVIEW= and TMPCLEANER_SUMMARY= must override --env-file'
+	sed 's/^/  /' "$cfg/ef.err"
+	fail=1
+fi
+# Fail-closed rejection of unknown keys (such as PATH), shell syntax, raw NUL/control bytes,
+# and unreadable/non-regular files without executing anything or cleaning anything.
+for ef_badkey in PATH LD_PRELOAD HOME TMPCLEANER_UNKNOWN; do
+	printf '%s=/evil\n' "$ef_badkey" > "$cfg/ef-badkey.env"
+	rm -f "$cfg/ef.clean"
+	ef_status=0
+	CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+		sh "$here/tmpcleaner" "--env-file=$cfg/ef-badkey.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] ||
+		! grep -Fq "unsupported variable: $ef_badkey" "$cfg/ef.err"; then
+		echo "FAIL: --env-file must reject unknown variable ($ef_badkey)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+done
+# Atomic rejection: an earlier TMPCLEANER_SUMMARY=json in the file must not leak into finish() on error.
+printf 'TMPCLEANER_SUMMARY=json\nPATH=/evil\n' > "$cfg/ef-atomic.env"
+ef_status=0
+TMPCLEANER_CONF="$cfg/ef=main 1.conf" sh "$here/tmpcleaner" "--env-file=$cfg/ef-atomic.env" \
+	> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 1 ] || grep -q '^[{]' "$cfg/ef.err" || ! grep -Fq 'unsupported variable: PATH' "$cfg/ef.err"; then
+	echo 'FAIL: a later invalid line in --env-file must fail atomically without applying earlier lines'
+	fail=1
+fi
+ef_canary=$cfg/ef-canary
+rm -f "$ef_canary"
+for ef_malformed in \
+	'export TMPCLEANER_AGE=6h' \
+	'TMPCLEANER_AGE' \
+	'=6h' \
+	'TMPCLEANER_AGE = 6h' \
+	'TMPCLEANER_AGE= 6h' \
+	"TMPCLEANER_AGE=\$(touch $ef_canary)" \
+	"TMPCLEANER_AGE=\"\$(touch $ef_canary)\"" \
+	"TMPCLEANER_AGE=\`touch $ef_canary\`" \
+	'TMPCLEANER_CONF=$HOME/a.conf' \
+	'TMPCLEANER_CONF="$HOME/a.conf"' \
+	"TMPCLEANER_AGE=6h; touch $ef_canary" \
+	'TMPCLEANER_AGE=6h # inline' \
+	'TMPCLEANER_AGE="unterminated' \
+	"TMPCLEANER_AGE='unterminated" \
+	'TMPCLEANER_AGE="6h" extra' \
+	'TMPCLEANER_AGE=6h\' \
+	'TMPCLEANER_AGE="6\"h"' \
+	"TMPCLEANER_AGE='\$(touch $ef_canary)'"; do
+	printf '%s\n' "$ef_malformed" > "$cfg/ef-bad.env"
+	rm -f "$cfg/ef.clean"
+	ef_status=0
+	CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+		sh "$here/tmpcleaner" "--env-file=$cfg/ef-bad.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] || [ -e "$ef_canary" ]; then
+		echo "FAIL: --env-file must reject malformed or shell-syntax line without executing it ($ef_malformed)"
+		sed 's/^/  /' "$cfg/ef.err"
+		fail=1
+	fi
+done
+# Raw NUL and control bytes in --env-file fail closed and mask diagnostics.
+for ef_nul_case in tail bare; do
+	case "$ef_nul_case" in
+		tail) printf 'TMPCLEANER_AGE=6h\0\n' > "$cfg/ef-nul.env" ;;
+		bare) printf '\0' > "$cfg/ef-nul.env" ;;
+	esac
+	rm -f "$cfg/ef.clean"
+	ef_status=0
+	CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+		sh "$here/tmpcleaner" "--env-file=$cfg/ef-nul.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] || ! grep -Fq 'raw NUL byte is not allowed' "$cfg/ef.err"; then
+		echo "FAIL: --env-file must reject raw NUL bytes ($ef_nul_case)"
+		fail=1
+	fi
+done
+for ef_ctrl_case in esc-val esc-comment cr-before-crlf cr-eof tab-quoted; do
+	case "$ef_ctrl_case" in
+		esc-val) printf 'TMPCLEANER_AGE=6h\033[2J\n' > "$cfg/ef-ctrl.env" ;;
+		esc-comment) printf '# bad \033[2J comment\n' > "$cfg/ef-ctrl.env" ;;
+		cr-before-crlf) printf 'TMPCLEANER_AGE=6h\r\r\n' > "$cfg/ef-ctrl.env" ;;
+		cr-eof) printf 'TMPCLEANER_AGE=6h\r' > "$cfg/ef-ctrl.env" ;;
+		tab-quoted) printf 'TMPCLEANER_CONF="/tmp/a\tb"\n' > "$cfg/ef-ctrl.env" ;;
+	esac
+	rm -f "$cfg/ef.clean"
+	ef_status=0
+	CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
+		sh "$here/tmpcleaner" "--env-file=$cfg/ef-ctrl.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] ||
+		[ -n "$(tr -d '\n' < "$cfg/ef.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+		echo "FAIL: --env-file must reject control bytes fail-closed ($ef_ctrl_case)"
+		fail=1
+	fi
+done
+# Unreadable, non-regular, missing, and control-named --env-file paths fail closed with errstatus
+# (exit 1 for cleanup/--check-config, exit 2 for --check/--check0).
+ln -s "$cfg/ef-missing-target" "$cfg/ef-dangling.env"
+mkfifo "$cfg/ef-fifo.env"
+ef_ctrl_path=$(printf '%s/ef-missing\tname\r' "$cfg")
+for ef_bad_kind in missing missing-ctrl dir dangling fifo; do
+	case "$ef_bad_kind" in
+		missing) ef_bad_path="$cfg/ef-missing.env"; ef_bad_shown="$cfg/ef-missing.env" ;;
+		missing-ctrl) ef_bad_path="$ef_ctrl_path"; ef_bad_shown="$cfg/ef-missing?name?" ;;
+		dir) ef_bad_path="$cfg/ef conf.d"; ef_bad_shown="$cfg/ef conf.d" ;;
+		dangling) ef_bad_path="$cfg/ef-dangling.env"; ef_bad_shown="$cfg/ef-dangling.env" ;;
+		fifo) ef_bad_path="$cfg/ef-fifo.env"; ef_bad_shown="$cfg/ef-fifo.env" ;;
+	esac
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef=main 1.conf" sh "$here/tmpcleaner" --check-config "--env-file=$ef_bad_path" \
+		> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] ||
+		! grep -Fxq "tmpcleaner: --env-file requires a readable regular file: $ef_bad_shown" "$cfg/ef.err" ||
+		[ -n "$(tr -d '\n' < "$cfg/ef.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+		echo "FAIL: --env-file must reject $ef_bad_kind file with exit 1 and masked diagnostic"
+		fail=1
+	fi
+done
+if [ "$(id -u)" -ne 0 ]; then
+	printf 'TMPCLEANER_AGE=6h\n' > "$cfg/ef-unreadable.env"
+	chmod 000 "$cfg/ef-unreadable.env"
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef=main 1.conf" sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-unreadable.env" \
+		> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	chmod 600 "$cfg/ef-unreadable.env"
+	if [ "$ef_status" -ne 1 ] || [ -s "$cfg/ef.out" ] ||
+		! grep -Fxq "tmpcleaner: --env-file requires a readable regular file: $cfg/ef-unreadable.env" "$cfg/ef.err"; then
+		echo 'FAIL: --env-file must reject an unreadable regular file with exit 1'
+		fail=1
+	fi
+fi
+# --check and --check0 use errstatus=2 on missing or invalid --env-file.
+for ef_chk_bad in "$cfg/ef-missing.env" "$cfg/ef-badkey.env"; do
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef=main 1.conf" sh "$here/tmpcleaner" --check "$ef_root/old.txt" "--env-file=$ef_chk_bad" \
+		> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ]; then
+		echo "FAIL: --check must exit 2 on bad --env-file ($ef_chk_bad)"
+		fail=1
+	fi
+	ef_status=0
+	TMPCLEANER_CONF="$cfg/ef=main 1.conf" sh "$here/tmpcleaner" --check0 "--env-file=$ef_chk_bad" \
+		< "$cfg/ef-check0.in" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ]; then
+		echo "FAIL: --check0 must exit 2 on bad --env-file ($ef_chk_bad)"
+		fail=1
+	fi
+done
+# Invalid --env-file CLI syntax, repeats, and standalone --print-*-0 modes exit 2 before config or scratch.
+for ef_bad_arg in --env-file --env-file= --env-file=relative.env --env-file=./rel.env --env-file=-; do
+	ef_status=0
+	MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" --check-config "$ef_bad_arg" \
+		> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+	if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ] || ! grep -Fq 'tmpcleaner: unsupported argument:' "$cfg/ef.err"; then
+		echo "FAIL: invalid --env-file argument must exit 2 ($ef_bad_arg)"
+		fail=1
+	fi
+done
+ef_status=0
+MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" \
+	"--env-file=$cfg/ef-run.env" "--env-file=$cfg/ef-empty.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ] ||
+	! grep -Fxq 'tmpcleaner: --env-file may only be specified once' "$cfg/ef.err"; then
+	echo 'FAIL: repeated --env-file must exit 2'
+	fail=1
+fi
+ef_status=0
+MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" \
+	"--env-file=$cfg/ef-run.env" "--env-file=$cfg/ef-empty.env" --bogus > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ] ||
+	! grep -Fxq 'tmpcleaner: unsupported argument: --bogus' "$cfg/ef.err"; then
+	echo 'FAIL: unsupported arguments must keep precedence over repeated --env-file'
+	fail=1
+fi
+for ef_standalone in --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0; do
+	for ef_order in after before; do
+		case "$ef_order" in
+			after) set -- "$ef_standalone" "--env-file=$cfg/ef-run.env" ;;
+			before) set -- "--env-file=$cfg/ef-run.env" "$ef_standalone" ;;
+		esac
+		ef_status=0
+		MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" "$@" \
+			> "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
+		if [ "$ef_status" -ne 2 ] || [ -s "$cfg/ef.out" ] ||
+			! grep -Fxq "tmpcleaner: $ef_standalone accepts no other arguments" "$cfg/ef.err"; then
+			echo "FAIL: standalone $ef_standalone must reject --env-file with exit 2 ($ef_order)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$ef_root" "$cfg/ef=main 1.conf" "$cfg/ef conf.d" "$cfg/ef-dropin.tmp" "$cfg/ef.in" \
+	"$cfg/ef-all.env" "$cfg/ef-empty.env" "$cfg/ef-comments.env" "$cfg/ef-badval.env" \
+	"$cfg/ef-run.env" "$cfg/ef-rem-env.out" "$cfg/ef-rem-file.out" "$cfg/ef-check0.in" \
+	"$cfg/ef-check0.want" "$cfg/ef-preview.env" "$cfg/ef-strict.env" "$cfg/ef-badage.env" \
+	"$cfg/ef-badkey.env" "$cfg/ef-atomic.env" "$cfg/ef-bad.env" "$cfg/ef-nul.env" \
+	"$cfg/ef-ctrl.env" "$cfg/ef-dangling.env" "$cfg/ef-fifo.env" "$cfg/ef-unreadable.env" \
+	"$cfg/ef-canary" "$cfg/ef.out" "$cfg/ef.err" "$cfg/ef.proc" "$cfg/ef.clean" "$cfg/ef.prom" "$cfg/ef.lck"
 # The keep-rule probe uses the real parser. A glob match it cannot open must not
 # be reported as a parse failure.
 unread_root=$(mktemp -d "$dir/unread-keep.XXXXXX")
@@ -14383,6 +14748,14 @@ printf '%s\n' "$help_out" | grep -Fq -- '--check-config' || {
 }
 printf '%s\n' "$help_out" | grep -Fq -- '--drop-in=[NAME=]FILE' || {
 	echo "FAIL: help should mention --drop-in=[NAME=]FILE"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq -- '--env-file=FILE' || {
+	echo "FAIL: help should mention --env-file=FILE"
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq 'EnvironmentFile=' || {
+	echo "FAIL: help should mention EnvironmentFile="
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_CONF_D' || {
