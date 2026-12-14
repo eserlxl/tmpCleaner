@@ -128,8 +128,9 @@ started, further signals are ignored so the record's status stands. `SIGKILL`
 cannot emit a completion record. Preview modes emit no completion record,
 including when they fail. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit a
 [preview record](#preview-records) instead; `--check`, `--check0`,
-`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`,
-`--print-removable0` and `--suggest-exclusions` emit no JSON record.
+`--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
+`--print-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
+record.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
 statuses unchanged. Any value other than `json` or empty stops the run before
@@ -167,9 +168,9 @@ run atomically writes `tmpcleaner_removed_files`,
 `tmpcleaner_last_run_duration_seconds`
 gauges for the Prometheus `node_exporter` textfile collector. Preview modes
 (`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-removable0`, `--check`,
-`--check0`, `--suggest-exclusions`) never touch the file, and a write failure
-logs one line to stderr without changing the run's exit status.
+`--print-markers0`, `--print-removable0`, `--check`, `--check0`,
+`--check-config`, `--suggest-exclusions`) never touch the file, and a write
+failure logs one line to stderr without changing the run's exit status.
 
 Publication serializes concurrent runs on a persistent sibling `<name>.lck`
 directory in the textfile collector directory (for example `tmpcleaner.lck`
