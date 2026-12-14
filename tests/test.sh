@@ -3461,6 +3461,110 @@ for clean_src_case in \
 	fi
 done
 rm -rf "$clean_src_root" "$dir/clean-source-none" "$dir/clean-source-aged-x" "$clean_src_conf" "${clean_src_dropin%/*}" "$cfg/clean-source.err"
+# The first d/D/v/q/Q line for a path wins, and an unaged one keeps every shallower
+# cleanup root out of the paths below it. Each case reads only its own rules; the
+# backend may warn about the duplicate lines, so only those warnings are ignored.
+clean_shadow_root=$dir/clean-shadow
+clean_shadow_conf=$cfg/clean-shadow.conf
+clean_shadow_none='tmpcleaner: no selected cleanup rule reaches this path'
+mkdir -p "$clean_shadow_root/dup" "$clean_shadow_root/dup-aged" "$clean_shadow_root/parent/unaged/deep" \
+	"$clean_shadow_root/parent/unaged/keep-x" "$clean_shadow_root/parent/unaged/aged-x"
+for clean_shadow_name in dup/old dup-aged/old parent/unaged/old parent/unaged/deep/old \
+	parent/unaged/keep-x/old parent/unaged/aged-x/old; do
+	printf 'old\n' > "$clean_shadow_root/$clean_shadow_name"
+	touch -d '13 hours ago' "$clean_shadow_root/$clean_shadow_name"
+done
+clean_shadow_parent=$(printf 'd %s/parent - - - amM:1h\nd %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")
+for clean_shadow_case in \
+	"dup/old|$(printf 'd %s/dup - - - -\nd %s/dup - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged d rule shadowed by an earlier unaged duplicate" \
+	"dup-aged/old|$(printf 'd %s/dup-aged - - - amM:1h\nd %s/dup-aged - - - -' "$clean_shadow_root" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: d %s/dup-aged - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an aged d rule before a shadowed unaged duplicate" \
+	"parent/unaged/old|$clean_shadow_parent|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child d rule" \
+	"parent/unaged/deep/old|$(printf '%s\nd %s/parent/unaged/deep - - - amM:6h' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: d %s/parent/unaged/deep - - - amM:6h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an aged d rule below an unaged child d rule" \
+	"parent/unaged/keep-x/old|$(printf '%s\nX %s/parent/unaged/keep-x' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an unaged X inheriting across an unaged child d rule" \
+	"parent/unaged/aged-x/old|$(printf '%s\nX %s/parent/unaged/aged-x - - - amM:1h' "$clean_shadow_parent" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/aged-x - - - amM:1h\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an aged X governed across an unaged child d rule"; do
+	clean_shadow_target=$clean_shadow_root/${clean_shadow_case%%|*}
+	clean_shadow_rest=${clean_shadow_case#*|}
+	printf '%s\n' "${clean_shadow_rest%%|*}" > "$clean_shadow_conf"
+	clean_shadow_rest=${clean_shadow_rest#*|}
+	clean_shadow_status=${clean_shadow_rest%%|*}
+	clean_shadow_rest=${clean_shadow_rest#*|}
+	clean_shadow_err=${clean_shadow_rest%|*}
+	clean_shadow_what=${clean_shadow_rest##*|}
+	clean_shadow_verdict="kept: $clean_shadow_target"
+	clean_shadow_plain=$clean_src_fallback
+	if [ "$clean_shadow_status" -eq 0 ]; then
+		clean_shadow_verdict="would be removed: $clean_shadow_target"
+		clean_shadow_plain=
+	fi
+	status=0
+	clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" --with-sources 2>"$cfg/clean-shadow.err") || status=$?
+	if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+		[ "$(grep -v ': Duplicate line for path ' "$cfg/clean-shadow.err" || :)" != "$clean_shadow_err" ]; then
+		echo "FAIL: --check --with-sources must honour first-wins and unaged d rules ($clean_shadow_what)"
+		fail=1
+	fi
+	status=0
+	clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" 2>"$cfg/clean-shadow.err") || status=$?
+	if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+		[ "$(grep -v ': Duplicate line for path ' "$cfg/clean-shadow.err" || :)" != "$clean_shadow_plain" ]; then
+		echo "FAIL: plain --check must keep its verdict lines ($clean_shadow_what)"
+		fail=1
+	fi
+done
+# A lowercase r rule cleans only its own path, yet keeps shallower roots out of it.
+clean_shadow_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
+if [ "$clean_shadow_major" -ge 262 ]; then
+	mkdir -p "$clean_shadow_root/job/sub"
+	for clean_shadow_name in job/sub/old job/exact-old; do
+		printf 'old\n' > "$clean_shadow_root/$clean_shadow_name"
+		touch -d '13 hours ago' "$clean_shadow_root/$clean_shadow_name"
+	done
+	printf 'young\n' > "$clean_shadow_root/job/sub/young"
+	printf 'young\n' > "$clean_shadow_root/job/exact-young"
+	clean_shadow_probe=0
+	printf 'r %s/job/exact-old - - - amM:1h\n' "$clean_shadow_root" |
+		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/clean-shadow.probe" || clean_shadow_probe=$?
+	if [ "$clean_shadow_probe" -eq 73 ] && grep -Fq 'unsafe path transition' "$cfg/clean-shadow.probe"; then
+		echo 'SKIP: r --check --with-sources attribution check (unsafe / -> /tmp transition in user namespace)'
+	else
+		clean_shadow_job=$(printf 'd %s/job - - - amM:12h' "$clean_shadow_root")
+		for clean_shadow_case in \
+			"job/sub/old|$(printf '%s\nr %s/job/sub - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an old file beneath an ancestor r rule" \
+			"job/sub/young|$(printf '%s\nr %s/job/sub - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a young file beneath an ancestor r rule" \
+			"job/exact-young|$(printf '%s\nr %s/job/exact-young - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|1|$(printf '%s\ntmpcleaner: cleanup rule: r %s/job/exact-young - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_shadow_root" "$clean_shadow_conf")|a young file at an exact-path r rule" \
+			"job/exact-old|$(printf '%s\nr %s/job/exact-old - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: r %s/job/exact-old - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an old file at an exact-path r rule"; do
+			clean_shadow_target=$clean_shadow_root/${clean_shadow_case%%|*}
+			clean_shadow_rest=${clean_shadow_case#*|}
+			printf '%s\n' "${clean_shadow_rest%%|*}" > "$clean_shadow_conf"
+			clean_shadow_rest=${clean_shadow_rest#*|}
+			clean_shadow_status=${clean_shadow_rest%%|*}
+			clean_shadow_rest=${clean_shadow_rest#*|}
+			clean_shadow_err=${clean_shadow_rest%|*}
+			clean_shadow_what=${clean_shadow_rest##*|}
+			clean_shadow_verdict="kept: $clean_shadow_target"
+			clean_shadow_plain=$clean_src_fallback
+			if [ "$clean_shadow_status" -eq 0 ]; then
+				clean_shadow_verdict="would be removed: $clean_shadow_target"
+				clean_shadow_plain=
+			fi
+			status=0
+			clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" --with-sources 2>"$cfg/clean-shadow.err") || status=$?
+			if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+				[ "$(cat "$cfg/clean-shadow.err")" != "$clean_shadow_err" ]; then
+				echo "FAIL: --check --with-sources must limit a lowercase r rule to its own path ($clean_shadow_what)"
+				fail=1
+			fi
+			status=0
+			clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" 2>"$cfg/clean-shadow.err") || status=$?
+			if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+				[ "$(cat "$cfg/clean-shadow.err")" != "$clean_shadow_plain" ]; then
+				echo "FAIL: plain --check must keep its verdict lines ($clean_shadow_what)"
+				fail=1
+			fi
+		done
+	fi
+fi
+rm -rf "$clean_shadow_root" "$clean_shadow_conf" "$cfg/clean-shadow.err" "$cfg/clean-shadow.probe"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
 pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'
@@ -5556,6 +5660,52 @@ if [ "$override_backend_major" -ge 262 ]; then
 			fail=1
 		fi
 	done
+fi
+# A d rule shadowed by an earlier unaged duplicate, or a parent d rule above an unaged
+# child d rule, cleans nothing below it; the aged x glob still removes the file.
+for override_rules in \
+	"$(printf 'd %s/keep/nested - - - -\nd %s/keep/nested - - - amM:12h' "$override_root" "$override_root")|a d rule shadowed by an unaged duplicate" \
+	"$(printf 'd %s/keep - - - amM:12h\nd %s/keep/nested - - - -' "$override_root" "$override_root")|a parent d rule blocked by an unaged child d rule"; do
+	printf 'x %s/keep\n%s\nx %s/keep/n* - - - amM:12h\n' "$override_root" "${override_rules%|*}" "$override_root" > "$cfg/check-override.conf"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+		2> "$cfg/check-override.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] ||
+		[ -n "$(grep -v ': Duplicate line for path ' "$cfg/check-override.err" || :)" ]; then
+		echo "FAIL: --check override note must ignore ${override_rules#*|}"
+		fail=1
+	fi
+done
+# A lowercase r rule cleans only its own path, so only an exact-path r rule advises.
+if [ "$override_backend_major" -ge 262 ]; then
+	override_r_probe=0
+	printf 'r %s/keep/old - - - amM:12h\n' "$override_root" |
+		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/check-override.probe" || override_r_probe=$?
+	if [ "$override_r_probe" -eq 73 ] && grep -Fq 'unsafe path transition' "$cfg/check-override.probe"; then
+		echo 'SKIP: r --check override-note check (unsafe / -> /tmp transition in user namespace)'
+	else
+		for override_r_parent in '' "d $override_root/keep - - - amM:12h"; do
+			printf 'x %s/keep\n%s\nr %s/keep/nested - - - amM:12h\nx %s/keep/n* - - - amM:12h\n' \
+				"$override_root" "$override_r_parent" "$override_root" "$override_root" > "$cfg/check-override.conf"
+			status=0
+			check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
+				2> "$cfg/check-override.err") || status=$?
+			if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/nested/old" ] || [ -s "$cfg/check-override.err" ]; then
+				echo "FAIL: --check override note must ignore a non-matching ancestor r rule ($override_r_parent)"
+				fail=1
+			fi
+		done
+		printf 'x %s/keep\nr %s/keep/old - - - amM:12h\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/old" \
+			2> "$cfg/check-override.err") || status=$?
+		if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/keep/old" ] ||
+			[ "$(cat "$cfg/check-override.err")" != "tmpcleaner: note: $override_root/keep is excluded, but the cleanup rule for $override_root/keep/old still cleans it" ]; then
+			echo 'FAIL: --check override note should advise when an exact-path r rule overrides an ancestor x exclusion'
+			fail=1
+		fi
+	fi
+	rm -f "$cfg/check-override.probe"
 fi
 rm -rf "$override_root"
 

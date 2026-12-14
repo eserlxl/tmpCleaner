@@ -3070,8 +3070,17 @@ if [ -n "$check$check0" ]; then
 	print_cleanup_source() {
 		CHECK=$check REMOVED=$1 LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
 			function depth(path) { return path == "/" ? 0 : gsub(/\//, "/", path) }
+			function block_above(root) {
+				if (!under(check, root) || length(root) <= length(blocked_root)) return
+				blocked_root = root
+				if (length(cleanup_root) < length(blocked_root)) {
+					cleanup_root = ""
+					cleanup_line = ""
+					owner = ""
+				}
+			}
 			function record(root, line, strict) {
-				if (!under(check, root) || (strict && check == root) || length(root) <= length(cleanup_root)) return 0
+				if (!under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(cleanup_root)) return 0
 				cleanup_root = root
 				cleanup_line = line
 				owner = ""
@@ -3129,9 +3138,21 @@ if [ -n "$check$check0" ]; then
 					if (has_age || action ~ /^X/) note_unparsed(f[2])
 					next
 				}
-				if (action ~ /^[dDvqQ]/ && !(root in owners)) {
+				# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
+				# shallower cleanup root out of the path. Record it before skipping it.
+				if (action ~ /^[dDvqQ]/) {
+					if (root in owners) next
 					owners[root] = has_age
 					owner_lines[root] = $0
+					if (!has_age) { block_above(root); next }
+				}
+				# A lowercase r cleans only its own path, yet keeps shallower roots out.
+				if (action ~ /^r/) {
+					if (root in first_r) next
+					first_r[root] = 1
+					block_above(root)
+					if (has_age && check == root) record(root, $0, 0)
+					next
 				}
 				if (action ~ /^[xX]/) {
 					if (!(root in first_keep)) first_keep[root] = has_age
@@ -3169,6 +3190,14 @@ if [ -n "$check$check0" ]; then
 	case "$verdict" in
 		0)
 			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk"'
+				function block_above(root) {
+					if (!under(check, root) || length(root) <= length(blocked_root)) return
+					blocked_root = root
+					if (length(best_root) < length(blocked_root)) {
+						best_root = ""
+						excluded = ""
+					}
+				}
 				function has_owner(root, p) {
 					if ((root in owners) && !owners[root]) return 0
 					p = root
@@ -3178,7 +3207,7 @@ if [ -n "$check$check0" ]; then
 					return 0
 				}
 				function record_override(root, strict, i) {
-					if (root == "" || !under(ENVIRON["CHECK"], root) || (strict && ENVIRON["CHECK"] == root) || length(root) <= length(best_root)) return
+					if (root == "" || !under(check, root) || (strict && check == root) || length(root) < length(blocked_root) || length(root) <= length(best_root)) return
 					for (i = 1; i <= configured; i++) {
 						if (keeps[i] == "" || !under(root, keeps[i])) continue
 						excluded = keeps[i]
@@ -3186,6 +3215,7 @@ if [ -n "$check$check0" ]; then
 						break
 					}
 				}
+				BEGIN { check = ENVIRON["CHECK"] }
 				BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 				ARGIND == 1 {
 					# keep-rules holds only configured exclusions; only unaged x rules advise.
@@ -3206,12 +3236,26 @@ if [ -n "$check$check0" ]; then
 					root = literal_path(f[2])
 					if (root == "") next
 					has_age = (6 in f) && rule_age(f[6]) != ""
-					if (action ~ /^[dDvqQ]/ && !(root in owners)) owners[root] = has_age
+					# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
+					# shallower cleanup root out of the path. Record it before skipping it.
+					if (action ~ /^[dDvqQ]/) {
+						if (root in owners) next
+						owners[root] = has_age
+						if (!has_age) { block_above(root); next }
+					}
+					# A lowercase r cleans only its own path, yet keeps shallower roots out.
+					if (action ~ /^r/) {
+						if (root in first_r) next
+						first_r[root] = 1
+						block_above(root)
+						if (has_age && check == root) record_override(root, 0)
+						next
+					}
 					if (action ~ /^[xX]/) {
 						if (!(root in first_keep)) first_keep[root] = has_age
 						if (first_keep[root] != has_age) next
 						if (action ~ /^X/ && !has_age) {
-							if (under(ENVIRON["CHECK"], root) && ENVIRON["CHECK"] != root) inherit_x[++inherit_n] = root
+							if (under(check, root) && check != root) inherit_x[++inherit_n] = root
 							next
 						}
 						if (!has_age) next
