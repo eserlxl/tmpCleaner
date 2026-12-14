@@ -4202,7 +4202,10 @@ case "${1:-}" in
 				echo "${err_tag}tmpcleaner: --print-removable0 could not verify the preview against the snapshots" >&2
 				exit "$errstatus"
 			}
-			LC_ALL=C sort -zu -T "$scratch" -o "$scratch/removable" "$scratch/removable" || exit "$errstatus"
+			LC_ALL=C sort -zu -T "$scratch" -o "$scratch/removable" "$scratch/removable" || {
+				echo "${err_tag}tmpcleaner: --print-removable0 cannot export removable paths" >&2
+				exit "$errstatus"
+			}
 			echo "${warn_tag}tmpcleaner: warning: --print-removable0 is advisory. Because concurrent changes can affect which paths appear, never use the list as deletion input" >&2
 			cat "$scratch/removable"
 			exit "$status"

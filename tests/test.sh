@@ -4325,6 +4325,15 @@ case "\$*" in
 			exit 1
 		fi ;;
 esac
+if [ "\${SORT_SHIM_REMOVABLE_FAIL:-}" = 1 ]; then
+	for arg do
+		case "\$arg" in
+			*/removable)
+				"$(command -v sort)" "\$@" || exit \$?
+				exit 2 ;;
+		esac
+	done
+fi
 exec "$(command -v sort)" "\$@"
 SHIM
 chmod +x "$shimdir/sort"
@@ -4343,8 +4352,31 @@ for snapshot_case in --dry-run:before --suggest-exclusions:before --suggest-excl
 		fail=1
 	fi
 done
+old "$dir/old.txt"
+rm -f "$cfg/removable.prom"
+status=0
+SORT_SHIM_REMOVABLE_FAIL=1 CLEAN_SHIM_STDERR="Would remove \"$dir/old.txt\"" CLEAN_SHIM_STATUS=0 \
+	TMPCLEANER_METRICS=$cfg/removable.prom TMPCLEANER_CONF=$conf \
+	sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-partial.out" 2> "$cfg/removable-partial.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ] || [ -e "$cfg/removable.prom" ] || [ ! -e "$dir/old.txt" ] ||
+	[ "$(grep -Ec '^(<[0-9]+>)?tmpcleaner: ' "$cfg/removable-partial.err")" -ne 1 ] ||
+	! grep -Fxq 'tmpcleaner: --print-removable0 cannot export removable paths' "$cfg/removable-partial.err"; then
+	echo 'FAIL: --print-removable0 must exit 1 with empty stdout and a diagnostic when sorting its export fails'
+	fail=1
+fi
+: > "$cfg/removable-partial.err"
+removable_journal=$(stat -L -c '%d:%i' "$cfg/removable-partial.err")
+status=0
+JOURNAL_STREAM=$removable_journal SORT_SHIM_REMOVABLE_FAIL=1 CLEAN_SHIM_POST_STATUS=73 \
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-removable0 > "$cfg/removable-partial.out" 2> "$cfg/removable-partial.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ] || [ ! -e "$dir/old.txt" ] ||
+	[ "$(grep -c '^<3>tmpcleaner: ' "$cfg/removable-partial.err")" -ne 1 ] ||
+	! grep -Fxq '<3>tmpcleaner: --print-removable0 cannot export removable paths' "$cfg/removable-partial.err"; then
+	echo 'FAIL: --print-removable0 must tag its export-sort diagnostic and exit 1 even after backend status 73'
+	fail=1
+fi
 rm -f "$shimdir/sort"
-rm -f "$cfg/removable.called" "$cfg/removable-partial.out" "$cfg/removable-partial.err"
+rm -f "$cfg/removable.called" "$cfg/removable-partial.out" "$cfg/removable-partial.err" "$cfg/removable.prom"
 # A path holding a newline prints a second preview line naming new.txt, which
 # is too young to remove: that forged line must never reach the list.
 forge_top="$dir/forge${nl}Would remove \""
