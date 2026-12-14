@@ -401,7 +401,9 @@ With `TMPCLEANER_SUMMARY=json`, the run and preview records carry the same
 decision as `"pressure_active":true` or `false`.
 
 If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
-mode, and nothing is removed.
+mode that reads `/tmp` usage, and nothing is removed. `-h`/`--help` and
+`--check-config` never run `df`; `--check-config` only validates both pressure
+variables.
 
 **The pressure age replaces the duration of every aged `d` and `D` rule**, so
 the files those rules clean (all of `/tmp` under the shipped rule) can be
