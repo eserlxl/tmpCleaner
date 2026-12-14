@@ -3096,22 +3096,6 @@ if [ -n "$check$check0" ]; then
 				if (has_age || action ~ /^X/) note_unparsed(f[2])
 				return
 			}
-			# The first d/D/v/q/Q rule per path wins, and an unaged one keeps every
-			# shallower cleanup root out of the path. Record it before skipping it.
-			if (action ~ /^[dDvqQ]/) {
-				if (root in owners) return
-				owners[root] = has_age
-				owner_lines[root] = line
-				if (!has_age) { block_above(root); return }
-			}
-			# A lowercase r cleans only its own path, yet keeps shallower roots out.
-			if (action ~ /^r/) {
-				if (root in first_r) return
-				first_r[root] = 1
-				block_above(root)
-				if (has_age && check == root) record(root, line, 0, "")
-				return
-			}
 			if (action ~ /^[xX]/) {
 				if (!(root in first_keep)) first_keep[root] = has_age
 				if (first_keep[root] != has_age) return
@@ -3128,7 +3112,30 @@ if [ -n "$check$check0" ]; then
 				if (has_age && !(root in aged_x_seen)) record(root, line, 1, "")
 				return
 			}
-			if (has_age) record(root, line, 0, "")
+			# Only the first rule per path wins within d/D/v/q/Q/C, within e, and
+			# within r/R. Only d/D/v/q/Q pass an age on to X, so an unaged C does
+			# not stop that inheritance. Every winner, aged or not, keeps each
+			# shallower cleanup root out of its path. Record it before skipping it.
+			if (action ~ /^[dDvqQC]/) {
+				if (root in first_dir) return
+				first_dir[root] = 1
+				if (action !~ /^C/) {
+					owners[root] = has_age
+					owner_lines[root] = line
+				}
+			} else if (action ~ /^e/) {
+				if (root in first_e) return
+				first_e[root] = 1
+			} else {
+				if (root in first_r) return
+				first_r[root] = 1
+			}
+			block_above(root)
+			if (!has_age) return
+			# A lowercase r cleans only its own path, and R also cleans the path
+			# itself. Aged d/D/v/q/Q/C/e rules clean below their root, never the root.
+			if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }
+			else record(root, line, action !~ /^R/, "")
 		}
 		function resolve_x(i, x_owner) {
 			for (i = 1; i <= x_n; i++) {
