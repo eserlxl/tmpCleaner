@@ -11347,6 +11347,15 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $nested_sim/plain
 	echo 'FAIL: a mounted marker file must neither protect its parent nor be reported as expired'
 	fail=1
 fi
+old "$nested_tree/.tmpcleaner-keep"
+status=0
+check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/nested-check.conf \
+	sh "$here/tmpcleaner" --check "$nested_sim/plain" 2> "$cfg/nested.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $nested_sim/plain" ] ||
+	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/nested.err"; then
+	echo 'FAIL: an expired mounted marker file must not be reported as expired'
+	fail=1
+fi
 for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_sim/submount/locked" "$nested_sim/submount/priv/child" "$nested_sim/submount/priv/deep/leaf"; do
 	status=0
 	check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
@@ -15560,6 +15569,47 @@ for marker_age in bogus '' 30s 1 1.5h 9999999w 0h 000m; do
 	fi
 done
 rm -f "$cfg/marker.check0"
+# --check reads the marker walk's own expired list without re-statting /tmp or
+# sorting expired markers: a marker created after the walk is not misreported as
+# expired, and one unlinked after the walk still reports why the walk lapsed it.
+mkdir -p "$dir/post-walk" "$cfg/check-sort-bin"
+touch "$dir/post-walk/old"
+old "$dir/post-walk/old"
+cat > "$cfg/check-sort-bin/sort" <<SHIM
+#!/bin/sh
+for arg do
+	case "\$arg" in
+		*/expired-markers)
+			printf '%s\n' "\$arg" >> "$cfg/check-sort.log"
+			exit 2
+			;;
+	esac
+done
+exec "$(command -v sort)" "\$@"
+SHIM
+chmod +x "$cfg/check-sort-bin/sort"
+rm -f "$cfg/marker-walks.log" "$cfg/check-sort.log"
+status=0
+check_out=$(shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_MARKER_AGE_AFTER="$dir/post-walk/.tmpcleaner-keep" \
+	FIND_SHIM_MARKER_LOG="$cfg/marker-walks.log" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF="$cfg/marker.conf" \
+	sh "$here/tmpcleaner" --check "$dir/post-walk/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
+	[ "$check_out" != "would be removed: $dir/post-walk/old" ] ||
+	[ -s "$cfg/check.err" ]; then
+	echo 'FAIL: --check must not misreport a marker created after the walk as expired'
+	fail=1
+fi
+status=0
+check_out=$(PATH="$cfg/check-sort-bin:$PATH" FIND_SHIM_ROOT="$dir" CLEAN_SHIM_POST_UNLINK="$dir/post-walk/.tmpcleaner-keep" \
+	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF="$cfg/marker.conf" \
+	sh "$here/tmpcleaner" --check "$dir/post-walk/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 0 ] || [ -e "$dir/post-walk/.tmpcleaner-keep" ] || [ -e "$cfg/check-sort.log" ] ||
+	[ "$check_out" != "would be removed: $dir/post-walk/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $dir/post-walk expired under TMPCLEANER_MARKER_AGE" ]; then
+	echo 'FAIL: --check must report an expired marker from the marker walk without sorting expired-markers or re-statting /tmp'
+	fail=1
+fi
+rm -rf "$dir/post-walk" "$cfg/marker-walks.log" "$cfg/check-sort-bin" "$cfg/check-sort.log"
 # A cleanup preview names markers that TMPCLEANER_MARKER_AGE has expired, up to five.
 expiry_root=$(mktemp -d "$dir/marker-expiry.XXXXXX")
 mkdir "$expiry_root/stale" "$expiry_root/fresh"

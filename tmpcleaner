@@ -2527,8 +2527,8 @@ rules() {
 	expired_markers=/dev/null
 	if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 		set -- -mmin "-$marker_age_minutes"
-		# Cleanup runs and --dry-run name expired markers; --print-expired-markers0 exports them; --check notes its own path.
-		if [ "$cleanup_run" = 1 ] || [ -n "$print_expired_markers" ]; then
+		# Cleanup runs, --dry-run, --print-expired-markers0 and --check collect expired markers.
+		if [ "$cleanup_run" = 1 ] || [ -n "$print_expired_markers" ] || [ -n "$check_one" ]; then
 			expired_markers=$scratch/expired-markers
 			: > "$expired_markers" || return 1
 		fi
@@ -2542,9 +2542,9 @@ rules() {
 		[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
 	}
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
-	# Name markers that TMPCLEANER_MARKER_AGE has expired; --check prints its own per-path note.
+	# Sort and warn for cleanup runs and exports; --check greps the raw list directly.
 	expired_markers_sorted=0
-	if [ "$expired_markers" != /dev/null ]; then
+	if [ "$expired_markers" != /dev/null ] && [ -z "$check_one" ]; then
 		if LC_ALL=C sort -zu -T "$scratch" -- "$expired_markers" > "$scratch/expired-markers-sorted" 2>/dev/null; then
 			expired_markers_sorted=1
 			if [ "$cleanup_run" = 1 ]; then
@@ -3777,13 +3777,15 @@ if [ -n "$check$check0" ]; then
 					case "$rest" in */*) rest=${rest#*/} ;; *) break ;; esac
 				done
 				while [ "$mdir" != /tmp ]; do
-					# Apply the marker walk's exclusions to the expiry diagnostic too.
-					if { [ ! -s "$scratch/nested-mounts" ] || ! grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; } &&
-						[ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] &&
-						! grep -Fzxq -- "$mdir" "$scratch/markers"; then
+					# Reuse the marker walk's expired list so --check never re-stats /tmp.
+					expired_rc=0
+					LC_ALL=C grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/expired-markers" || expired_rc=$?
+					if [ "$expired_rc" -eq 0 ]; then
 						mdir_shown=$(mask_controls "$mdir")
 						printf 'tmpcleaner: note: the .tmpcleaner-keep marker in %s expired under TMPCLEANER_MARKER_AGE\n' "$mdir_shown" >&2 || exit 2
 						break
+					elif [ "$expired_rc" -gt 1 ]; then
+						check_scratch_failed
 					fi
 					mdir=${mdir%/*}
 				done
