@@ -2680,8 +2680,17 @@ if [ "${1:-}" = --check-config ]; then
 	config_status=0
 	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create --dry-run - < "$scratch/config-probe" \
 		> "$scratch/config-errors" 2>&1 || config_status=$?
-	# Status 73 with no <stdin>:N: diagnostic is an unreadable path, not a parse failure.
-	if [ "$config_status" -eq 73 ] && ! grep -Eq '<stdin>:[0-9]+:' "$scratch/config-errors"; then
+	# Status 73 with no error-priority or unprefixed <stdin>:N: diagnostic is an unreadable path, not a parse failure.
+	if [ "$config_status" -eq 73 ] && LC_ALL=C gawk '
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+		match($0, /^<[0-9]+>/) {
+			pri = substr($0, 2, RLENGTH - 2) + 0
+			if (pri % 8 > 3) next
+			$0 = substr($0, RLENGTH + 1)
+		}
+		/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }
+		END { if (failed || parse_error) exit 1 }
+	' "$scratch/config-errors"; then
 		config_status=0
 	fi
 	if [ "$config_status" -ne 0 ]; then

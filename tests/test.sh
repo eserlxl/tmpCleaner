@@ -530,6 +530,7 @@ fi
 # Rule validation uses --create.
 case "\$*" in
 	"--create --dry-run -"|"--create -")
+		[ -z "\${KEEP_SHIM_ERR:-}" ] || printf '%s\n' "\$KEEP_SHIM_ERR" >&2
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
@@ -9914,7 +9915,7 @@ if [ "$cc_status" -ne 1 ] || [ -s "$cfg/cc.out" ] ||
 	echo 'FAIL: --check-config on systemd 255 must name the version it needs'
 	fail=1
 fi
-# Backend status 73 without a <stdin>:N: diagnostic is an unreadable path; any other failure is not.
+# Backend status 73 without an error-priority or unprefixed <stdin>:N: diagnostic is an unreadable path; any other failure is not.
 for cc_keep in 73 65; do
 	cc_status=0
 	KEEP_SHIM_STATUS=$cc_keep TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
@@ -9922,6 +9923,35 @@ for cc_keep in 73 65; do
 	cc_want=0; [ "$cc_keep" = 73 ] || cc_want=1
 	if [ "$cc_status" -ne "$cc_want" ] || [ -s "$cfg/cc.out" ]; then
 		echo "FAIL: --check-config must exit $cc_want on backend status $cc_keep without a rule diagnostic"
+		fail=1
+	fi
+done
+for cc_pri in 28 29; do
+	cc_notice=$(printf '<%s><stdin>:2: Duplicate line for path "%s", ignoring.\n<27>Failed to open directory "%s/secret": Permission denied' "$cc_pri" "$cc_root" "$cc_root")
+	cc_status=0
+	KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$cc_notice TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	if [ "$cc_status" -ne 0 ] || [ -s "$cfg/cc.out" ] || [ -s "$cfg/cc.err" ]; then
+		echo "FAIL: --check-config must accept status 73 with only non-error <stdin>:N: notices and permission denials (<$cc_pri>)"
+		fail=1
+	fi
+done
+cc_mixed_err=$(printf '<29><stdin>:1: Duplicate line for path "%s", ignoring.\n<27><stdin>:2: Invalid rule' "$cc_root")
+for cc_err_name in prefixed unprefixed mixed; do
+	case "$cc_err_name" in
+		prefixed) cc_err='<27><stdin>:2: Invalid rule'; cc_want_msg="tmpcleaner: cannot parse rule: x $cc_root/keep (Invalid rule)" ;;
+		unprefixed) cc_err='<stdin>:2: Invalid rule'; cc_want_msg="tmpcleaner: cannot parse rule: x $cc_root/keep" ;;
+		mixed) cc_err=$cc_mixed_err; cc_want_msg="tmpcleaner: cannot parse rule: x $cc_root/keep (Invalid rule)" ;;
+	esac
+	cc_status=0
+	KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$cc_err TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	if [ "$cc_status" -ne 1 ] || [ -s "$cfg/cc.out" ] ||
+		! grep -Fxq "$cc_want_msg" "$cfg/cc.err" ||
+		grep -Fq "tmpcleaner: cannot parse rule: d $cc_root " "$cfg/cc.err" ||
+		! grep -Fxq 'tmpcleaner: a rule failed to parse' "$cfg/cc.err" ||
+		! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+		echo "FAIL: --check-config must reject status 73 with an error <stdin>:N: diagnostic and name the rule ($cc_err_name)"
 		fail=1
 	fi
 done
