@@ -3216,6 +3216,19 @@ if [ "${1:-}" = --status ]; then
 		same_file_first=$resolved_path
 		resolve_path -e -- "$2" && [ "$resolved_path" = "$same_file_first" ]
 	}
+	# Succeed when every service EnvironmentFile= entry matches --env-file.
+	env_files_checked() {
+		[ -n "$unit_env_files" ] || return 0
+		[ -n "$env_file" ] || return 1
+		while IFS= read -r status_env_path; do
+			if [ -z "$status_env_path" ] || ! same_file "$status_env_path" "$env_file"; then
+				return 1
+			fi
+		done <<EOF
+$unit_env_paths
+EOF
+		return 0
+	}
 	# Save the properties $2 of unit $1; fail when systemctl or its bus is unavailable.
 	show_unit() {
 		LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$2" -- "$1" > "$scratch/show-$1" 2>/dev/null
@@ -3224,7 +3237,7 @@ if [ "${1:-}" = --status ]; then
 	# its state in unit_state. Multi-valued properties keep one value per line.
 	load_unit() {
 		unit_load='' unit_file='' unit_active='' unit_sub='' unit_last='' unit_next='' unit_next_boot=''
-		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files=''
+		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files='' unit_env_paths=''
 		unit_result='' unit_status='' unit_exit_time=''
 		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
 			unit_value=${unit_line#*=}
@@ -3240,7 +3253,17 @@ if [ "${1:-}" = --status ]; then
 				DropInPaths=*) unit_dropins=$unit_value ;;
 				ExecStart=*) unit_exec=${unit_exec:+$unit_exec$nl}$unit_value ;;
 				Environment=*) unit_env=$unit_value ;;
-				EnvironmentFiles=*) unit_env_files=${unit_env_files:+$unit_env_files, }$unit_value ;;
+				EnvironmentFiles=*)
+					if [ -n "$unit_value" ]; then
+						unit_env_path=${unit_value%' (ignore_errors='*')'}
+						if [ -z "$unit_env_files" ]; then
+							unit_env_files=$unit_value
+							unit_env_paths=$unit_env_path
+						else
+							unit_env_files="$unit_env_files, $unit_value"
+							unit_env_paths="$unit_env_paths$nl$unit_env_path"
+						fi
+					fi ;;
 				Result=*) unit_result=$unit_value ;;
 				ExecMainStatus=*) unit_status=$unit_value ;;
 				ExecMainExitTimestamp=*) unit_exit_time=$unit_value ;;
@@ -3379,7 +3402,7 @@ EOF
 		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
 	elif [ -n "$status_file_preview" ]; then
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"
-	elif [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then
+	elif ! env_files_checked; then
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
 	else
 		status_line rehearsal off

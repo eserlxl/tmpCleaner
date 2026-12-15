@@ -11325,6 +11325,43 @@ if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Rehearsal is off only when --env-file matches every listed EnvironmentFile=; a
+# mismatched --env-file or any additional EnvironmentFile= keeps it unknown.
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/st.env"
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/st-other.env"
+ln -s "$cfg/st.env" "$cfg/st-link.env"
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must report rehearsal off when --env-file matches the sole non-preview EnvironmentFile='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-link.env (ignore_errors=yes)"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must report rehearsal off when --env-file resolves to the same file as EnvironmentFile='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)"
+st_run "--env-file=$cfg/st-other.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown when --env-file does not match the service EnvironmentFile='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'EnvironmentFiles=%s/st.env (ignore_errors=no)\nEnvironmentFiles=%s/st-other.env (ignore_errors=yes)' "$cfg" "$cfg")"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has "service environment files: $cfg/st.env (ignore_errors=no), $cfg/st-other.env (ignore_errors=yes)" \
+		'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown when multiple service EnvironmentFile= entries exist'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # An invalid configuration fails the report but leaves the rest of it.
 st_units "$cfg/st-bin/tmpcleaner"
 for st_bad in "TMPCLEANER_CONF=$cfg/st-missing.conf" 'TMPCLEANER_AGE=6 hours'; do
@@ -11376,7 +11413,7 @@ for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "-
 	fi
 done
 rm -rf "$st_root" "$cfg/st-bin" "$cfg/st-units" "$cfg/st.conf" "$cfg/st.cat" "$cfg/st.df" "$cfg/st.env" \
-	"$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"
+	"$cfg/st-other.env" "$cfg/st-link.env" "$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"
 # --env-file=FILE safely loads unset TMPCLEANER_* variables without shell evaluation,
 # validates them through the existing validators, respects caller-env precedence, and fails closed.
 ef_root=$(mktemp -d "$dir/env-file.XXXXXX")
