@@ -27,7 +27,8 @@ preview_root=
 rt_dir=
 private_tmp_top=
 tie_tops=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" $tie_tops' EXIT
+tmpdir_link=
+trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -1657,6 +1658,45 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 		fi
 	fi
 done
+# Lexical scope must reject /tmp root and /tmp escape paths before stat() or symlink resolution.
+mkdir -p "$tmpdir_root/job/sub"
+tmpdir_link=$dir-tmpdir-link
+ln -s "$tmpdir_root/job/sub" "$tmpdir_link"
+for tmpdir_value in /tmp/. "$tmpdir_link/.." /tmp/../etc/sub; do
+	touch "$tmpdir_root/job/f"
+	old "$tmpdir_root/job/f"
+	(cd / && TMPDIR=$tmpdir_value exec sleep infinity) </dev/null >/dev/null 2>&1 &
+	tmpdir_pid=$!
+	pids="$pids $tmpdir_pid"
+	waited=0
+	until TMPDIR_TEST_VALUE=$tmpdir_value LC_ALL=C gawk '
+		BEGIN { RS = "\0" }
+		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
+		END { exit !found }
+	' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
+		if [ "$waited" -ge 100 ]; then
+			echo 'FAIL: timed out waiting for lexical-scope TMPDIR holder'
+			exit 1
+		fi
+		waited=$((waited + 1))
+		sleep 0.01
+	done
+	rm -f "$cfg/tmpdir.stat"
+	if ! STAT_SHIM_VERIFY_LOG=$cfg/tmpdir.stat TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf \
+		sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
+		LC_ALL=C grep -Fzxq -e /tmp -e "$tmpdir_root/job" "$cfg/tmpdir.inuse-protected" ||
+		! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" ||
+		[ -e "$tmpdir_root/job/f" ] ||
+		{ [ -s "$cfg/tmpdir.stat" ] && LC_ALL=C grep -Fzq "/proc/$tmpdir_pid/" "$cfg/tmpdir.stat"; }; then
+		echo 'FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates'
+		fail=1
+	fi
+	kill "$tmpdir_pid"
+	wait "$tmpdir_pid" 2>/dev/null || :
+	pids=${pids%" $tmpdir_pid"}
+done
+rm -rf "$tmpdir_root/job/sub" "$tmpdir_link" "$cfg/tmpdir.stat"
+tmpdir_link=
 # Each holder queues its own TMPDIR, so 201 holders cross the 200-path verify()
 # batch, and every batch must protect its directory.
 tmpdir_saved_pids=$pids

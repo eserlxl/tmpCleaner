@@ -135,6 +135,7 @@ socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the
 socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 
 socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
 zombie-leader-worker-count	threads[1] > workers[pid] + 1	threads[1] > workers[pid] + 2	FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers
+tmpdir-lexical-scope	if (depth > 1 && components[1] == "tmp") {	if (1) {	FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates
 EOF
 }
 
