@@ -144,7 +144,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 
 - `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it unless `TMPCLEANER_CONF_D` is set).
 - `TMPCLEANER_CONF_D`: Path to the drop-in directory holding `*.conf` files read after the main file in `C`-locale byte order (unset or empty: `$TMPCLEANER_CONF.d`, which may be absent). When non-empty, the directory must exist as a readable, searchable directory; a missing path, dangling symlink, non-directory, or unreadable directory stops every mode before cleaning.
-- `TMPCLEANER_AGE`: Override duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`).
+- `TMPCLEANER_AGE`: Override finite durations on `d` and `D` rules (any modifier) (e.g. `6h`, `30m`).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
 - `TMPCLEANER_MARKER_DEPTH`: Deepest directory level below `/tmp` whose `.tmpcleaner-keep` marker keeps it (`2` to `5`; unset or empty: `2`, so `/tmp/<a>` and `/tmp/<a>/<b>`). Other values stop before cleaning.
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
@@ -152,7 +152,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`; unset or empty keeps normal cleanup. Other values stop before cleaning.
 - `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
-- `TMPCLEANER_FULL_AGE`: Age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
+- `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
 - `TMPCLEANER_TOP_DEPTH`: Set to `1`-`5` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the first that many path components below `/tmp`, so a job-root rule such as `d /tmp/jobs 1d` shows each job instead of one `/tmp/jobs` line (unset or empty: `1`, the top-level entry; `--suggest-exclusions` keeps its cleanup-root grouping; any other value stops before cleaning).
@@ -206,14 +206,19 @@ When ready, remove the `Environment=TMPCLEANER_PREVIEW=1` line using
 
 ## Override the age
 
-Set `TMPCLEANER_AGE` to override the duration on every aged `d` and `D` rule (any modifier) (e.g. `6h`, `30m`) while keeping
-its age-by letters and the config unchanged. Use a non-negative integer with
+Set `TMPCLEANER_AGE` to override the finite duration on `d` and `D` rules
+(any modifier) (e.g. `6h`, `30m`) while keeping any `~` prefix, age-by letters,
+and the config unchanged. Use a non-negative integer with
 an optional unit: `us`, `ms`, `s`, `m`, `min`, `h`, `d`, or `w` (seconds when
 omitted), below 9×10¹⁸ microseconds (about 285,000 years, at most
 `14880952w`), so systemd-tmpfiles can represent it. An empty or invalid value
 stops the run before cleaning; when unset,
 the configured ages apply.
-`d` and `D` rules without an age (`-` or omitted) are left as they are.
+Only finite `d` and `D` durations are overridden: `d` and `D` rules with an
+unset age (`-` or omitted), an `infinity` age (e.g. `infinity`, `mM:infinity`,
+`~mM:infinity`), or an invalid age are left untouched so non-cleaning rules
+remain uncleaned and `systemd-tmpfiles` and `--check-config` still reject
+invalid ages.
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 
@@ -416,7 +421,8 @@ larger of the block percentage and the inode percentage, so a `/tmp` that runs
 out of inodes while block usage stays low still triggers pressure mode. `df`
 prints `-` in a column it cannot compute: for inodes on a filesystem without
 inode accounting (such as btrfs), and for blocks on a `/tmp` with no size limit
-(such as an unlimited tmpfs or ramfs). A `-` in either column counts as 0. At or above the threshold, it overrides the duration of every aged `d` and `D` rule,
+(such as an unlimited tmpfs or ramfs). A `-` in either column counts as 0. At
+or above the threshold, it overrides finite durations on `d` and `D` rules,
 including `TMPCLEANER_AGE`, and reports
 `tmpcleaner: /tmp is N% full (blocks B%, inodes I%), using age X` on stderr.
 Below the threshold, the configured age or `TMPCLEANER_AGE` applies; preview
@@ -438,11 +444,14 @@ mode that reads `/tmp` usage, and nothing is removed. `-h`/`--help` and
 `--check-config` never run `df`; `--check-config` only validates both pressure
 variables.
 
-**The pressure age replaces the duration of every aged `d` and `D` rule**, so
+**The pressure age replaces only finite durations on `d` and `D` rules**, so
 the files those rules clean (all of `/tmp` under the shipped rule) can be
-deleted sooner and recent temporary work with them. Rules of other types keep
-their own ages: `x` and `X` rules with an age, and `e`, `v`, `q`, `Q` and `C`
-rules. In-use protection and configured exclusions still apply.
+deleted sooner and recent temporary work with them. Unset (`-` or omitted),
+`infinity` (e.g. `infinity`, `mM:infinity`, `~mM:infinity`), and invalid `d` and
+`D` ages are left untouched so non-cleaning rules remain uncleaned and
+`systemd-tmpfiles` and `--check-config` still reject invalid ages. Rules of other
+types keep their own ages: `x` and `X` rules with an age, and `e`, `v`, `q`, `Q`
+and `C` rules. In-use protection and configured exclusions still apply.
 
 ## List removed paths
 
