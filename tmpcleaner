@@ -3009,7 +3009,7 @@ report_parse_errors() {
 				mapped = 1
 			}
 		}
-		END { if (!mapped) for (i = 1; i <= count; i++) print diagnostics[i] }
+		END { if (!mapped) for (i = 1; i <= count; i++) print masked(diagnostics[i]) }
 	' "$1" "$2" "$3" >&2 || cat "$3" >&2
 }
 
@@ -3026,6 +3026,22 @@ probe_without_parse_errors() {
 		/<stdin>:[0-9]+:/ { parse_error = 1; exit 1 }
 		END { if (failed || parse_error) exit 1 }
 	' "$1"
+}
+
+# Probe $1 with console-prefixed systemd-tmpfiles --create for rule kind $2;
+# when $3 is 1, status 73 without a parse error is an unreadable path.
+probe_rules() {
+	probe_in=$1 probe_kind=$2 probe_allow_73=$3; shift 3
+	probe_status=0
+	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create "$@" - < "$probe_in" \
+		> "$scratch/probe-errors" 2>&1 || probe_status=$?
+	tmpfiles_log_target=console
+	if [ "$probe_status" -eq 0 ] ||
+		{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ] && probe_without_parse_errors "$scratch/probe-errors"; }; then
+		return 0
+	fi
+	report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/probe-errors" "$probe_kind"
+	return 1
 }
 
 generate_rules() {
@@ -3049,7 +3065,8 @@ generate_rules() {
 	}
 	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" "${1:-}" || protection_failed
 	set --
-	[ "$tmpfiles_version" -lt 256 ] || set -- --dry-run
+	keep_allow_73=1
+	[ "$tmpfiles_version" -lt 256 ] || { set -- --dry-run; keep_allow_73=0; }
 	# Keep the original configured x/X lines for --check and probe all x/X fields
 	# without --prefix; blank lines preserve line numbers, and live --create uses x for X (0x58).
 	KEEP_RULES=$scratch/keep-rules LC_ALL=C gawk -v dry_run="$#" "$tmpfiles_fields_awk"'
@@ -3065,17 +3082,7 @@ generate_rules() {
 		}
 		END { if (close(keep_rules) != 0 || fflush() != 0) exit 1 }
 	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || protection_failed
-	keep_status=0
-	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create "$@" - < "$scratch/keep-probe" \
-		> "$scratch/keep-errors" 2>&1 || keep_status=$?
-	tmpfiles_log_target=console
-	# Without --dry-run an unprivileged probe cannot open root-only directories:
-	# status 73 with no error-priority or unprefixed <stdin>:N: diagnostic is that, not a parse failure.
-	if [ "$#" -eq 0 ] && [ "$keep_status" -eq 73 ] && probe_without_parse_errors "$scratch/keep-errors"; then
-		keep_status=0
-	fi
-	if [ "$keep_status" -ne 0 ]; then
-		report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/keep-errors" 'exclusion rule'
+	if ! probe_rules "$scratch/keep-probe" 'exclusion rule' "$keep_allow_73" "$@"; then
 		echo "${err_tag}tmpcleaner: an exclusion rule failed to parse; nothing was removed" >&2
 		exit "$errstatus"
 	fi
@@ -3102,15 +3109,7 @@ if [ "${1:-}" = --check-config ]; then
 	# Parse every rule, not only the exclusions: --create --dry-run validates types,
 	# paths, modes, users, groups and ages without creating or adjusting anything.
 	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe" || config_check_failed
-	config_status=0
-	tmpfiles_log_target=console-prefixed parsed_tmpfiles --create --dry-run - < "$scratch/config-probe" \
-		> "$scratch/config-errors" 2>&1 || config_status=$?
-	# Status 73 with no error-priority or unprefixed <stdin>:N: diagnostic is an unreadable path, not a parse failure.
-	if [ "$config_status" -eq 73 ] && probe_without_parse_errors "$scratch/config-errors"; then
-		config_status=0
-	fi
-	if [ "$config_status" -ne 0 ]; then
-		report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/config-errors" rule
+	if ! probe_rules "$scratch/config-probe" rule 1 --dry-run; then
 		echo "${err_tag}tmpcleaner: a rule failed to parse" >&2
 		config_check_failed
 	fi

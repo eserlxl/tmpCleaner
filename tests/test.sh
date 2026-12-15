@@ -10335,6 +10335,18 @@ for field_err_name in prefixed unprefixed mixed; do
 		fail=1
 	fi
 done
+# Unmapped backend diagnostics must also mask control bytes as ? when printed as fallback.
+field_unmapped_err=$(printf '<27>Unmapped\033[2J\tfailure\r\177')
+status=0
+KEEP_SHIM_STATUS=65 KEEP_SHIM_ERR=$field_unmapped_err TMPCLEANER_CONF=$cfg/field.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/field.out" 2> "$cfg/field.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/field.out" ] ||
+	! grep -Fxq 'Unmapped?[2J?failure??' "$cfg/field.err" ||
+	! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/field.err" ||
+	[ -n "$(tr -d '\n' < "$cfg/field.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: unmapped exclusion parse diagnostics must mask control bytes as ?'
+	fail=1
+fi
 rm -rf "$field_root" "$cfg/field.conf" "$cfg/field.conf.d" "$cfg/field.out" "$cfg/field.err" "$cfg/field.probe" "$cfg/field.clean"
 # --check-config validates every rule, drop-in, setting and filter without root, the
 # in-use scan, the marker walk, /tmp usage or a preview, and records no metrics or JSON.
@@ -10486,6 +10498,19 @@ for cc_err_name in prefixed unprefixed mixed; do
 		fail=1
 	fi
 done
+cc_unmapped_err=$(printf '<29><stdin>:1: Duplicate line for path "%s", ignoring.\n<27><stdin>:999: Unmapped\033[2J\tfailure\r\177' "$cc_root")
+cc_status=0
+KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$cc_unmapped_err TMPCLEANER_CONF=$cfg/cc.conf sh "$here/tmpcleaner" --check-config \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || [ -s "$cfg/cc.out" ] ||
+	! grep -Fxq '<stdin>:999: Unmapped?[2J?failure??' "$cfg/cc.err" ||
+	grep -Fq 'Duplicate line' "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: a rule failed to parse' "$cfg/cc.err" ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err" ||
+	[ -n "$(tr -d '\n' < "$cfg/cc.err" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --check-config must mask control bytes in unmapped backend parse diagnostics'
+	fail=1
+fi
 # TMPCLEANER_CONF_D lets --check-config validate a staged main config against a live drop-in
 # directory (catching cross-file conflicts such as d vs X-glob narrowing) or a candidate drop-in
 # directory against an existing main config without building a synthetic *.conf.d tree.
