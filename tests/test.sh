@@ -10604,6 +10604,43 @@ if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$c
 	sed 's/^/  /' "$cfg/cc.err"
 	fail=1
 fi
+# Staged drop-in paths with backslash+octal digits and embedded newlines must round-trip through dropins().
+cc_di_bs_ok="$cfg"'/cc-di-bs\012-ok.tmp'
+cc_di_bs_bad="$cfg"'/cc-di-bs\012-bad.tmp'
+cc_di_nl_ok=$(printf '%s/cc-di-nl\nok.tmp' "$cfg")
+cc_di_nl_bad=$(printf '%s/cc-di-nl\nbad.tmp' "$cfg")
+printf 'x %s/keep\n' "$cc_root" > "$cc_di_bs_ok"
+printf 'd %s/bs-bad - - - bogusage\n' "$cc_root" > "$cc_di_bs_bad"
+printf 'x %s/keep\n' "$cc_root" > "$cc_di_nl_ok"
+printf 'd %s/nl-bad - - - bogusage\n' "$cc_root" > "$cc_di_nl_bad"
+cc_di_run "--drop-in=$cc_di_bs_ok" "--drop-in=50-bs.conf=$cc_di_bs_ok"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must round-trip staged paths containing backslashes and octal digits'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_di_run "--drop-in=$cc_di_nl_ok" "--drop-in=60-nl.conf=$cc_di_nl_ok"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config --drop-in must round-trip staged paths containing embedded newlines'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+for cc_di_esc_case in bs-named bs-append nl-named nl-append; do
+	case "$cc_di_esc_case" in
+		bs-named) cc_di_esc_opt="--drop-in=50-bs-bad.conf=$cc_di_bs_bad"; cc_di_esc_rule="d $cc_root/bs-bad - - - bogusage" ;;
+		bs-append) cc_di_esc_opt="--drop-in=$cc_di_bs_bad"; cc_di_esc_rule="d $cc_root/bs-bad - - - bogusage" ;;
+		nl-named) cc_di_esc_opt="--drop-in=60-nl-bad.conf=$cc_di_nl_bad"; cc_di_esc_rule="d $cc_root/nl-bad - - - bogusage" ;;
+		nl-append) cc_di_esc_opt="--drop-in=$cc_di_nl_bad"; cc_di_esc_rule="d $cc_root/nl-bad - - - bogusage" ;;
+	esac
+	cc_di_run "$cc_di_esc_opt"
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fq "tmpcleaner: cannot parse rule: $cc_di_esc_rule (" "$cfg/cc.err" ||
+		! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/cc.err"; then
+		echo "FAIL: --check-config --drop-in must read and reject an invalid rule from a backslash/newline staged path ($cc_di_esc_case)"
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
 # Replacing an existing conflicting drop-in slot resolves the conflict; replacing a *.conf subdir works too.
 cc_di_conf=$cfg/cc-di.conf cc_di_env="TMPCLEANER_CONF_D=$cfg/cc-di.d"
 cc_di_run
@@ -10814,7 +10851,8 @@ for cc_di_mode in clean --dry-run --prefix=/tmp --print-rules --print-removable0
 done
 rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" \
 	"$cfg/cc-di.conf" "$cfg/cc-di-nodir.conf" "$cfg/cc-di.d" "$cfg/cc-di-cache.d" \
-	"$cfg/cc-di=ok 1.tmp" "$cfg/cc-di-unaged.tmp" "$cfg/cc-di-aged.tmp" "$cfg/cc-di-xglob.tmp" \
+	"$cfg/cc-di=ok 1.tmp" "$cc_di_bs_ok" "$cc_di_bs_bad" "$cc_di_nl_ok" "$cc_di_nl_bad" \
+	"$cfg/cc-di-unaged.tmp" "$cfg/cc-di-aged.tmp" "$cfg/cc-di-xglob.tmp" \
 	"$cfg/cc-di-bad.tmp" "$cfg/cc-di-outside.tmp" "$cfg/cc-di-dangling.tmp" "$cfg/cc-di-fifo.tmp" \
 	"$cfg/cc-di-unreadable.tmp" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" \
 	"$cfg/cc.prom" "$cfg/cc.mountinfo"
@@ -16225,6 +16263,37 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/from-package/f"
 	echo 'FAIL: --check --with-sources must name the package file that holds the keeping rule'
 	fail=1
 fi
+# Under TMPCLEANER_AGE, --check --with-sources must report the rewritten d/D cleanup rule
+# aligned with its original source file for both would-be-removed and not-old-enough paths.
+age_src_dropin=$cfg/rulekeep.conf.d/70-age-override.conf
+mkdir -p "$dir/rulekeep/age-dropin"
+printf 'stale\n' > "$dir/rulekeep/age-stale"
+printf 'stale\n' > "$dir/rulekeep/age-dropin/stale"
+printf 'fresh\n' > "$dir/rulekeep/age-dropin/fresh"
+touch -d '3 hours ago' "$dir/rulekeep/age-stale" "$dir/rulekeep/age-dropin/stale"
+printf '# rewritten drop-in D rule\nD %s/rulekeep/age-dropin - - - amM:12h\n' "$dir" > "$age_src_dropin"
+for age_src_case in \
+	"0|would be removed: $dir/rulekeep/age-stale|$dir/rulekeep/age-stale|$(printf 'tmpcleaner: cleanup rule: d %s/rulekeep - - - amM:2h\ntmpcleaner: rule source: %s/rulekeep.conf' "$dir" "$cfg")|removed main d rule" \
+	"1|kept: $dir/rulekeep/new|$dir/rulekeep/new|$(printf 'tmpcleaner: not old enough, or kept by a configuration rule\ntmpcleaner: cleanup rule: d %s/rulekeep - - - amM:2h\ntmpcleaner: rule source: %s/rulekeep.conf' "$dir" "$cfg")|not-old-enough main d rule" \
+	"0|would be removed: $dir/rulekeep/age-dropin/stale|$dir/rulekeep/age-dropin/stale|$(printf 'tmpcleaner: cleanup rule: D %s/rulekeep/age-dropin - - - amM:2h\ntmpcleaner: rule source: %s' "$dir" "$age_src_dropin")|removed drop-in D rule" \
+	"1|kept: $dir/rulekeep/age-dropin/fresh|$dir/rulekeep/age-dropin/fresh|$(printf 'tmpcleaner: not old enough, or kept by a configuration rule\ntmpcleaner: cleanup rule: D %s/rulekeep/age-dropin - - - amM:2h\ntmpcleaner: rule source: %s' "$dir" "$age_src_dropin")|not-old-enough drop-in D rule"; do
+	age_src_want_status=${age_src_case%%|*}
+	age_src_rest=${age_src_case#*|}
+	age_src_want_out=${age_src_rest%%|*}
+	age_src_rest=${age_src_rest#*|}
+	age_src_target=${age_src_rest%%|*}
+	age_src_rest=${age_src_rest#*|}
+	age_src_want_err=${age_src_rest%|*}
+	age_src_what=${age_src_rest##*|}
+	status=0
+	check_out=$(TMPCLEANER_AGE=2h TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$age_src_target" --with-sources 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne "$age_src_want_status" ] || [ "$check_out" != "$age_src_want_out" ] ||
+		[ "$(cat "$cfg/check.err")" != "$age_src_want_err" ]; then
+		echo "FAIL: --check --with-sources under TMPCLEANER_AGE must attribute rewritten rule and source ($age_src_what)"
+		fail=1
+	fi
+done
+rm -rf "$dir/rulekeep/age-stale" "$dir/rulekeep/age-dropin" "$age_src_dropin"
 printf 'x %s/rulekeep/*\n' "$dir" > "$overlap"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/new" --with-sources 2>"$cfg/check.err") || status=$?

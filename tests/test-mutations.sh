@@ -96,6 +96,8 @@ env-file-preview-cleanup-gate	elif [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_ru
 rule-age-infinity-unset	|| infinite_age(age)) ? "" : age	) ? "" : age	FAIL: explicit infinity-aged X under abcmBCM:12h must refuse before walking on systemd 261
 rule-age-infinity-selector	return age ~ /^~?([abcmABCM]+:)?[ \t]*infinity[ \t]*$/	return age ~ /^infinity$/	FAIL: explicit mM:infinity-aged X under abcmBCM:12h must refuse before walking on systemd 261
 owner-state-infinity-unaged	&& f[6] != "-" && !infinite_age(f[6])) ? 1 : 0)	&& f[6] != "-") ? 1 : 0)	FAIL: first-wins unaged strict-ancestor duplicate d (infinity) must allow narrowing X glob
+drop-in-escape-backslash	gsub(/\\/, "\\\\&", p)	gsub(/\\/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing backslashes and octal digits
+drop-in-escape-newline	gsub(/\n/, "\\n", p)	gsub(/\n/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing embedded newlines
 EOF
 }
 
