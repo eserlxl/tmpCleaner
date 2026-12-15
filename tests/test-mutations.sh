@@ -128,6 +128,13 @@ check-config-skip-df	if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FU
 pressure-block-dash-zero	[ "$block_use" != - ] || block_use=0	:	FAIL: '-' blocks and '-' inodes should count as 0 and keep the configured age
 pressure-inode-precedence	[ "$inode_use" -le "$usage" ] || usage=$inode_use	:	FAIL: pressure mode should switch to 30m for df line ' 50%   95%'
 pressure-threshold-ge	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then	if [ "$usage" -gt "$TMPCLEANER_FULL_PERCENT" ]; then	FAIL: pressure mode should switch to 30m for df line ' 90%     -'
+check-visibility-strict-refusal	if (ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1	if (0 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
+check-visibility-partial-report	print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" task ")" > "/dev/stderr"	print "" > "/dev/stderr"	FAIL: a denied live worker must report partial visibility (fd-denied, complete=1)
+socket-relative-fallback	} else keep_sockets = 1	} else keep_sockets = 0	FAIL: cannot reach the relative listener at 
+socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the relative listener at 
+socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 
+socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
+zombie-leader-worker-count	threads[1] > workers[pid] + 1	threads[1] > workers[pid] + 2	FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers
 EOF
 }
 
