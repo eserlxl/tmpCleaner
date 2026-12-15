@@ -452,10 +452,20 @@ case "${1:-}" in
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
 
+# The mode that previews through systemd-tmpfiles --dry-run (--clean, or
+# --create for --check-config), which needs systemd 256; probe_backend
+# refuses it on an older backend.
+if [ -n "$check_one$check0" ]; then
+	dry_run_mode=$check_mode
+elif [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then
+	dry_run_mode=--dry-run
+else
+	case "${1:-}" in
+		--print-removable0|--suggest-exclusions|--check-config) dry_run_mode=$1 ;;
+	esac
+fi
+
 if [ -n "$env_file" ]; then
-	if [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then
-		dry_run_mode=--dry-run
-	fi
 	if [ ! -f "$env_file" ] || [ ! -r "$env_file" ]; then
 		printf '%s\n' "${err_tag}tmpcleaner: --env-file requires a readable regular file: $(mask_controls "$env_file")" >&2
 		exit "$errstatus"
@@ -576,27 +586,13 @@ if [ -n "$env_file" ]; then
 $env_entries
 EOF
 	fi
-	if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; then
-		previewing=1
-	fi
 fi
 
 if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
+	previewing=1 dry_run_mode=--dry-run
 	set -- "$@" --dry-run
 	has_dry_run=1
 	echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
-fi
-# The mode that previews through systemd-tmpfiles --dry-run (--clean, or
-# --create for --check-config), which needs systemd 256; probe_backend
-# refuses it on an older backend.
-dry_run_mode=
-if [ -n "$check_one$check0" ]; then
-	dry_run_mode=$check_mode
-else
-	case "${1:-}" in
-		--print-removable0|--suggest-exclusions|--check-config) dry_run_mode=$1 ;;
-		*) [ -z "$has_dry_run" ] || dry_run_mode=--dry-run ;;
-	esac
 fi
 
 case "${TMPCLEANER_METRICS:-}" in
