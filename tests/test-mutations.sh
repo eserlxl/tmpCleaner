@@ -124,6 +124,10 @@ check-keep-rule-x-ancestor	if (type ~ /^X/ && p != target) {	if (0 && type ~ /^X
 check-x-ancestor-record	print i > ENVIRON["ANCESTOR_X"]	0	FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers
 check-nested-mount-precedence	'tmpcleaner: kept by an explicit --exclude-from0 entry') ;;	'tmpcleaner: kept by an explicit --exclude-from0 entry'|[0-9]*|desc-excluded*) ;;	FAIL: --check must keep nested_root precedence over configuration rules
 check-desc-excluded-counterfactual	desc-excluded*)	desc-excluded-disabled*)	FAIL: --check must not blame an earlier-sorted existing descendant --exclude-prefix when a young entry keeps the directory
+check-config-skip-df	if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then	if false; then	FAIL: --check-config must accept a valid configuration with drop-ins silently and without scans (pressure)
+pressure-block-dash-zero	[ "$block_use" != - ] || block_use=0	:	FAIL: '-' blocks and '-' inodes should count as 0 and keep the configured age
+pressure-inode-precedence	[ "$inode_use" -le "$usage" ] || usage=$inode_use	:	FAIL: pressure mode should switch to 30m for df line ' 50%   95%'
+pressure-threshold-ge	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then	if [ "$usage" -gt "$TMPCLEANER_FULL_PERCENT" ]; then	FAIL: pressure mode should switch to 30m for df line ' 90%     -'
 EOF
 }
 
