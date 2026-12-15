@@ -7,7 +7,8 @@
 # --dry-run previews cleanup. --exclude-prefix=PATH adds an exclusion for an
 # absolute PATH and everything below it, and --exclude-from0=FILE adds one for
 # every NUL-terminated path in FILE. --check-config validates the configuration
-# without the in-use scan or any /tmp walk.
+# without the in-use scan, marker walk or cleanup preview (aged x/X globs still
+# enumerate matched /tmp directories).
 set -eu
 failure=config
 
@@ -180,13 +181,15 @@ Options:
                    holds-mount or other; --check0 only)
                    Exit 0 if all removed, 1 if any kept, 2 for an error
   --check-config   Validate the configuration, drop-ins, imported exclusions,
-                   TMPCLEANER_* settings and every rule's syntax and scope
-                   without the in-use scan or any /tmp walk, print nothing
-                   on success and exit; accepts trailing --prefix=PATH,
-                   --exclude-prefix=PATH, --exclude-from0=FILE filters,
-                   --env-file=FILE and repeatable --drop-in=[NAME=]FILE
-                   (--check-config only; appends FILE, or replaces/inserts
-                   at *.conf NAME in C-locale order)
+                   TMPCLEANER_* settings and every rule's syntax and scope,
+                   skipping the in-use scan, marker walk and cleanup preview
+                   (aged x/X globs still enumerate matched /tmp directories),
+                   print nothing on success and exit;
+                   accepts trailing --prefix=PATH, --exclude-prefix=PATH,
+                   --exclude-from0=FILE filters, --env-file=FILE and
+                   repeatable --drop-in=[NAME=]FILE (--check-config only;
+                   appends FILE, or replaces/inserts at *.conf NAME in
+                   C-locale order)
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):

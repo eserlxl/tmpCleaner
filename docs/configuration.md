@@ -58,13 +58,15 @@ Puppet `file` resource, use
 service environment file without shell sourcing, pass `--env-file=FILE` (for
 example, Ansible `validate: 'tmpcleaner --check-config --env-file=%s'` or
 Puppet `validate_cmd => 'tmpcleaner --check-config --env-file=%'`).
-It needs no root and runs
-neither the in-use scan nor any `/tmp` walk. Unlike `--print-rules`, which
-parses only `x`/`X` lines, it passes every rule to `systemd-tmpfiles`, so an
-invalid age, mode, user or type on a `d`, `e` or `R` line fails too. It exits
-`0` with empty stdout when the configuration, drop-ins, `TMPCLEANER_*` values
-and every rule are valid, `1` naming the offending rule, file or setting, and
-`2` on unsupported arguments. See [the CLI reference](cli-reference.md#options).
+It needs no root and skips the in-use scan, the `.tmpcleaner-keep` marker walk
+and any cleanup preview, except that aged `x` and `X` globs still enumerate the
+`/tmp` directories they match (failing if a matched directory is unreadable), as
+in every mode. Unlike `--print-rules`, which parses only `x`/`X` lines, it
+passes every rule to `systemd-tmpfiles`, so an invalid age, mode, user or type
+on a `d`, `e` or `R` line fails too. It exits `0` with empty stdout when the
+configuration, drop-ins, `TMPCLEANER_*` values and every rule are valid, `1`
+naming the offending rule, file or setting, and `2` on unsupported arguments.
+See [the CLI reference](cli-reference.md#options).
 
 Use lowercase `x` to keep a directory and its contents during a parent cleanup
 walk. With the age omitted or set to `-`, this recursive exclusion may also name
