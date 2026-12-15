@@ -151,7 +151,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_MARKER_DEPTH`: Deepest directory level below `/tmp` whose `.tmpcleaner-keep` marker keeps it (`2` to `5`; unset or empty: `2`, so `/tmp/<a>` and `/tmp/<a>/<b>`). Other values stop before cleaning.
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
-- `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`; unset or empty keeps normal cleanup. Other values stop before cleaning.
+- `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
 - `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
 - `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
@@ -159,7 +159,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
 - `TMPCLEANER_TOP_DEPTH`: Set to `1`-`5` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the first that many path components below `/tmp`, so a job-root rule such as `d /tmp/jobs 1d` shows each job instead of one `/tmp/jobs` line (unset or empty: `1`, the top-level entry; `--suggest-exclusions` keeps its cleanup-root grouping; any other value stops before cleaning).
 - `TMPCLEANER_TOP_GROUP`: Set to `owner` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the user that owned each entry, as `N owned by USER` lines, to see whose files a run reclaims on a shared host (unset, empty or `path`: group by path; under `owner`, `TMPCLEANER_TOP_DEPTH` is ignored; `--suggest-exclusions` is unaffected; any other value stops before cleaning).
-- `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run, or one JSON preview record per `--dry-run` or `TMPCLEANER_PREVIEW=1` run (unset or empty: usual prose; any other value stops before cleaning).
+- `TMPCLEANER_SUMMARY`: Set to `json` for one JSON completion record on stderr per real run, or one JSON preview record per `--dry-run`, `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` run (unset or empty: usual prose; any other value stops before cleaning).
 - `TMPCLEANER_METRICS`: Absolute path of a `*.prom` file for the `node_exporter` textfile collector (real runs only).
 
 A configuration file other than the installed one can be previewed with
@@ -177,8 +177,14 @@ To watch scheduled runs before allowing deletion, run
 
 ```ini
 [Service]
-Environment=TMPCLEANER_PREVIEW=1
+Environment=TMPCLEANER_PREVIEW=summary
 ```
+
+Use `TMPCLEANER_PREVIEW=summary` to keep multi-day journal output compact on
+busy `/tmp` trees: each run logs a preview notice, any backend warnings or
+errors, the would-remove counts, and the top-10 breakdown without per-path
+`Would remove`/`Would restore` lines. Use `Environment=TMPCLEANER_PREVIEW=1`
+instead when you want every per-path `Would remove` line in the journal.
 
 Reload the unit and enable the timer:
 
@@ -190,19 +196,19 @@ journalctl -u tmpcleaner
 
 Preview runs use `systemd-tmpfiles --dry-run`, so they need systemd >= 256.
 
-Read the journal for a few days to see what each run would remove. Each run
-prints a preview notice and the usual `--dry-run` paths and counts, without
-removing anything or writing metrics. With `TMPCLEANER_SUMMARY=json`, it also
-emits one JSON preview record (`"tmpcleaner":"preview"`) carrying the
+Read the journal for a few days to see what each run would remove. Neither
+mode removes anything or writes metrics. With `TMPCLEANER_SUMMARY=json`, both
+emit one JSON preview record (`"tmpcleaner":"preview"`) carrying the
 would-remove counts instead of a completion record, so a collector can graph
 or alert on them before real deletion is enabled; see the
 [preview record](status-and-logs.md#preview-records).
-Manual runs can use `sudo env TMPCLEANER_PREVIEW=1 tmpcleaner` too.
+Manual runs can use `sudo env TMPCLEANER_PREVIEW=summary tmpcleaner` or
+`sudo env TMPCLEANER_PREVIEW=1 tmpcleaner` too.
 Explicit `--dry-run`, help, `--print-*`, `--suggest-exclusions`, `--check`,
 `--check0` and `--check-config` keep their existing behavior without an extra
 notice.
 
-When ready, remove the `Environment=TMPCLEANER_PREVIEW=1` line using
+When ready, remove the `Environment=TMPCLEANER_PREVIEW=...` line using
 `sudo systemctl edit tmpcleaner.service`, then run
 `sudo systemctl daemon-reload`. Subsequent timer runs perform normal cleanup.
 
@@ -380,7 +386,7 @@ the elapsed time exceeds the limit, it exits 1 without cleaning and reports
 `tmpcleaner: in-use snapshot is <n>s old (limit <m>s); nothing was removed`.
 Elapsed seconds include fractional seconds; exactly the limit is allowed.
 Unreadable or invalid uptime also refuses cleanup (`?s` means age unknown).
-All preview modes, including `TMPCLEANER_PREVIEW=1`, ignore the age limit;
+All preview modes, including `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary`, ignore the age limit;
 the setting is still validated.
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
@@ -431,7 +437,7 @@ Below the threshold, the configured age or `TMPCLEANER_AGE` applies; preview
 modes (`--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`,
 `--check0`, `--suggest-exclusions`, `--dry-run`) and cleanup runs under
-`TMPCLEANER_PREVIEW=1` report
+`TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` report
 `tmpcleaner: /tmp is N% full (blocks B%, inodes I%), below T%; keeping the configured age`
 on stderr, while a real run prints nothing extra.
 
@@ -513,7 +519,7 @@ Environment=TMPCLEANER_LIST=1
 
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance summary with
 one fixed-schema JSON completion record on stderr per real run, including
-failed runs. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit one preview
+failed runs. `--dry-run`, `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary` runs emit one preview
 record with their would-remove counts instead, and the other preview modes emit
 none. Unset or empty preserves prose output;
 other values stop the run before cleaning.

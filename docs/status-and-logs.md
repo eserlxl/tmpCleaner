@@ -8,7 +8,7 @@ For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 `/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, whether
-`TMPCLEANER_PREVIEW=1` keeps it rehearsing, and how its last run ended. It exits
+`TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and how its last run ended. It exits
 `1` when the configuration is invalid or the last run failed; see the
 [CLI reference](cli-reference.md) for every line. The timer schedule and run
 history come from systemd itself:
@@ -25,6 +25,14 @@ and per-entry breakdown:
 
 ```text
 tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed
+```
+
+With `TMPCLEANER_PREVIEW=summary`, each scheduled run omits the informational
+per-path `Would remove`/`Would restore` lines while keeping backend warnings
+and errors, removal estimates and the per-entry breakdown, preceded by:
+
+```text
+tmpcleaner: TMPCLEANER_PREVIEW=summary: previewing summary only, nothing is removed
 ```
 
 These runs remove nothing and leave metrics files untouched. With
@@ -137,7 +145,8 @@ can select the JSON record by its `tmpcleaner` field. `SIGHUP`, `SIGINT` and
 `SIGTERM` produce exit statuses `129`, `130` and `143`; once the exit handler has
 started, further signals are ignored so the record's status stands. `SIGKILL`
 cannot emit a completion record. Preview modes emit no completion record,
-including when they fail. `--dry-run` and `TMPCLEANER_PREVIEW=1` runs emit a
+including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
+`TMPCLEANER_PREVIEW=summary` runs emit a
 [preview record](#preview-records) instead; `--check`, `--check0`,
 `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
@@ -469,8 +478,9 @@ next timer run starts normally.
 
 ## Preview records
 
-With `TMPCLEANER_SUMMARY=json`, a `--dry-run` run, explicit or from
-`TMPCLEANER_PREVIEW=1`, prints the usual prose preview and then exactly one JSON
+With `TMPCLEANER_SUMMARY=json`, a `--dry-run` run, explicit (with or without
+`--summary-only`) or from `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary`,
+prints its prose preview output and then exactly one JSON
 preview record on stderr, including when it fails:
 
 ```json

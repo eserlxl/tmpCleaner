@@ -16,11 +16,13 @@ failure=config
 has_dry_run=
 with_sources=
 with_reasons=
+summary_only=
 for arg do
 	case "$arg" in
 		--dry-run) has_dry_run=1 ;;
 		--with-sources) with_sources=1 ;;
 		--with-reasons) with_reasons=1 ;;
+		--summary-only) summary_only=1 ;;
 	esac
 done
 # The first argument alone decides whether this is a cleanup run, real or
@@ -30,8 +32,11 @@ case "${1:-}" in
 	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
 esac
 previewing=1
-if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" != 1 ]; then
-	previewing=0
+if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
+	case "${TMPCLEANER_PREVIEW:-}" in
+		1|summary) ;;
+		*) previewing=0 ;;
+	esac
 fi
 # Print $1 with every control byte shown as ?, for diagnostics that echo user input.
 mask_controls() {
@@ -80,7 +85,7 @@ finish() {
 			json_kind=run json_prefix=removed
 			json_files=$summary_files json_directories=$summary_directories json_bytes=$summary_bytes json_counts=$counts_available
 		elif [ "$dry_run_mode" = --dry-run ]; then
-			# A --dry-run cleanup preview, explicit or from TMPCLEANER_PREVIEW=1, reports its
+			# A --dry-run cleanup preview, explicit or from TMPCLEANER_PREVIEW=1 or summary, reports its
 			# would-remove counts; usage errors, found before the mode is set, report nothing.
 			# Only a successful preview, or backend status 73 with a computed summary, has counts.
 			if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then
@@ -122,6 +127,10 @@ if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --ch
 fi
 if [ -n "$with_reasons" ] && [ "${1:-}" != --check0 ]; then
 	echo "${err_tag}tmpcleaner: --with-reasons requires --check0" >&2
+	exit 2
+fi
+if [ -n "$summary_only" ] && { [ "$cleanup_run" != 1 ] || [ -z "$has_dry_run" ]; }; then
+	echo "${err_tag}tmpcleaner: --summary-only requires --dry-run" >&2
 	exit 2
 fi
 
@@ -211,6 +220,8 @@ Cleanup filters (also accepted after --print-rules, --print-removable0, --sugges
 
 Cleanup options (any other argument is rejected with exit 2):
   --dry-run                Preview what would be removed without deleting
+  --summary-only           Omit per-path preview lines; keep warnings, summary
+                           counts, top-10 breakdown and JSON (--dry-run only)
   --prefix=PATH            Select configured rule paths by absolute literal prefix before glob expansion
   --env-file=FILE          Load unset TMPCLEANER_* settings from the absolute
                            regular file FILE without shell evaluation (also
@@ -246,8 +257,9 @@ Environment variables:
   TMPCLEANER_REQUIRE_COMPLETE_SCAN
                             Set to 1 to require complete process, inode and marker scans
                             (unset or empty: tolerate partial scans)
-  TMPCLEANER_PREVIEW        Set to 1 to preview cleanup without deleting
-                            (unset or empty: normal cleanup)
+  TMPCLEANER_PREVIEW        Set to 1 to preview cleanup without deleting, or
+                            summary for the same preview without per-path
+                            lines (unset or empty: normal cleanup)
   TMPCLEANER_MAX_SCAN_AGE   Refuse real cleanup if the in-use scan and snapshot
                             walk took longer than this many seconds (positive
                             integer, at most six digits; unset or empty: no
@@ -418,7 +430,7 @@ validate_mode_args() {
 								esac ;;
 						esac ;;
 				esac ;;
-			--with-sources|--with-reasons|--dry-run) flag=$arg ;;
+			--with-sources|--with-reasons|--dry-run|--summary-only) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
 				case "$allowed" in *" standalone "*)
@@ -474,7 +486,12 @@ case "${1:-}" in
 		done
 		validate_mode_args '' "$@"
 		set -- "$mode" "$@" ;;
-	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
+	*)
+		if [ -n "$has_dry_run" ]; then
+			validate_mode_args '--prefix --dry-run --summary-only --exclude-from0=- standalone' "$@"
+		else
+			validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@"
+		fi ;;
 esac
 
 # The mode that previews through systemd-tmpfiles --dry-run (--clean, or
@@ -483,6 +500,8 @@ esac
 if [ -n "$check_one$check0" ]; then
 	dry_run_mode=$check_mode
 elif [ "$cleanup_run" = 1 ] && { [ -n "$has_dry_run" ] || [ "${TMPCLEANER_PREVIEW:-}" = 1 ]; }; then
+	dry_run_mode=--dry-run
+elif [ "$cleanup_run" = 1 ] && [ "${TMPCLEANER_PREVIEW:-}" = summary ]; then
 	dry_run_mode=--dry-run
 else
 	case "${1:-}" in
@@ -647,18 +666,30 @@ if [ "${1:-}" = --status ]; then
 	fi
 	# A service EnvironmentFile= with this line makes every timer run a preview.
 	status_file_preview=
-	case "$nl${env_entries:-}$nl" in *"${nl}TMPCLEANER_PREVIEW=1$nl"*) status_file_preview=1 ;; esac
+	case "$nl${env_entries:-}$nl" in
+		*"${nl}TMPCLEANER_PREVIEW=1$nl"*) status_file_preview=1 ;;
+		*"${nl}TMPCLEANER_PREVIEW=summary$nl"*) status_file_preview=summary ;;
+	esac
 	unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH \
 		TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE \
 		TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH \
 		TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS
 fi
 
-if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
-	previewing=1 dry_run_mode=--dry-run
-	set -- "$@" --dry-run
-	has_dry_run=1
-	echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
+if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
+	case "${TMPCLEANER_PREVIEW:-}" in
+		summary|1)
+			previewing=1 dry_run_mode=--dry-run
+			set -- "$@" --dry-run
+			has_dry_run=1
+			if [ "$TMPCLEANER_PREVIEW" = summary ]; then
+				summary_only=1
+				echo 'tmpcleaner: TMPCLEANER_PREVIEW=summary: previewing summary only, nothing is removed' >&2
+			else
+				echo 'tmpcleaner: TMPCLEANER_PREVIEW=1: previewing only, nothing is removed' >&2
+			fi
+			;;
+	esac
 fi
 
 case "${TMPCLEANER_METRICS:-}" in
@@ -710,7 +741,7 @@ age_value_ok() {
 	printf '%s\n' "${err_tag}tmpcleaner: invalid $1: $(mask_controls "$2")" >&2
 	exit "$errstatus"
 }
-env_choice TMPCLEANER_PREVIEW 'expected 1 or empty' "${TMPCLEANER_PREVIEW:-}" '' 1
+env_choice TMPCLEANER_PREVIEW 'expected 1, summary or empty' "${TMPCLEANER_PREVIEW:-}" '' 1 summary
 # Print the seconds from START to the /proc/uptime reading with two decimals;
 # exit 1 on an invalid reading or when a nonempty LIMIT (seconds) is exceeded.
 uptime_elapsed_awk='
@@ -1037,7 +1068,7 @@ if [ "$#" -gt 0 ]; then
 		shift
 		n=$((n - 1))
 		case "$arg" in
-			--env-file=*) ;;
+			--env-file=*|--summary-only) ;;
 			--prefix=*)
 				include_prefixes=$scratch/include-prefixes
 				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes" || exit "$errstatus"
@@ -3344,8 +3375,10 @@ EOF
 	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
 	if printf '%s\n' "$unit_env" | LC_ALL=C grep -Eq '(^|[[:space:]"])TMPCLEANER_PREVIEW=1($|[[:space:]"])'; then
 		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
+	elif printf '%s\n' "$unit_env" | LC_ALL=C grep -Eq '(^|[[:space:]"])TMPCLEANER_PREVIEW=summary($|[[:space:]"])'; then
+		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
 	elif [ -n "$status_file_preview" ]; then
-		status_line rehearsal "on (TMPCLEANER_PREVIEW=1 in $env_file): timer runs reading it remove nothing"
+		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"
 	elif [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
 	else
@@ -4988,12 +5021,43 @@ case "${1:-}" in
 			owners_file=''
 			[ "${TMPCLEANER_TOP_GROUP:-}" != owner ] || owners_file=$scratch/owners
 			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots" '' "$owners_file"
-			parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
+			if [ -n "$summary_only" ]; then
+				tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
+				tmpfiles_log_target=console
+			else
+				parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
+			fi
 		fi
-		cat "$scratch/stderr" >&2
-		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-			failure=backend
-			exit "$status"
+		if [ "$arg" = --dry-run ] && [ -n "$summary_only" ]; then
+			if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+				LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/stderr" >&2 || cat "$scratch/stderr" >&2
+				failure=backend
+				exit "$status"
+			fi
+			# Forward non-info diagnostics without <N> prefixes; skip info lines (including multi-line filenames).
+			LC_ALL=C gawk "$preview_message_awk"'
+				BEGINFILE { if (ERRNO != "") exit 1 }
+				{
+					if (match($0, /^<([0-9]+)>/, priority)) {
+						if (priority[1] % 8 >= 6) next
+						$0 = substr($0, RLENGTH + 1)
+					} else if ((parse_removal($0, entry) && entry["closed"] && entry["path"] ~ /^\//) ||
+						/^Would restore access and modification time on "\/.*": [^,]+, [^,]+$/) {
+						next
+					}
+					print
+				}
+				END { if (fflush() != 0) exit 1 }
+			' "$scratch/stderr" >&2 || {
+				printf '%s\n' "${err_tag}tmpcleaner: --dry-run cannot summarize the preview" >&2
+				exit 1
+			}
+		else
+			cat "$scratch/stderr" >&2
+			if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+				failure=backend
+				exit "$status"
+			fi
 		fi
 		if [ "$arg" = --print-removable0 ]; then
 			# The backend splits names at CR and LF. Skip every line that could
@@ -5020,9 +5084,11 @@ case "${1:-}" in
 		# Preview lines are text a crafted name could inflate, so the count is an
 		# estimate, like the --check preview parser.
 		BEFORE=$scratch/before ROOTS_MAP=$scratch/before-roots SIZES=$scratch/sizes PREVIEW_COUNTS=$scratch/preview-counts \
-			OWNERS=$owners_file TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} GROUP=${TMPCLEANER_TOP_GROUP:-} LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
+			OWNERS=$owners_file TOP=${TMPCLEANER_TOP:-} TOP_DEPTH=${TMPCLEANER_TOP_DEPTH:-1} GROUP=${TMPCLEANER_TOP_GROUP:-} \
+			SUMMARY_ONLY=$summary_only LC_ALL=C gawk "$preview_entries_awk$breakdown_awk"'
 		BEGIN {
 			RS = "\0"
+			summary_only = (ENVIRON["SUMMARY_ONLY"] != "")
 			load_roots(ENVIRON["ROOTS_MAP"])
 			before_file = ENVIRON["BEFORE"]
 			while ((got = (getline record < before_file)) > 0) {
@@ -5035,6 +5101,12 @@ case "${1:-}" in
 			RS = "\n"
 		}
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 } }
+		summary_only {
+			if (match($0, /^<([0-9]+)>/, priority)) {
+				if (priority[1] % 8 != 6) next
+				$0 = substr($0, RLENGTH + 1)
+			}
+		}
 		parse_removal($0, entry) {
 			path = entry["path"]
 			if (!entry["closed"]) {

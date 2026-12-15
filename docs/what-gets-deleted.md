@@ -213,12 +213,20 @@ below it ([cli-reference.md](cli-reference.md)).
 Preview the next run without deleting anything:
 
 ```sh
+sudo tmpcleaner --dry-run --summary-only
+```
+
+`--summary-only` omits the per-path `Would remove` and `Would restore` lines
+and prints any backend warnings or errors, the summary, and a count for each of
+up to ten top-level `/tmp` entries, largest first. Drop `--summary-only` to see
+every path as well:
+
+```sh
 sudo tmpcleaner --dry-run 2>&1 | less
 ```
 
-The preview goes to stderr, one line per entry, then a summary and a count for
-each of up to ten top-level `/tmp` entries, largest first
-([cli-reference.md](cli-reference.md)):
+The full preview goes to stderr, one line per entry, then the same summary and
+top-ten breakdown ([cli-reference.md](cli-reference.md)):
 
 ```text
 Would remove "/tmp/old-build.log"

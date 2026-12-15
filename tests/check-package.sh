@@ -41,6 +41,8 @@ expect 0 '--print-expired-markers0' --help
 expect 0 'TMPCLEANER_CONF_D' --help
 expect 0 '--status         Report the systemd-tmpfiles version' --help
 expect 0 'accepts only a trailing' --help
+expect 0 '--summary-only           Omit per-path preview lines' --help
+expect 0 'summary for the same preview' --help
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
@@ -54,18 +56,27 @@ if ! LC_ALL=C gawk '
 	}
 	section == "options" {
 		if ($0 ~ /^  --prefix=/) has_prefix = 1
+		if ($0 ~ /^  --summary-only[[:space:]]/) has_summary_only = 1
 		if ($0 ~ /--exclude-/) bad = 1
 		next
 	}
 	/^[[:space:]]*--(exclude-|prefix([=[:space:]]|$))/ && index($0, "          ") != 1 { bad = 1 }
 	END {
-		exit !(has_exclude_prefix && has_exclude_from0 && has_prefix && !bad)
+		exit !(has_exclude_prefix && has_exclude_from0 && has_prefix && has_summary_only && !bad)
 	}
 ' "$home/out"; then
 	echo "FAIL: tmpcleaner --help misclassified --prefix or --exclude-* options" >&2
 	fail=1
 fi
 expect 2 'unsupported argument: --bogus' --bogus
+expect 2 'tmpcleaner: --summary-only requires --dry-run' --summary-only
+extra_arg=--summary-only
+expect 2 'tmpcleaner: --summary-only requires --dry-run' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 2 'tmpcleaner: --summary-only requires --dry-run' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 2 'tmpcleaner: --summary-only requires --dry-run' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 2 'tmpcleaner: --summary-only requires --dry-run' --help
+extra_arg=
+expect 1 'invalid TMPCLEANER_PREVIEW (expected 1, summary or empty)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_PREVIEW=bogus
 expect 1 "cannot read $home/missing.conf" --print-rules TMPCLEANER_CONF="$home/missing.conf"
 expect 1 "cannot read $home/missing.conf.d" --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CONF_D="$home/missing.conf.d"
 expect 1 'invalid TMPCLEANER_AGE: 6 hours' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'

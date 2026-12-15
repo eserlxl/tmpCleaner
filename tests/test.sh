@@ -4504,7 +4504,7 @@ for preview_bad_arg in --bogus --with-sources --print-bogus dup-from0 prefix-in-
 		fail=1
 	fi
 done
-for preview_option in 0 2 yes 01; do
+for preview_option in 0 2 yes 01 Summary summary1; do
 	for preview_mode in clean check; do
 		set --
 		expected_status=1
@@ -4516,12 +4516,265 @@ for preview_option in 0 2 yes 01; do
 		TMPCLEANER_PREVIEW=$preview_option TMPCLEANER_CONF=$conf CLEAN_SHIM_MARKER=$cfg/preview.clean \
 			sh "$here/tmpcleaner" "$@" >"$cfg/preview.out" 2>"$cfg/preview.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$dir/old.txt" ] || [ -e "$cfg/preview.clean" ] ||
-			! grep -Fq 'invalid TMPCLEANER_PREVIEW (expected 1 or empty)' "$cfg/preview.err"; then
+			! grep -Fq 'invalid TMPCLEANER_PREVIEW (expected 1, summary or empty)' "$cfg/preview.err"; then
 			echo "FAIL: invalid preview option $preview_option must stop $preview_mode before cleaning"
 			fail=1
 		fi
 	done
 done
+
+# --dry-run --summary-only and TMPCLEANER_PREVIEW=summary omit info-level
+# Would remove/Would restore lines (including multi-line filenames) while keeping
+# backend warnings/errors, exact counts, TMPCLEANER_TOP* breakdowns, and JSON.
+sum_dir=$(mktemp -d "$dir/summary.XXXXXX")
+mkdir "$sum_dir/sub" "$sum_dir/locked"
+sum_nl_file="$sum_dir/multi${nl}Opening directory spoof failed, ignoring: Permission denied"
+printf '1234567890' > "$sum_dir/sub/old.txt"
+printf '12345' > "$sum_nl_file"
+old "$sum_dir/sub/old.txt" "$sum_nl_file" "$sum_dir/sub"
+printf 'd %s - - - mM:12h\n' "$sum_dir" > "$cfg/summary.conf"
+# Baseline plain --dry-run (entries, bytes+depth, owner) for exact comparison.
+for sum_top_case in default bytes-depth owner; do
+	sum_top='' sum_depth='' sum_group=''
+	case "$sum_top_case" in
+		bytes-depth) sum_top=bytes sum_depth=2 ;;
+		owner) sum_group=owner ;;
+	esac
+	status=0
+	FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_TOP=$sum_top TMPCLEANER_TOP_DEPTH=$sum_depth TMPCLEANER_TOP_GROUP=$sum_group \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+		sh "$here/tmpcleaner" --dry-run >"$cfg/sum-base.out" 2>"$cfg/sum-base.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/sum-base.out" ] ||
+		! grep -Fq "Would remove \"$sum_dir/sub/old.txt\"" "$cfg/sum-base.err" ||
+		! grep -Fq 'Opening directory spoof failed, ignoring: Permission denied"' "$cfg/sum-base.err"; then
+		echo "FAIL: baseline --dry-run for summary-only comparison failed ($sum_top_case)"
+		fail=1
+	fi
+	base_summary=$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum-base.err" || :)
+	base_json=$(grep '^[{]' "$cfg/sum-base.err" || :)
+	for sum_variant in dry-after dry-before env-summary; do
+		rm -f "$cfg/preview.prom"
+		status=0
+		case "$sum_variant" in
+			dry-after)
+				FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_TOP=$sum_top TMPCLEANER_TOP_DEPTH=$sum_depth TMPCLEANER_TOP_GROUP=$sum_group \
+					TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+					sh "$here/tmpcleaner" --dry-run --summary-only >"$cfg/sum.out" 2>"$cfg/sum.err" || status=$?
+				;;
+			dry-before)
+				FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_TOP=$sum_top TMPCLEANER_TOP_DEPTH=$sum_depth TMPCLEANER_TOP_GROUP=$sum_group \
+					TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+					sh "$here/tmpcleaner" --summary-only --dry-run >"$cfg/sum.out" 2>"$cfg/sum.err" || status=$?
+				;;
+			env-summary)
+				FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_PREVIEW=summary TMPCLEANER_TOP=$sum_top TMPCLEANER_TOP_DEPTH=$sum_depth TMPCLEANER_TOP_GROUP=$sum_group \
+					TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+					sh "$here/tmpcleaner" >"$cfg/sum.out" 2>"$cfg/sum.err" || status=$?
+				;;
+		esac
+		got_summary=$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum.err" || :)
+		got_json=$(grep '^[{]' "$cfg/sum.err" || :)
+		notice_ok=1
+		if [ "$sum_variant" = env-summary ]; then
+			grep -Fxq 'tmpcleaner: TMPCLEANER_PREVIEW=summary: previewing summary only, nothing is removed' "$cfg/sum.err" &&
+				[ "$(grep -Fc 'tmpcleaner: TMPCLEANER_PREVIEW=' "$cfg/sum.err")" -eq 1 ] || notice_ok=0
+		else
+			! grep -Fq 'TMPCLEANER_PREVIEW=' "$cfg/sum.err" || notice_ok=0
+		fi
+		if [ "$status" -ne 0 ] || [ -s "$cfg/sum.out" ] || [ -e "$cfg/preview.prom" ] ||
+			[ ! -e "$sum_dir/sub/old.txt" ] || [ ! -e "$sum_nl_file" ] ||
+			[ "$notice_ok" -ne 1 ] ||
+			grep -Eq '^<[0-9]+>' "$cfg/sum.err" ||
+			grep -Fq 'Would remove' "$cfg/sum.err" ||
+			grep -Fq 'Would restore' "$cfg/sum.err" ||
+			grep -Fq 'Opening directory spoof' "$cfg/sum.err" ||
+			[ "$got_summary" != "$base_summary" ] ||
+			[ -z "$base_json" ] || [ "$got_json" != "$base_json" ]; then
+			echo "FAIL: $sum_variant ($sum_top_case) must omit info lines including multi-line filenames and match plain --dry-run summary, top-10 and JSON"
+			sed 's/^/  /' "$cfg/sum.err"
+			fail=1
+		fi
+	done
+done
+# Explicit --dry-run under TMPCLEANER_PREVIEW=summary keeps full --dry-run output without extra notice.
+status=0
+TMPCLEANER_PREVIEW=summary TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" --dry-run \
+	>"$cfg/sum.out" 2>"$cfg/sum.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/sum.out" ] || [ ! -e "$sum_dir/sub/old.txt" ] ||
+	grep -Fq 'TMPCLEANER_PREVIEW=' "$cfg/sum.err" ||
+	! grep -Fq "Would remove \"$sum_dir/sub/old.txt\"" "$cfg/sum.err" ||
+	grep -q '^[{]' "$cfg/sum.err"; then
+	echo 'FAIL: TMPCLEANER_PREVIEW=summary must leave explicit --dry-run unchanged without notice or JSON'
+	fail=1
+fi
+# TMPCLEANER_PREVIEW=summary preserves --prefix, --exclude-prefix, and --check behavior.
+status=0
+TMPCLEANER_PREVIEW=summary TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" \
+	"--prefix=$dir" "--exclude-prefix=$dir/old.txt" >"$cfg/sum.out" 2>"$cfg/sum.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/sum.out" ] || [ ! -e "$dir/old.txt" ] || [ ! -e "$dir/weirdX" ] ||
+	! grep -Fxq 'tmpcleaner: TMPCLEANER_PREVIEW=summary: previewing summary only, nothing is removed' "$cfg/sum.err" ||
+	grep -Fq 'Would remove' "$cfg/sum.err" ||
+	! grep -q '^tmpcleaner: would remove [1-9][0-9]* files' "$cfg/sum.err"; then
+	echo 'FAIL: TMPCLEANER_PREVIEW=summary must honor prefix and exclusions without removing files or emitting info lines'
+	fail=1
+fi
+status=0
+check_out=$(TMPCLEANER_PREVIEW=summary TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" \
+	2>"$cfg/sum.err") || status=$?
+if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/old.txt" ] ||
+	[ ! -e "$dir/old.txt" ] || grep -Fq 'TMPCLEANER_PREVIEW=' "$cfg/sum.err" || grep -q '^[{]' "$cfg/sum.err"; then
+	echo 'FAIL: TMPCLEANER_PREVIEW=summary must preserve --check verdicts without extra notice or JSON'
+	fail=1
+fi
+# Status 73 warnings: keep prefixed (<28>) and unprefixed non-removal diagnostics without <N>,
+# drop info lines, and keep exact counts and JSON.
+for sum73_mode in dry-summary env-summary; do
+	rm -f "$cfg/preview.prom"
+	status=0
+	sum73_preview=''
+	set -- --dry-run --summary-only
+	if [ "$sum73_mode" = env-summary ]; then
+		sum73_preview=summary
+		set --
+	fi
+	FIND_SHIM_ROOT="$sum_dir" CLEAN_SHIM_POST_STATUS=73 \
+		CLEAN_SHIM_STDERR="$(printf '<28>Opening directory "%s/locked" failed, ignoring: Permission denied\nUnprefixed backend warning: partial walk\n<30>Would remove "/tmp/shim-info-only"' "$sum_dir")" \
+		TMPCLEANER_PREVIEW=$sum73_preview TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+		TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" "$@" >"$cfg/sum73.out" 2>"$cfg/sum73.err" || status=$?
+	sum73_record=$(expected_preview_record "$cfg/sum73.err" 73 '"backend"' || :)
+	if [ "$status" -ne 73 ] || [ -s "$cfg/sum73.out" ] || [ -e "$cfg/preview.prom" ] || [ ! -e "$sum_dir/sub/old.txt" ] ||
+		grep -Eq '^<[0-9]+>' "$cfg/sum73.err" ||
+		grep -Fq 'Would remove' "$cfg/sum73.err" ||
+		grep -Fq 'Would restore' "$cfg/sum73.err" ||
+		! grep -Fxq "Opening directory \"$sum_dir/locked\" failed, ignoring: Permission denied" "$cfg/sum73.err" ||
+		! grep -Fxq 'Unprefixed backend warning: partial walk' "$cfg/sum73.err" ||
+		! grep -q '^tmpcleaner: would remove [1-9][0-9]* files' "$cfg/sum73.err" ||
+		[ -z "$sum73_record" ] || [ "$(grep '^[{]' "$cfg/sum73.err")" != "$sum73_record" ]; then
+		echo "FAIL: status 73 in $sum73_mode must forward warnings without <N>, omit info lines, and keep summary and JSON"
+		sed 's/^/  /' "$cfg/sum73.err"
+		fail=1
+	fi
+done
+if [ "$(id -u)" -ne 0 ]; then
+	chmod 000 "$sum_dir/locked"
+	status=0
+	FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+		sh "$here/tmpcleaner" --dry-run >"$cfg/sum73-base.out" 2>"$cfg/sum73-base.err" || status=$?
+	base73_summary=$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum73-base.err" || :)
+	base73_json=$(grep '^[{]' "$cfg/sum73-base.err" || :)
+	status2=0
+	FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/summary.conf \
+		sh "$here/tmpcleaner" --dry-run --summary-only >"$cfg/sum73-real.out" 2>"$cfg/sum73-real.err" || status2=$?
+	chmod 700 "$sum_dir/locked"
+	if [ "$status" -ne 73 ] || [ "$status2" -ne 73 ] || [ -s "$cfg/sum73-real.out" ] ||
+		grep -Eq '^<[0-9]+>' "$cfg/sum73-real.err" ||
+		grep -Fq 'Would remove' "$cfg/sum73-real.err" ||
+		grep -Fq 'Would restore' "$cfg/sum73-real.err" ||
+		! grep -Fq "$sum_dir/locked" "$cfg/sum73-real.err" ||
+		[ "$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum73-real.err")" != "$base73_summary" ] ||
+		[ -z "$base73_json" ] || [ "$(grep '^[{]' "$cfg/sum73-real.err")" != "$base73_json" ]; then
+		echo 'FAIL: real unprivileged status 73 in --dry-run --summary-only must preserve permission warning and match plain --dry-run counts and JSON'
+		sed 's/^/  /' "$cfg/sum73-real.err"
+		fail=1
+	fi
+fi
+# Non-0/non-73 backend failure (status 65): print ALL diagnostics with <N> stripped,
+# omit summary, preserve files and metrics, emit backend preview JSON without counts.
+for sum65_mode in dry-summary env-summary; do
+	rm -f "$cfg/preview.prom"
+	status=0
+	sum65_preview=''
+	set -- --dry-run --summary-only
+	if [ "$sum65_mode" = env-summary ]; then
+		sum65_preview=summary
+		set --
+	fi
+	FIND_SHIM_ROOT="$sum_dir" CLEAN_SHIM_STATUS=65 \
+		CLEAN_SHIM_STDERR="$(printf '<30>Would remove "%s/sub/old.txt"\n<27>Failed to clean %s: fatal backend error' "$sum_dir" "$sum_dir")" \
+		TMPCLEANER_PREVIEW=$sum65_preview TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+		TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" "$@" >"$cfg/sum65.out" 2>"$cfg/sum65.err" || status=$?
+	if [ "$status" -ne 65 ] || [ -s "$cfg/sum65.out" ] || [ -e "$cfg/preview.prom" ] || [ ! -e "$sum_dir/sub/old.txt" ] ||
+		grep -Eq '^<[0-9]+>' "$cfg/sum65.err" ||
+		! grep -Fxq "Would remove \"$sum_dir/sub/old.txt\"" "$cfg/sum65.err" ||
+		! grep -Fxq "Failed to clean $sum_dir: fatal backend error" "$cfg/sum65.err" ||
+		grep -Fq 'tmpcleaner: would remove ' "$cfg/sum65.err" ||
+		[ "$(grep '^[{]' "$cfg/sum65.err")" != '{"tmpcleaner":"preview","exit_status":65,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":false}' ]; then
+		echo "FAIL: status 65 in $sum65_mode must print all diagnostics without <N>, omit summary and metrics, and emit backend preview JSON"
+		sed 's/^/  /' "$cfg/sum65.err"
+		fail=1
+	fi
+done
+# --env-file loading TMPCLEANER_PREVIEW=summary and caller precedence/failure JSON.
+printf 'TMPCLEANER_CONF="%s/summary.conf"\nTMPCLEANER_PREVIEW=summary\nTMPCLEANER_TOP=bytes\nTMPCLEANER_SUMMARY=json\nTMPCLEANER_METRICS="%s/preview.prom"\n' \
+	"$cfg" "$cfg" > "$cfg/summary.env"
+rm -f "$cfg/preview.prom"
+status=0
+FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_CONF="$cfg/summary.conf" TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json \
+	sh "$here/tmpcleaner" --dry-run >"$cfg/sum-ef-base.out" 2>"$cfg/sum-ef-base.err" || status=$?
+base_ef_summary=$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum-ef-base.err" || :)
+base_ef_json=$(grep '^[{]' "$cfg/sum-ef-base.err" || :)
+status2=0
+FIND_SHIM_ROOT="$sum_dir" sh "$here/tmpcleaner" "--env-file=$cfg/summary.env" >"$cfg/sum-ef.out" 2>"$cfg/sum-ef.err" || status2=$?
+if [ "$status" -ne 0 ] || [ "$status2" -ne 0 ] || [ -s "$cfg/sum-ef.out" ] || [ -e "$cfg/preview.prom" ] || [ ! -e "$sum_dir/sub/old.txt" ] ||
+	! grep -Fxq 'tmpcleaner: TMPCLEANER_PREVIEW=summary: previewing summary only, nothing is removed' "$cfg/sum-ef.err" ||
+	grep -Fq 'Would remove' "$cfg/sum-ef.err" || grep -Fq 'Would restore' "$cfg/sum-ef.err" ||
+	[ "$(grep -E '^tmpcleaner: (would remove |  )' "$cfg/sum-ef.err")" != "$base_ef_summary" ] ||
+	[ -z "$base_ef_json" ] || [ "$(grep '^[{]' "$cfg/sum-ef.err")" != "$base_ef_json" ]; then
+	echo 'FAIL: TMPCLEANER_PREVIEW=summary from --env-file must preview summary-only without removals or metrics and match plain --dry-run'
+	sed 's/^/  /' "$cfg/sum-ef.err"
+	fail=1
+fi
+# Failing --env-file with caller TMPCLEANER_PREVIEW=summary emits preview config-failure JSON on cleanup runs, and no JSON on --check-config.
+rm -f "$cfg/preview.prom"
+status=0
+FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_PREVIEW=summary TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/preview.prom \
+	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" "--env-file=$cfg/missing-summary.env" >"$cfg/sum-ef.out" 2>"$cfg/sum-ef.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/sum-ef.out" ] || [ -e "$cfg/preview.prom" ] ||
+	[ "$(grep '^[{]' "$cfg/sum-ef.err")" != '{"tmpcleaner":"preview","exit_status":1,"failure":"config","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}' ]; then
+	echo 'FAIL: failing --env-file with caller TMPCLEANER_PREVIEW=summary must emit preview config-failure JSON and no metrics'
+	fail=1
+fi
+status=0
+FIND_SHIM_ROOT="$sum_dir" TMPCLEANER_PREVIEW=summary TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/preview.prom \
+	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" --check-config "--env-file=$cfg/missing-summary.env" >"$cfg/sum-ef.out" 2>"$cfg/sum-ef.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/sum-ef.out" ] || [ -e "$cfg/preview.prom" ] || grep -q '^[{]' "$cfg/sum-ef.err"; then
+	echo 'FAIL: failing --env-file on --check-config must not emit JSON even with TMPCLEANER_PREVIEW=summary'
+	fail=1
+fi
+# --summary-only is rejected with exit 2 outside --dry-run (including real runs and TMPCLEANER_PREVIEW without --dry-run).
+for sum_bad_mode in clean preview-1 preview-summary --prefix=/tmp --check --check0 --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check-config --status -h --help; do
+	sum_bad_preview=''
+	sum_bad_expect='tmpcleaner: --summary-only requires --dry-run'
+	case "$sum_bad_mode" in
+		clean)
+			set --
+			sum_bad_expect=$(printf 'tmpcleaner: --summary-only requires --dry-run\n{"tmpcleaner":"run","exit_status":2,"failure":"config","removed_files":0,"removed_directories":0,"removed_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}')
+			;;
+		preview-1) sum_bad_preview=1; set -- ;;
+		preview-summary) sum_bad_preview=summary; set -- ;;
+		--prefix=/tmp)
+			set -- --prefix=/tmp
+			sum_bad_expect=$(printf 'tmpcleaner: --summary-only requires --dry-run\n{"tmpcleaner":"run","exit_status":2,"failure":"config","removed_files":0,"removed_directories":0,"removed_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}')
+			;;
+		--check) set -- --check "$dir/old.txt" ;;
+		*) set -- "$sum_bad_mode" ;;
+	esac
+	rm -f "$cfg/preview.prom" "$cfg/preview.clean"
+	status=0
+	MKTEMP_SHIM_FAIL=both TMPCLEANER_PREVIEW=$sum_bad_preview TMPCLEANER_METRICS=$cfg/preview.prom TMPCLEANER_SUMMARY=json \
+		TMPCLEANER_CONF=$cfg/missing.conf CLEAN_SHIM_MARKER=$cfg/preview.clean \
+		sh "$here/tmpcleaner" "$@" --summary-only >"$cfg/sum-bad.out" 2>"$cfg/sum-bad.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/sum-bad.out" ] || [ -e "$cfg/preview.prom" ] || [ -e "$cfg/preview.clean" ] ||
+		[ "$(cat "$cfg/sum-bad.err")" != "$sum_bad_expect" ]; then
+		echo "FAIL: $sum_bad_mode must reject --summary-only with exit 2 before config or scratch setup"
+		sed 's/^/  /' "$cfg/sum-bad.err"
+		fail=1
+	fi
+done
+rm -rf "$sum_dir" "$cfg/summary.conf" "$cfg/summary.env" "$cfg/sum-base.out" "$cfg/sum-base.err" "$cfg/sum.out" "$cfg/sum.err" \
+	"$cfg/sum73.out" "$cfg/sum73.err" "$cfg/sum73-base.out" "$cfg/sum73-base.err" "$cfg/sum73-real.out" "$cfg/sum73-real.err" \
+	"$cfg/sum65.out" "$cfg/sum65.err" "$cfg/sum-ef-base.out" "$cfg/sum-ef-base.err" "$cfg/sum-ef.out" "$cfg/sum-ef.err" \
+	"$cfg/sum-bad.out" "$cfg/sum-bad.err"
 
 status=0
 preview=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
@@ -11052,6 +11305,23 @@ st_run "--env-file=$cfg/st.env"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	! st_has "rehearsal: on (TMPCLEANER_PREVIEW=1 in $cfg/st.env): timer runs reading it remove nothing"; then
 	echo 'FAIL: --status must report TMPCLEANER_PREVIEW=1 from --env-file as a rehearsal'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'Environment=TMPCLEANER_PREVIEW=summary'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'; then
+	echo 'FAIL: --status must report TMPCLEANER_PREVIEW=summary in Environment= as a rehearsal'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'EnvironmentFiles=/etc/tmpcleaner/tmpcleaner.env (ignore_errors=no)'
+printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has "rehearsal: on (TMPCLEANER_PREVIEW=summary in $cfg/st.env): timer runs reading it remove nothing"; then
+	echo 'FAIL: --status must report TMPCLEANER_PREVIEW=summary from --env-file as a rehearsal'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi

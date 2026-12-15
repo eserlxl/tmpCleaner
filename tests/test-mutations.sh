@@ -148,6 +148,9 @@ status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and st
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
 status-arg-refusal	*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2 ;;	*) ;;	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
 status-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command
+summary-preview-real-run-guard	summary|1)	1)	FAIL: env-summary (default) must omit info lines
+summary-stderr-info-filter	if (priority[1] % 8 >= 6) next	if (0) next	FAIL: dry-after (default) must omit info lines
+summary-count-prefix-strip	summary_only {	0 {	FAIL: dry-after (default) must omit info lines
 EOF
 }
 
