@@ -3610,7 +3610,19 @@ if [ -n "$check$check0" ]; then
 		# and ignores any later x/X whose aged/unaged state differs from the first.
 		function walk_rule(line, action, f, has_age, root) {
 			action = decode_action(line)
-			if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) return
+			if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) {
+				# Any other rule outside boot keeps each shallower cleanup root out of
+				# its path. A creating f/F/L/p/b/c rule also wins its path over a later
+				# d/D/v/q/Q/C rule; an adjusting rule lets one share it.
+				if (action !~ /^[fFLpbcwzZhHtTaA][-=~^+$?]*$/) return
+				split_rule_fields(line, f)
+				if (action ~ /^[fFLpbc]/) {
+					if ((root = literal_path(f[2], 1)) == "") return
+					if (!(root in first_dir)) first_dir[root] = 1
+				} else if ((root = literal_path(f[2])) == "") return
+				block_above(root)
+				return
+			}
 			split_rule_fields(line, f)
 			has_age = (6 in f) && rule_age(f[6]) != ""
 			# d/D/v/q/Q/C rules take * ? [ literally.

@@ -3765,7 +3765,9 @@ rm -rf "$clean_src_root" "$dir/clean-source-none" "$dir/clean-source-aged-x" "$c
 # The first d/D/v/q/Q/C line for a path wins, as does the first e line, and an
 # unaged one keeps every shallower cleanup root out of the paths below it. Aged
 # d/D/v/q/Q/C/e rules never remove their own root, and only d/D/v/q/Q pass an age
-# on to X. A C rule counts only when its copy source exists. Each case reads only
+# on to X. A C rule counts only when its copy source exists. Any other rule outside
+# boot keeps shallower cleanup roots out as well, and an earlier f/F/L/p/b/c line
+# wins its path over a d/D/v/q/Q/C line, while z/w/h/t lines share it. Each case reads only
 # its own rules; the backend may warn about the duplicate lines, so only those
 # warnings are ignored.
 clean_shadow_root=$dir/clean-shadow
@@ -3802,6 +3804,13 @@ for clean_shadow_case in \
 	"own/old|$(printf 'e %s/own - - - -\ne %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged e rule shadowed by an earlier unaged e rule" \
 	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nC %s/parent/unaged - - - - %s' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_src")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child C rule" \
 	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\ne %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child e rule" \
+	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nz %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by a child z rule" \
+	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nf %s/parent/unaged/old - - - -' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an f rule on the path" \
+	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nL? %s/parent/unaged - - - - %s/missing' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by a child L? rule" \
+	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nz! %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|a parent d rule beside a boot-only child z rule" \
+	"own/old|$(printf 'f %s/own - - - -\nd %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged d rule shadowed by an earlier f rule" \
+	"own/old|$(printf 'L %s/own - - - - %s/missing\nd %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged d rule shadowed by an earlier L rule" \
+	"own/old|$(printf 'z %s/own - - - -\nd %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: d %s/own - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an aged d rule sharing its path with an earlier z rule" \
 	"parent/unaged/keep-x/old|$(printf 'd %s/parent - - - amM:1h\nC %s/parent/unaged - - - - %s\nX %s/parent/unaged/keep-x' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_src" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: X %s/parent/unaged/keep-x\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")|an unaged X inheriting across an unaged child C rule"; do
 	clean_shadow_target=$clean_shadow_root/${clean_shadow_case%%|*}
 	clean_shadow_rest=${clean_shadow_case#*|}
