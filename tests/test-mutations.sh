@@ -106,6 +106,9 @@ mountinfo-escape-refusal	if (index(encoded, "\\")) refuse("invalid mountinfo pat
 dir-atime-selector	if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\]/ || selector[1] !~ /[BCM]/) {	if (0) {	FAIL: directory-atime selector 12h must refuse before walking (real)
 dir-atime-inherit-262	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 262 ]; then	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 261 ]; then	FAIL: unaged X under abcmBCM:12h must refuse before walking on systemd 261 (real)
 atime-ready-marker	[ -s "$ready" ] || exit 125	:	FAIL: genuine atime-walk failure (unshare-noop) must abort before protection walks
+suggest-info-refused-gate	if (priority[1] % 8 != 6) {	if (!($0 in forged)) record_refused($0); if (priority[1] % 8 != 6) {	FAIL: info-priority preview lines must never suppress direct r/R warnings
+suggest-direct-r-guard	if (key in direct) {	if (0) {	FAIL: suggestions must name the direct removal rules to edit and protect the removable child
+suggest-refused-root-filter	if (refused_root(root)) continue	if (0) continue	FAIL: --suggest-exclusions must not group entries under a refused aliased d root
 EOF
 }
 
