@@ -98,6 +98,9 @@ rule-age-infinity-selector	return age ~ /^~?([abcmABCM]+:)?[ \t]*infinity[ \t]*$
 owner-state-infinity-unaged	&& f[6] != "-" && !infinite_age(f[6])) ? 1 : 0)	&& f[6] != "-") ? 1 : 0)	FAIL: first-wins unaged strict-ancestor duplicate d (infinity) must allow narrowing X glob
 drop-in-escape-backslash	gsub(/\\/, "\\\\&", p)	gsub(/\\/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing backslashes and octal digits
 drop-in-escape-newline	gsub(/\n/, "\\n", p)	gsub(/\n/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing embedded newlines
+scratch-probe-write	{ printf x > "$scratch/.probe"; } 2>/dev/null	:	FAIL: unwritable RUNTIME_DIRECTORY and /dev/shm scratch must clean up both dirs and exit 1
+probe-rules-status73-filter	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ] && probe_without_parse_errors "$scratch/probe-errors"; }; then	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ]; }; then	FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic (prefixed)
+check-expired-markers-lookup	LC_ALL=C grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/expired-markers" || expired_rc=$?	{ [ ! -s "$scratch/nested-mounts" ] || ! grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; } && [ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] && ! grep -Fzxq -- "$mdir" "$scratch/markers" || expired_rc=$?	FAIL: --check must report an expired marker from the marker walk without sorting expired-markers or re-statting /tmp
 EOF
 }
 
