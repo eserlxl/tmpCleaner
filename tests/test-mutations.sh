@@ -141,6 +141,9 @@ env-file-double-quote-syntax	if (val ~ /[\\\044\140\t]/) {	if (0) {	FAIL: --env-
 env-file-unquoted-syntax	if (raw ~ /[ \t"\047\\\044\140;&|<>()#]/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF=$HOME/a.conf)
 exclude-outside-tmp-refusal	*) printf '%stmpcleaner: %s must be under /tmp: %s\n' "$err_tag" "$1" "$excl_shown" >&2; exit "$errstatus" ;;	*) ;;	FAIL: --print-rules --exclude-prefix=/var/x should be rejected with exit 1 before cleaning
 from0-batched-outside-tmp	if (excl != "/tmp" && substr(excl, 1, 5) != "/tmp/") {	if (0) {	FAIL: --print-rules --exclude-from0 (outside) should be rejected with exit 1 before cleaning
+list-escape-backslash	escapes[sprintf("%c", 92)] = "\\x5c"	escapes[sprintf("%c", 92)] = "\\"	FAIL: listing should log every removed path once with newlines and backslashes escaped
+real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomplete snapshots must publish zero removal metrics with counts unavailable (after:0)
+real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 EOF
 }
 

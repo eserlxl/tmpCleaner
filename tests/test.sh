@@ -14757,10 +14757,12 @@ if [ -e "$noawkdir/called" ]; then
 fi
 [ "$fail" = 0 ] || exit 1
 
+touch "$dir/old\\backslash"
+old "$dir/old\\backslash"
 run_log=$(env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_LIST=1 TMPCLEANER_METRICS="$cfg/metrics.prom" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
 
 fail=0
-expected_files=$((6 + bind_running + sock_running))
+expected_files=$((7 + bind_running + sock_running))
 run_ts=$(LC_ALL=C gawk '$1 == "tmpcleaner_last_run_timestamp_seconds" { print $2 }' "$cfg/metrics.prom" 2>/dev/null || :)
 if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_files Number of files removed in the last run.' "$cfg/metrics.prom" &&
@@ -14838,9 +14840,10 @@ if ! { [ "$(printf '%s\n' "$run_log" | grep -c '^tmpcleaner: [0-9]')" = 1 ] &&
 fi
 if ! { [ "$(printf '%s\n' "$run_log" | grep -Fxc "tmpcleaner: removed: $dir/old.txt")" = 1 ] &&
 	[ "$(printf '%s\n' "$run_log" | grep -Fxc "tmpcleaner: removed: $dir/old\x0a<0>forged")" = 1 ] &&
+	[ "$(printf '%s\n' "$run_log" | grep -Fxc "tmpcleaner: removed: $dir/old\x5cbackslash")" = 1 ] &&
 	[ "$(printf '%s\n' "$run_log" | grep -c '^tmpcleaner: removed: ')" = "$expected_files" ] &&
 	[ "$(printf '%s\n' "$run_log" | grep -c '^tmpcleaner: removed directory: ')" = 2 ]; }; then
-	echo "FAIL: listing should log every removed path once with newlines escaped"
+	echo "FAIL: listing should log every removed path once with newlines and backslashes escaped"
 	fail=1
 fi
 if printf '%s\n' "$run_log" | grep -Fxq "tmpcleaner: removed: $dir/open a%b.txt" ||
@@ -15437,7 +15440,7 @@ kept mixed/fresh
 gone "old${nl}<0>forged"
 kept freshdir
 kept "*"; kept "we[i]rd?"; kept "back\\slash*"; kept "new${nl}line"
-kept 'back\slash'; gone backslash
+kept 'back\slash'; gone backslash; gone 'old\backslash'
 kept "c${cr}d"; kept "t${tab}b"; kept "q\"uote"
 kept new.txt; kept krb5cc_1000; kept distro-auth; kept "quoted dir/f"; kept "quoted dir"; kept .X11-unix/X0; kept .X0-lock; kept systemd-private-abc/tmp/f
 kept "open a%b.txt"; kept workdir/f; kept "${utf8#"$dir"/}"
