@@ -43,9 +43,11 @@ sudo tmpcleaner --dry-run && (
 )
 ```
 
-Check a single path or read the summary from each run.
+Confirm that the configuration validates and the timer is enabled and
+scheduled (without root), check a single path, or read the summary from each run.
 
 ```sh
+tmpcleaner --status
 sudo tmpcleaner --check /tmp/my-job/file
 journalctl -u tmpcleaner.service
 ```

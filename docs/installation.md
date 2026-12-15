@@ -4,7 +4,7 @@ Requirements, AUR and source installs, Makefile variables, and uninstalling.
 
 ## Requirements
 
-Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`).
+Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports which of these the installed version supports).
 GNU coreutils >= 8.32, GNU findutils, gawk, grep, sed, and util-linux (`flock`, `mount`, `unshare`). diffutils is optional for a source install: only the merge notice's diff output needs it.
 
 ## Install
@@ -43,12 +43,19 @@ sudo tmpcleaner --dry-run && (
 
 On a running system the first cleanup starts as soon as the timer is enabled (the 5-minute boot delay has already passed), so put your exclusions in place before enabling it.
 
+To confirm the installation afterwards, run `tmpcleaner --status` (no root
+needed). It exits `0` once the configuration validates and the last service run
+did not fail, and reports whether the timer is enabled and scheduled, which
+unit file and command the service runs, and whether `TMPCLEANER_PREVIEW=1`
+keeps it rehearsing; see [Status and logs](status-and-logs.md).
+
 #### Migrating from a source install
 
 The default source install puts the wrapper at `/usr/local/bin/tmpcleaner`
 and both `tmpcleaner.service` and `tmpcleaner.timer` in `/etc/systemd/system`.
 Systemd loads those units ahead of the packaged ones. The local wrapper
 shadows `/usr/bin/tmpcleaner` when `/usr/local/bin` comes first on `PATH`.
+`tmpcleaner --status` names both kinds of shadowing in `warning:` lines.
 If all three paths are still the unmodified regular files you installed, you can
 run `sudo make uninstall KEEP_CONFIG=1` from that checkout before installing
 the package. The uninstall target removes all three paths. Passing

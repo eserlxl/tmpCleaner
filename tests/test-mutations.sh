@@ -144,6 +144,10 @@ from0-batched-outside-tmp	if (excl != "/tmp" && substr(excl, 1, 5) != "/tmp/") {
 list-escape-backslash	escapes[sprintf("%c", 92)] = "\\x5c"	escapes[sprintf("%c", 92)] = "\\"	FAIL: listing should log every removed path once with newlines and backslashes escaped
 real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomplete snapshots must publish zero removal metrics with counts unavailable (after:0)
 real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
+status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
+status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
+status-arg-refusal	*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2 ;;	*) ;;	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command
 EOF
 }
 

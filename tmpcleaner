@@ -8,7 +8,8 @@
 # absolute PATH and everything below it, and --exclude-from0=FILE adds one for
 # every NUL-terminated path in FILE. --check-config validates the configuration
 # without the in-use scan, marker walk or cleanup preview (aged x/X globs still
-# enumerate matched /tmp directories).
+# enumerate matched /tmp directories). --status adds the backend, /tmp usage,
+# the distribution's /tmp age limit and the timer and service state to that check.
 set -eu
 failure=config
 
@@ -26,7 +27,7 @@ done
 # --dry-run; every other mode only reports and never removes anything.
 cleanup_run=1
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config) cleanup_run=0 ;;
+	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
 esac
 previewing=1
 if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ] && [ "${TMPCLEANER_PREVIEW:-}" != 1 ]; then
@@ -191,6 +192,15 @@ Options:
                    appends FILE, or replaces/inserts at *.conf NAME in
                    C-locale order)
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
+  --status         Report the systemd-tmpfiles version and what it supports,
+                   the --check-config verdict, /tmp usage, the distribution's
+                   own /tmp age limit, and the tmpcleaner.timer,
+                   tmpcleaner.service and systemd-tmpfiles-clean.timer state
+                   (read-only systemctl show); removes, scans and records
+                   nothing, needs no root; accepts only a trailing
+                   --env-file=FILE
+                   Exit 0 if ready, 1 if the configuration is invalid or the
+                   last service run failed, 2 for unsupported arguments
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
@@ -206,8 +216,9 @@ Cleanup options (any other argument is rejected with exit 2):
                            regular file FILE without shell evaluation (also
                            accepted after --print-rules, --print-removable0,
                            --suggest-exclusions, --check, --check0,
-                           --check-config; explicit environment variables take
-                           precedence; pairs with systemd EnvironmentFile=)
+                           --check-config, --status; explicit environment
+                           variables take precedence; pairs with systemd
+                           EnvironmentFile=)
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory
 (TMPCLEANER_MARKER_DEPTH extends this to deeper directories).
@@ -452,6 +463,17 @@ case "${1:-}" in
 	--check0)
 		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
 		validate_mode_args '--with-reasons' "$@" ;;
+	--status)
+		mode=$1; shift
+		# validate_mode_args accepts exclusions in every mode; --status takes no filter.
+		for arg do
+			case "$arg" in
+				--env-file=/*) ;;
+				*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2 ;;
+			esac
+		done
+		validate_mode_args '' "$@"
+		set -- "$mode" "$@" ;;
 	*) validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@" ;;
 esac
 
@@ -589,6 +611,47 @@ if [ -n "$env_file" ]; then
 $env_entries
 EOF
 	fi
+fi
+
+# Probe the backend first, so a mode it cannot serve fails before the in-use scan.
+# 0 means the version did not parse; such a backend keeps the generic failures.
+probe_backend() {
+	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C gawk '
+		NR == 1 && $1 == "systemd" { version = int($2) }
+		END { print version + 0 }
+	')
+	if [ "$tmpfiles_version" -gt 0 ]; then
+		if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then
+			printf '%s\n' "${err_tag}tmpcleaner: $dry_run_mode needs systemd-tmpfiles 256 or newer (found $tmpfiles_version)" >&2
+			exit "$errstatus"
+		fi
+		if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then
+			printf '%s\n' "${err_tag}tmpcleaner: --with-sources needs systemd-tmpfiles 255 or newer (found $tmpfiles_version)" >&2
+			exit "$errstatus"
+		fi
+	fi
+}
+
+# --status runs --check-config as a child with the same settings, so an invalid
+# configuration still leaves the rest of the report; the child prints its own
+# diagnostics. The report reads no configuration, so the settings are cleared
+# and none of the validation below can end it early.
+if [ "${1:-}" = --status ]; then
+	probe_backend 2>/dev/null
+	status_conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
+	status_config=valid
+	if [ "$tmpfiles_version" -gt 0 ] && [ "$tmpfiles_version" -lt 256 ]; then
+		status_config=unchecked
+	elif ! sh "$0" --check-config > /dev/null; then
+		status_config=invalid
+	fi
+	# A service EnvironmentFile= with this line makes every timer run a preview.
+	status_file_preview=
+	case "$nl${env_entries:-}$nl" in *"${nl}TMPCLEANER_PREVIEW=1$nl"*) status_file_preview=1 ;; esac
+	unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH \
+		TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE \
+		TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH \
+		TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS
 fi
 
 if [ "${TMPCLEANER_PREVIEW:-}" = 1 ] && [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
@@ -1262,8 +1325,11 @@ x_escape_awk="$mask_awk"'
 		printf "%stmpcleaner: exclusion exceeds the tmpfiles path limit, using ancestor %s\n", ENVIRON["WARN_TAG"], masked(path) > "/dev/stderr"
 	}'
 
+# Warn when the systemd-tmpfiles --cat-config output in $1 gives /tmp itself an
+# age. With a second argument (--status), print each age and its masked line,
+# separated by a tab, on stdout instead.
 tmp_age_rule() {
-	ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
+	REPORT=${2:-} ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		{ sub(/\015$/, "") }
 		# The first line for /tmp wins; later duplicates are ignored by systemd-tmpfiles.
 		# Boot-only (!) lines are skipped, and e lines form their own class.
@@ -1294,6 +1360,11 @@ tmp_age_rule() {
 			# Quote the configured lines with their control bytes masked.
 			own_line = masked(own_line)
 			e_line = masked(e_line)
+			if (ENVIRON["REPORT"] != "") {
+				if (own_age != "") print masked(own_age) "\t" own_line
+				if (e_age != "") print masked(e_age) "\t" e_line
+				exit
+			}
 			if (own_age != "")
 				print warn_tag "tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than " own_age ", kept paths included: " own_line > "/dev/stderr"
 			if (e_age != "")
@@ -1386,8 +1457,11 @@ dropins() {
 
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 conf_d=${TMPCLEANER_CONF_D:-$conf.d}
-{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
-dropins
+# --status left the configuration to its --check-config child.
+if [ "${1:-}" != --status ]; then
+	{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
+	dropins
+fi
 env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul
 env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
 if [ -n "${TMPCLEANER_TOP_DEPTH:-}" ]; then
@@ -1424,18 +1498,13 @@ fi
 if [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	age_value_ok TMPCLEANER_FULL_AGE "$TMPCLEANER_FULL_AGE"
 fi
-failure=''
-if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then
-	# Both pressure values are valid; a configuration check never reads /tmp usage.
-	:
-elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
+# Read /tmp usage into block_use and inode_use ('-' counts as 0) and usage, the
+# larger of the two; fail when df fails or prints unexpected output.
+tmp_usage() {
 	# df's own status is checked apart from the pipe, so its failure is never masked.
 	dfout=$(df --output=pcent,ipcent /tmp) &&
 		parsed=$(printf '%s\n' "$dfout" | sed -n '2s/^[[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]][[:space:]]*\([0-9][0-9]*%\|-\)[[:space:]]*$/\1 \2/p') &&
-		[ -n "$parsed" ] || {
-		echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2
-		exit "$errstatus"
-	}
+		[ -n "$parsed" ] || return 1
 	block_use=${parsed% *}
 	block_use=${block_use%\%}
 	[ "$block_use" != - ] || block_use=0
@@ -1444,6 +1513,16 @@ elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	[ "$inode_use" != - ] || inode_use=0
 	usage=$block_use
 	[ "$inode_use" -le "$usage" ] || usage=$inode_use
+}
+failure=''
+if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then
+	# Both pressure values are valid; a configuration check never reads /tmp usage.
+	:
+elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
+	tmp_usage || {
+		echo "${err_tag}tmpcleaner: cannot read /tmp usage" >&2
+		exit "$errstatus"
+	}
 	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then
 		TMPCLEANER_AGE=$TMPCLEANER_FULL_AGE
 		metric_pressure_active=1
@@ -1457,8 +1536,8 @@ elif [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE" >&2
 fi
 
-# Without /proc no in-use file could be protected.
-[ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
+# Without /proc no in-use file could be protected; --status protects nothing.
+[ "${1:-}" = --status ] || [ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
 
 read_mounts() {
 	ERR_TAG=$err_tag LC_ALL=C gawk '
@@ -2984,25 +3063,6 @@ parsed_tmpfiles() {
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
 
-# Probe the backend first, so a mode it cannot serve fails before the in-use scan.
-# 0 means the version did not parse; such a backend keeps the generic failures.
-probe_backend() {
-	tmpfiles_version=$(systemd-tmpfiles --version | LC_ALL=C gawk '
-		NR == 1 && $1 == "systemd" { version = int($2) }
-		END { print version + 0 }
-	')
-	if [ "$tmpfiles_version" -gt 0 ]; then
-		if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then
-			printf '%s\n' "${err_tag}tmpcleaner: $dry_run_mode needs systemd-tmpfiles 256 or newer (found $tmpfiles_version)" >&2
-			exit "$errstatus"
-		fi
-		if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then
-			printf '%s\n' "${err_tag}tmpcleaner: --with-sources needs systemd-tmpfiles 255 or newer (found $tmpfiles_version)" >&2
-			exit "$errstatus"
-		fi
-	fi
-}
-
 # Name each rule that a <stdin>:N: diagnostic in $3 points at, numbering the
 # lines of $1 and $2 as one probe; print the diagnostics when none maps.
 # $4 is the kind of rule named. A console-prefixed diagnostic below error
@@ -3107,6 +3167,206 @@ generate_rules() {
 	fi
 	failure=''
 }
+
+# --status reports readiness in one read-only pass: the backend, the verdict of
+# its --check-config child, /tmp usage, the distribution's own /tmp age limit,
+# and the timer and service state from systemctl show. It scans no process,
+# previews, removes and records nothing, and needs no root.
+if [ "${1:-}" = --status ]; then
+	status_exit=0
+	tab=$(printf '\t')
+	# Print "LABEL: VALUE" with every control byte in VALUE shown as ?.
+	status_line() {
+		printf '%s: %s\n' "$1" "$(mask_controls "$2")"
+	}
+	# Succeed when $1 and $2 name the same existing file.
+	same_file() {
+		resolve_path -e -- "$1" || return 1
+		same_file_first=$resolved_path
+		resolve_path -e -- "$2" && [ "$resolved_path" = "$same_file_first" ]
+	}
+	# Save the properties $2 of unit $1; fail when systemctl or its bus is unavailable.
+	show_unit() {
+		LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$2" -- "$1" > "$scratch/show-$1" 2>/dev/null
+	}
+	# Load the properties saved for unit $1 into unit_* variables and describe
+	# its state in unit_state. Multi-valued properties keep one value per line.
+	load_unit() {
+		unit_load='' unit_file='' unit_active='' unit_sub='' unit_last='' unit_next='' unit_next_boot=''
+		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files=''
+		unit_result='' unit_status='' unit_exit_time=''
+		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
+			unit_value=${unit_line#*=}
+			case "$unit_line" in
+				LoadState=*) unit_load=$unit_value ;;
+				UnitFileState=*) unit_file=$unit_value ;;
+				ActiveState=*) unit_active=$unit_value ;;
+				SubState=*) unit_sub=$unit_value ;;
+				LastTriggerUSec=*) unit_last=$unit_value ;;
+				NextElapseUSecRealtime=*) unit_next=$unit_value ;;
+				NextElapseUSecMonotonic=*) unit_next_boot=$unit_value ;;
+				FragmentPath=*) unit_fragment=$unit_value ;;
+				DropInPaths=*) unit_dropins=$unit_value ;;
+				ExecStart=*) unit_exec=${unit_exec:+$unit_exec$nl}$unit_value ;;
+				Environment=*) unit_env=$unit_value ;;
+				EnvironmentFiles=*) unit_env_files=${unit_env_files:+$unit_env_files, }$unit_value ;;
+				Result=*) unit_result=$unit_value ;;
+				ExecMainStatus=*) unit_status=$unit_value ;;
+				ExecMainExitTimestamp=*) unit_exit_time=$unit_value ;;
+			esac
+		done < "$scratch/show-$1"
+		case "$unit_load" in
+			loaded) unit_state="${unit_file:-unknown}, ${unit_active:-unknown} (${unit_sub:-unknown})" ;;
+			not-found) unit_state='not installed' ;;
+			*) unit_state=${unit_load:-unknown} ;;
+		esac
+	}
+
+	if [ "$tmpfiles_version" -ge 256 ]; then
+		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup, previews, checks, --check-config and --with-sources)"
+	elif [ "$tmpfiles_version" -eq 255 ]; then
+		status_line backend 'systemd-tmpfiles 255 (cleanup and --with-sources; previews, checks and --check-config need 256)'
+	elif [ "$tmpfiles_version" -ge 249 ]; then
+		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup only; previews, checks and --check-config need 256, --with-sources 255)"
+	elif [ "$tmpfiles_version" -gt 0 ]; then
+		status_line backend "systemd-tmpfiles $tmpfiles_version (unsupported; tmpcleaner needs 249 or newer)"
+	else
+		status_line backend 'systemd-tmpfiles unavailable or of unknown version'
+	fi
+	case "$status_config" in
+		valid) status_line config "$status_conf: valid" ;;
+		invalid)
+			status_line config "$status_conf: invalid (errors on stderr)"
+			status_exit=1 ;;
+		*) status_line config "$status_conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)" ;;
+	esac
+	if tmp_usage 2>/dev/null; then
+		status_line '/tmp usage' "$usage% (blocks $block_use%, inodes $inode_use%)"
+	else
+		status_line '/tmp usage' unavailable
+	fi
+	if parsed_tmpfiles --cat-config > "$scratch/cat" 2>/dev/null &&
+		tmp_age_rule "$scratch/cat" report > "$scratch/tmp-age" 2>/dev/null; then
+		if [ -s "$scratch/tmp-age" ]; then
+			while IFS="$tab" read -r status_age status_rule; do
+				status_line 'distribution cleaner' "systemd-tmpfiles-clean.timer removes /tmp entries older than $status_age, kept paths included: $status_rule"
+			done < "$scratch/tmp-age"
+		else
+			status_line 'distribution cleaner' 'no /tmp age limit'
+		fi
+	else
+		status_line 'distribution cleaner' 'unknown (systemd-tmpfiles --cat-config failed)'
+	fi
+
+	if ! command -v systemctl > /dev/null 2>&1 ||
+		! show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState ||
+		! show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic ||
+		! show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp; then
+		status_line systemd unavailable
+		exit "$status_exit"
+	fi
+
+	load_unit systemd-tmpfiles-clean.timer
+	status_line 'distribution timer' "systemd-tmpfiles-clean.timer $unit_state"
+
+	load_unit tmpcleaner.timer
+	status_hint=
+	if [ "$unit_load" = loaded ]; then
+		case "$unit_file" in
+			enabled|enabled-runtime|linked|linked-runtime)
+				[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer' ;;
+			*) status_hint='; start it with: systemctl enable --now tmpcleaner.timer' ;;
+		esac
+	fi
+	status_line timer "tmpcleaner.timer $unit_state$status_hint"
+	if [ "$unit_load" = loaded ]; then
+		case "$unit_last" in
+			''|n/a|0) status_line 'timer last trigger' never ;;
+			*) status_line 'timer last trigger' "$unit_last" ;;
+		esac
+		# OnBootSec= and OnUnitActiveSec= schedule on the monotonic clock, as time since boot.
+		case "$unit_next" in
+			''|n/a|0|infinity)
+				case "$unit_next_boot" in
+					''|n/a|0|infinity) status_line 'timer next run' 'not scheduled' ;;
+					*) status_line 'timer next run' "$unit_next_boot after boot" ;;
+				esac ;;
+			*) status_line 'timer next run' "$unit_next" ;;
+		esac
+	fi
+
+	load_unit tmpcleaner.service
+	if [ "$unit_load" != loaded ]; then
+		status_line service "tmpcleaner.service $unit_state"
+		exit "$status_exit"
+	fi
+	status_line service "tmpcleaner.service from ${unit_fragment:-an unknown file}"
+	[ -z "$unit_dropins" ] || status_line 'service drop-ins' "$unit_dropins"
+	# A unit file in a higher-priority directory hides the same name in the others;
+	# name each hidden file once, even when /lib links to /usr/lib.
+	status_hidden=$nl
+	for status_dir in /etc/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+		if [ -n "$unit_fragment" ] && [ -f "$status_dir/tmpcleaner.service" ] &&
+			! same_file "$status_dir/tmpcleaner.service" "$unit_fragment" &&
+			resolve_path -e -- "$status_dir/tmpcleaner.service"; then
+			case "$status_hidden" in *"$nl$resolved_path$nl"*) continue ;; esac
+			status_hidden=$status_hidden$resolved_path$nl
+			status_line warning "$unit_fragment shadows $status_dir/tmpcleaner.service"
+		fi
+	done
+	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
+	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
+	case "$path_copy" in /*) ;; *) path_copy= ;; esac
+	while IFS= read -r status_exec; do
+		case "$status_exec" in *'path='*' ; argv[]='*) ;; *) continue ;; esac
+		exec_path=${status_exec#*path=}
+		exec_path=${exec_path%%' ; argv[]='*}
+		exec_argv=${status_exec#*' ; argv[]='}
+		exec_argv=${exec_argv%%' ; ignore_errors='*}
+		status_line 'service command' "$exec_argv"
+		if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then
+			status_line warning "the service runs $exec_path, which is missing or not executable"
+		fi
+		if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then
+			status_line warning "tmpcleaner on PATH is $path_copy, but the service runs $exec_path"
+		fi
+		# A source install in /usr/local/bin and a package in /usr/bin shadow each other.
+		for status_copy in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do
+			if [ -f "$status_copy" ] && ! same_file "$status_copy" "$exec_path" &&
+				{ [ -z "$path_copy" ] || ! same_file "$status_copy" "$path_copy"; }; then
+				status_line warning "another tmpcleaner is installed at $status_copy; the service runs $exec_path"
+			fi
+		done
+	done <<EOF
+$unit_exec
+EOF
+	[ -z "$unit_env" ] || status_line 'service environment' "$unit_env"
+	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
+	if printf '%s\n' "$unit_env" | LC_ALL=C grep -Eq '(^|[[:space:]"])TMPCLEANER_PREVIEW=1($|[[:space:]"])'; then
+		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
+	elif [ -n "$status_file_preview" ]; then
+		status_line rehearsal "on (TMPCLEANER_PREVIEW=1 in $env_file): timer runs reading it remove nothing"
+	elif [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then
+		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
+	else
+		status_line rehearsal off
+	fi
+	case "$unit_exit_time" in
+		''|n/a|0) status_when='' ;;
+		*) status_when=" at $unit_exit_time" ;;
+	esac
+	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then
+		status_line 'last run' "failed (${unit_result:-failed}, exit status ${unit_status:-unknown})$status_when"
+		status_exit=1
+	elif [ "$unit_active" = activating ]; then
+		status_line 'last run' 'running now'
+	elif [ -n "$status_when" ]; then
+		status_line 'last run' "succeeded (exit status ${unit_status:-0})$status_when"
+	else
+		status_line 'last run' 'none recorded'
+	fi
+	exit "$status_exit"
+fi
 
 # --check-config validates what every mode reads: configuration, drop-ins,
 # imported exclusions, filters and mounts, the scope of every cleanup root,

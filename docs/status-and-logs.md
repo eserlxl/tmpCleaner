@@ -2,6 +2,17 @@
 
 Timer status, the per-run summary, Prometheus metrics, scratch space, and the run interval.
 
+For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
+`--env-file=FILE` when the service reads an `EnvironmentFile=`). It reports the
+`systemd-tmpfiles` version and what it supports, the `--check-config` verdict,
+`/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
+from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
+and scheduled, which unit file and command the service runs, whether
+`TMPCLEANER_PREVIEW=1` keeps it rehearsing, and how its last run ended. It exits
+`1` when the configuration is invalid or the last run failed; see the
+[CLI reference](cli-reference.md) for every line. The timer schedule and run
+history come from systemd itself:
+
 ```sh
 systemctl list-timers tmpcleaner.timer
 journalctl -u tmpcleaner.service

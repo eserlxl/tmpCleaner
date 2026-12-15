@@ -39,6 +39,8 @@ expect 0 '--env-file=FILE' --help
 expect 0 'EnvironmentFile=' --help
 expect 0 '--print-expired-markers0' --help
 expect 0 'TMPCLEANER_CONF_D' --help
+expect 0 '--status         Report the systemd-tmpfiles version' --help
+expect 0 'accepts only a trailing' --help
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
@@ -95,6 +97,18 @@ expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --pri
 extra_arg=
 expect 1 "cannot read $home/missing.conf" --print-expired-markers0 TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_MARKER_AGE: bogus' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_AGE=bogus
+# --status accepts only --env-file=FILE and refuses anything else, or a missing file, before any probe.
+extra_arg=--dry-run
+expect 2 'unsupported argument: --dry-run' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg=--exclude-prefix=/tmp/tmpcleaner-check-package
+expect 2 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--drop-in=$here/tmpcleaner.conf"
+expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg='--env-file=relative.env'
+expect 2 'unsupported argument: --env-file=relative.env' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg="--env-file=$home/missing.env"
+expect 1 "--env-file requires a readable regular file: $home/missing.env" --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg=
 # --env-file=FILE rejects relative/repeated paths (exit 2), missing/non-regular/malformed files and
 # unknown keys (exit 1), validates loaded values, and lets explicit caller env win.
 extra_arg='--env-file=relative.env'
