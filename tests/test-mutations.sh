@@ -101,6 +101,11 @@ drop-in-escape-newline	gsub(/\n/, "\\n", p)	gsub(/\n/, "&", p)	FAIL: --check-con
 scratch-probe-write	{ printf x > "$scratch/.probe"; } 2>/dev/null	:	FAIL: unwritable RUNTIME_DIRECTORY and /dev/shm scratch must clean up both dirs and exit 1
 probe-rules-status73-filter	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ] && probe_without_parse_errors "$scratch/probe-errors"; }; then	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ]; }; then	FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic (prefixed)
 check-expired-markers-lookup	LC_ALL=C grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/expired-markers" || expired_rc=$?	{ [ ! -s "$scratch/nested-mounts" ] || ! grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; } && [ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] && ! grep -Fzxq -- "$mdir" "$scratch/markers" || expired_rc=$?	FAIL: --check must report an expired marker from the marker walk without sorting expired-markers or re-statting /tmp
+mountinfo-tab-refusal	if (index(line, "\t") || mount[1] !~ /^[0-9]+$/	if (0 || mount[1] !~ /^[0-9]+$/	FAIL: a raw tab in mountinfo must fail closed
+mountinfo-escape-refusal	if (index(encoded, "\\")) refuse("invalid mountinfo path")	if (0) refuse("invalid mountinfo path")	FAIL: mountinfo failure must stop real before cleanup
+dir-atime-selector	if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\]/ || selector[1] !~ /[BCM]/) {	if (0) {	FAIL: directory-atime selector 12h must refuse before walking (real)
+dir-atime-inherit-262	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 262 ]; then	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 261 ]; then	FAIL: unaged X under abcmBCM:12h must refuse before walking on systemd 261 (real)
+atime-ready-marker	[ -s "$ready" ] || exit 125	:	FAIL: genuine atime-walk failure (unshare-noop) must abort before protection walks
 EOF
 }
 
