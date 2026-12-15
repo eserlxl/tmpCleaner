@@ -2890,8 +2890,13 @@ for bad_age_rule in \
 	"d $dir - - - mM:" \
 	"d $dir - - - :12h" \
 	"d $dir - - - ~xyz:12h" \
+	"d $dir - - - 99999999999999999999y" \
+	"d $dir - - - 18446744073709551615us" \
+	"d $dir - - - \"250000y 250000y 250000y\"" \
 	"D $dir - - - bogusage" \
-	"D $dir - - - xyz:12h"; do
+	"D $dir - - - xyz:12h" \
+	"D $dir - - - 99999999999999999999y" \
+	"D $dir - - - 18446744073709551615us"; do
 	printf '%s\n' "$bad_age_rule" > "$cfg/bad-age.conf"
 	status=0
 	TMPCLEANER_AGE=6h TMPCLEANER_CONF="$cfg/bad-age.conf" sh "$here/tmpcleaner" --check-config \
@@ -2903,6 +2908,42 @@ for bad_age_rule in \
 	fi
 done
 rm -f "$cfg/bad-age.conf" "$cfg/bad-age.out" "$cfg/bad-age.err"
+# Overflowing d/D ages also stay untouched under pressure mode while valid finite ages are overridden.
+printf '%s\n' \
+	"d $dir - - - mM:99999999999999999999y" \
+	"D $dir - - - mM:18446744073709551615us" \
+	"d $dir - - - mM:9000000000000000000us" \
+	"d $dir - - - mM:8999999999999998976us" \
+	"d $dir - - - mM:285193y" \
+	"d $dir - - - mM:285192y" \
+	"d $dir - - - mM:3422314M" \
+	"d $dir - - - mM:3422313M" > "$cfg/overflow-age.conf"
+overflow_expected=$(printf '%s\n' \
+	"d $dir - - - mM:99999999999999999999y" \
+	"D $dir - - - mM:18446744073709551615us" \
+	"d $dir - - - mM:9000000000000000000us" \
+	"d $dir - - - mM:6h" \
+	"d $dir - - - mM:285193y" \
+	"d $dir - - - mM:6h" \
+	"d $dir - - - mM:3422314M" \
+	"d $dir - - - mM:6h")
+status=0
+overflow_out=$(TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=6h TMPCLEANER_CONF="$cfg/overflow-age.conf" \
+	sh "$here/tmpcleaner" --print-rules 2>"$cfg/overflow-age.err") || status=$?
+overflow_rules=$(printf '%s\n' "$overflow_out" | grep '^[dD] ' || :)
+if [ "$status" -ne 0 ] || [ "$overflow_rules" != "$overflow_expected" ] ||
+	[ "$(cat "$cfg/overflow-age.err")" != 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), using age 6h' ]; then
+	echo "FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages"
+	fail=1
+fi
+status=0
+TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=6h TMPCLEANER_CONF="$cfg/overflow-age.conf" \
+	sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/overflow-age.err" || status=$?
+if [ "$status" -eq 0 ] || ! grep -Fq "Invalid age '99999999999999999999y'" "$cfg/overflow-age.err"; then
+	echo "FAIL: pressure mode --dry-run must let systemd-tmpfiles reject overflowing d/D ages"
+	fail=1
+fi
+rm -f "$cfg/overflow-age.conf" "$cfg/overflow-age.err"
 # Tabs and trailing whitespace must not leave the old age behind as an extra field.
 printf 'd\t%s\t-\t-\t-\tamM:6h \n' "$dir" > "$cfg/ws.conf"
 ws_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$cfg/ws.conf sh "$here/tmpcleaner" --print-rules)

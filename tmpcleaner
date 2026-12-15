@@ -2281,17 +2281,33 @@ emit_config_file() {
 		function age_skipped() {
 			print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " masked($0) > "/dev/stderr"
 		}
-		function finite_timespan(span, ws) {
+		# Accept finite systemd timespans below 9e18 us so overflowing ages stay untouched.
+		function finite_timespan(span, ws, value, unit, scale, total) {
 			sub(/^[ \t]+/, "", span)
 			if (span == "") return 0
+			total = 0
 			while (span != "") {
 				if (!match(span, /^([+]?[0-9]+([.][0-9]+)?|[.][0-9]+)/)) return 0
+				value = substr(span, 1, RLENGTH) + 0
 				span = substr(span, RLENGTH + 1)
 				ws = sub(/^[ \t]+/, "", span)
 				if (match(span, /^(usec|us|\316\274s|\302\265s|msec|ms|seconds?|sec|s|minutes?|min|m|hours?|hr|h|days?|d|weeks?|w|months?|M|years?|y)/)) {
+					unit = substr(span, 1, RLENGTH)
 					span = substr(span, RLENGTH + 1)
 					sub(/^[ \t]+/, "", span)
+					if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1
+					else if (unit ~ /^ms/) scale = 1e3
+					else if (unit ~ /^s/) scale = 1e6
+					else if (unit ~ /^mo/ || unit == "M") scale = 2.6298e12
+					else if (unit ~ /^m/) scale = 6e7
+					else if (unit ~ /^h/) scale = 3.6e9
+					else if (unit ~ /^d/) scale = 8.64e10
+					else if (unit ~ /^w/) scale = 6.048e11
+					else scale = 3.15576e13
 				} else if (span != "" && !ws) return 0
+				else scale = 1e6
+				total += value * scale
+				if (total >= 9e18) return 0
 			}
 			return 1
 		}

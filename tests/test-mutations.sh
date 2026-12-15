@@ -93,6 +93,7 @@ env-file-caller-precedence	TMPCLEANER_AGE) [ -n "${TMPCLEANER_AGE+x}" ] || { TMP
 env-file-preview-recompute	previewing=1 dry_run_mode=--dry-run	dry_run_mode=--dry-run	FAIL: TMPCLEANER_PREVIEW=1 from --env-file must preview without removing files or writing metrics
 env-file-nul-refusal	if (index(line, "\0")) {	if (0) {	FAIL: --env-file must reject raw NUL bytes
 age-override-finite-guard	if (finite_timespan(substr(age, RLENGTH + 1))) {	if (1) {	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+age-override-overflow-guard	if (total >= 9e18) return 0	if (0) return 0	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
 metrics-lock-symlink	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } &&	FAIL: symlinked .lck must be rejected before stat or flock without altering the link
 metrics-lock-owner	[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] &&	[ -n "$(stat -c %u -- "$mlock" 2>/dev/null)" ] &&	FAIL: foreign-owned .lck must be rejected after stat ownership check without calling flock
 metrics-prior-symlink	if [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_METRICS" ]; then	if [ -f "$TMPCLEANER_METRICS" ]; then	FAIL: metrics symlink must be replaced without inheriting prior counters or modifying target
