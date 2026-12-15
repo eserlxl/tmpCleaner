@@ -371,11 +371,16 @@ can compute multi-hour or daily totals and failure rates with `increase()` and
 Inside the `<name>.lck` flock, `tmpcleaner` reads prior counter values only
 when `TMPCLEANER_METRICS` is an existing regular, non-symlink file, adds the
 current run's deltas, and publishes the updated totals atomically. Missing or
-unparseable prior counter lines default cleanly to `0`, and a symlink at
-`TMPCLEANER_METRICS` is replaced atomically without reading or altering its
-target (so counters start from `0` plus the current run). Removing the `.prom`
-file resets all counters to `0`, which PromQL `increase()` and `rate()` handle
-automatically as a counter reset:
+unparseable prior counter lines default cleanly to `0`. An existing directory or
+a symlink pointing to a directory at `TMPCLEANER_METRICS` is refused before
+locking or writing with `cannot write metrics` on stderr (leaving it and any
+symlink target untouched without changing the run's exit status), while any
+other symlink (such as a symlink to a regular file or a dangling symlink) is
+replaced atomically without reading or altering its target (so counters start
+from `0` plus the current run, and failed runs write `0` for
+`tmpcleaner_last_success_timestamp_seconds`). Removing the `.prom` file resets
+all counters to `0`, which PromQL `increase()` and `rate()` handle automatically
+as a counter reset:
 
 ```promql
 # Files and bytes removed over the last 24 hours
