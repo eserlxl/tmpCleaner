@@ -136,6 +136,11 @@ socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should 
 socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
 zombie-leader-worker-count	threads[1] > workers[pid] + 1	threads[1] > workers[pid] + 2	FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers
 tmpdir-lexical-scope	if (depth > 1 && components[1] == "tmp") {	if (1) {	FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates
+env-file-control-refusal	if (line ~ /[\001-\010\012-\037\177]/) {	if (0) {	FAIL: --env-file must reject control bytes fail-closed (esc-comment)
+env-file-double-quote-syntax	if (val ~ /[\\\044\140\t]/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF="$HOME/a.conf")
+env-file-unquoted-syntax	if (raw ~ /[ \t"\047\\\044\140;&|<>()#]/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF=$HOME/a.conf)
+exclude-outside-tmp-refusal	*) printf '%stmpcleaner: %s must be under /tmp: %s\n' "$err_tag" "$1" "$excl_shown" >&2; exit "$errstatus" ;;	*) ;;	FAIL: --print-rules --exclude-prefix=/var/x should be rejected with exit 1 before cleaning
+from0-batched-outside-tmp	if (excl != "/tmp" && substr(excl, 1, 5) != "/tmp/") {	if (0) {	FAIL: --print-rules --exclude-from0 (outside) should be rejected with exit 1 before cleaning
 EOF
 }
 
