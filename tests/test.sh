@@ -11619,6 +11619,30 @@ for check_target in "$nested_sim/submount" "$nested_sim/submount/dir" "$nested_s
 		fail=1
 	fi
 done
+printf 'd %s - - - amM:12h\nx %s/submount/dir\n' \
+	"$nested_tree" "$nested_sim" > "$cfg/nested-rule.conf"
+for nested_rule_case in \
+	"$nested_sim/submount/dir/file||tmpcleaner: kept because it is on a nested /tmp mount|keep nested_root precedence over configuration rules" \
+	"$nested_sim/submount/dir|--exclude-prefix=$nested_sim/submount/dir/file|tmpcleaner: kept because it is on a nested /tmp mount|keep nested_root precedence over descendant --exclude-prefix" \
+	"$nested_sim/submount/dir/file|--exclude-prefix=$nested_sim/submount/dir/file|tmpcleaner: kept by an explicit --exclude-prefix|let covering --exclude-prefix beat nested_root"; do
+	nested_target=${nested_rule_case%%|*}
+	nested_rest=${nested_rule_case#*|}
+	nested_excl=${nested_rest%%|*}
+	nested_rest=${nested_rest#*|}
+	nested_want_err=${nested_rest%|*}
+	nested_what=${nested_rest##*|}
+	set -- --check "$nested_target"
+	[ -z "$nested_excl" ] || set -- "$@" "$nested_excl"
+	status=0
+	check_out=$(CAT_SHIM_OUT=/dev/null MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-rule.conf \
+		sh "$here/tmpcleaner" "$@" 2> "$cfg/nested.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $nested_target" ] ||
+		[ "$(cat "$cfg/nested.err")" != "$nested_want_err" ]; then
+		echo "FAIL: --check must $nested_what"
+		fail=1
+	fi
+done
+rm -f "$cfg/nested-rule.conf"
 status=0
 check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_CONF=$cfg/nested-check.conf \
 	sh "$here/tmpcleaner" --check "$nested_sim" 2> "$cfg/nested.err") || status=$?
@@ -16418,6 +16442,18 @@ for standalone_case in single overlap; do
 		fail=1
 	fi
 done
+: > "$cfg/rulekeep-standalone-x.calls"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null CLEAN_SHIM_MARKER="$cfg/rulekeep-standalone-x.calls" \
+	TMPCLEANER_CONF=$cfg/rulekeep-standalone-x.conf sh "$here/tmpcleaner" \
+	--check "$dir/rulekeep/job-1/old" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/job-1/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/job-1/old" ] ||
+	[ "$(wc -l < "$cfg/rulekeep-standalone-x.calls")" -ne 4 ]; then
+	echo 'FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers'
+	fail=1
+fi
+rm -f "$cfg/rulekeep-standalone-x.calls"
 standalone_aged_keep=$cfg/rulekeep-standalone-aged.conf.d/50-old.conf
 standalone_aged_overlap=$cfg/rulekeep-standalone-aged.conf.d/60-overlap.conf
 standalone_aged_nested=$cfg/rulekeep-standalone-aged.conf.d/70-nested.conf
@@ -16665,8 +16701,8 @@ rm -rf "$cfg/rulekeep-override-aged.conf" "$cfg/rulekeep-override-aged.conf.d" \
 	"$cfg/rulekeep-override-unparsed-inherit.conf" "$cfg/rulekeep-override-unparsed-inherit.conf.d" \
 	"$cfg/rulekeep-override-multi.conf" "$cfg/rulekeep-override-multi.conf.d"
 # Unsupported bracket sets must not abort the reason matcher for a path kept by age.
-printf 'd %s/rulekeep - - - amM:24h\nx %s/rulekeep/[z-a]*\nx %s/rulekeep/[!]-A]\nx %s/rulekeep/[]a]\n' \
-	"$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"
+printf 'd %s/rulekeep - - - amM:24h\nx %s/rulekeep/[z-a]*\nx %s/rulekeep/[9-0]*\nx %s/rulekeep/[!]-A]\nx %s/rulekeep/[]a]\n' \
+	"$dir" "$dir" "$dir" "$dir" "$dir" > "$cfg/rulekeep.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep.conf sh "$here/tmpcleaner" --check "$dir/rulekeep/5" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/5" ] ||
@@ -16674,6 +16710,49 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/5" ] ||
 	echo 'FAIL: --check must skip unsupported bracket sets and give the generic reason without awk errors'
 	fail=1
 fi
+# FNM_PERIOD: wildcards never match leading dots unless the pattern component begins with '.'.
+mkdir -p "$dir/rulekeep/.hidden"
+printf 'fresh\n' > "$dir/rulekeep/.hidden/fresh"
+printf 'kept\n' > "$dir/rulekeep/.dotkeep"
+old "$dir/rulekeep/.hidden" "$dir/rulekeep/.dotkeep"
+printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/*\nx %s/rulekeep/.dot*\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-dot.conf"
+: > "$cfg/rulekeep-dot.calls"
+: > "$cfg/rulekeep-dot.walks"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null CLEAN_SHIM_MARKER="$cfg/rulekeep-dot.calls" \
+	FIND_SHIM_CHECK_LOG="$cfg/rulekeep-dot.walks" TMPCLEANER_CONF=$cfg/rulekeep-dot.conf \
+	sh "$here/tmpcleaner" --check "$dir/rulekeep/.hidden" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/.hidden" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $dir/rulekeep/.hidden/fresh" ] ||
+	[ "$(wc -l < "$cfg/rulekeep-dot.calls")" -ne 1 ] ||
+	[ "$(wc -l < "$cfg/rulekeep-dot.walks")" -ne 1 ]; then
+	echo 'FAIL: --check must honour FNM_PERIOD for a leading dot component without probing wildcard globs'
+	fail=1
+fi
+printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/*/fresh\n' "$dir" "$dir" > "$cfg/rulekeep-dot.conf"
+: > "$cfg/rulekeep-dot.calls"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null CLEAN_SHIM_MARKER="$cfg/rulekeep-dot.calls" \
+	TMPCLEANER_CONF=$cfg/rulekeep-dot.conf \
+	sh "$here/tmpcleaner" --check "$dir/rulekeep/.hidden/fresh" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/.hidden/fresh" ] ||
+	[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ] ||
+	[ "$(wc -l < "$cfg/rulekeep-dot.calls")" -ne 1 ]; then
+	echo 'FAIL: --check must honour FNM_PERIOD for an ancestor dot component without probing wildcard globs'
+	fail=1
+fi
+printf 'd %s/rulekeep - - - amM:12h\nx %s/rulekeep/*\nx %s/rulekeep/.dot*\n' \
+	"$dir" "$dir" "$dir" > "$cfg/rulekeep-dot.conf"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-dot.conf \
+	sh "$here/tmpcleaner" --check "$dir/rulekeep/.dotkeep" 2>"$cfg/check.err") || status=$?
+if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/.dotkeep" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/.dot*" ]; then
+	echo 'FAIL: --check must match a dot-prefixed glob against a leading dot'
+	fail=1
+fi
+rm -rf "$dir/rulekeep/.hidden" "$dir/rulekeep/.dotkeep" "$cfg/rulekeep-dot.conf" "$cfg/rulekeep-dot.calls" "$cfg/rulekeep-dot.walks"
 suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *"dir.XXXXXX')
 touch "$suggest_awkward/old"
 old "$suggest_awkward/old" "$suggest_awkward"

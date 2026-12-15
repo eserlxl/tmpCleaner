@@ -116,6 +116,14 @@ atime-ready-marker	[ -s "$ready" ] || exit 125	:	FAIL: genuine atime-walk failur
 suggest-info-refused-gate	if (priority[1] % 8 != 6) {	if (!($0 in forged)) record_refused($0); if (priority[1] % 8 != 6) {	FAIL: info-priority preview lines must never suppress direct r/R warnings
 suggest-direct-r-guard	if (key in direct) {	if (0) {	FAIL: suggestions must name the direct removal rules to edit and protect the removable child
 suggest-refused-root-filter	if (refused_root(root)) continue	if (0) continue	FAIL: --suggest-exclusions must not group entries under a refused aliased d root
+check-omit-ancestor-x	if (!((n in ancestor_x) && decode_action($0) ~ /^X/)) next	next	FAIL: --check must attribute child x rule under standalone X (overlap)
+check-active-cleanup-unaged	if (!(6 in f) || rule_age(f[6]) == "") next	if (0) next	FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers
+check-glob-fnm-period	for (i = 1; i <= n; i++) if (substr(t[i], 1, 1) == "." && substr(g[i], 1, 1) != ".") return 0	for (i = 1; i <= n; i++) if (0) return 0	FAIL: --check must honour FNM_PERIOD for a leading dot component without probing wildcard globs
+check-glob-descending-range	if (substr(set, k + 1, 1) == "-" && substr(set, k, 1) ~ /[0-9]/ && substr(set, k, 1) > substr(set, k + 2, 1)) kept = set	if (0) kept = set	FAIL: --check must skip unsupported bracket sets and give the generic reason without awk errors
+check-keep-rule-x-ancestor	if (type ~ /^X/ && p != target) {	if (0 && type ~ /^X/ && p != target) {	FAIL: --check must attribute child x rule under standalone X
+check-x-ancestor-record	print i > ENVIRON["ANCESTOR_X"]	0	FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers
+check-nested-mount-precedence	'tmpcleaner: kept by an explicit --exclude-from0 entry') ;;	'tmpcleaner: kept by an explicit --exclude-from0 entry'|[0-9]*|desc-excluded*) ;;	FAIL: --check must keep nested_root precedence over configuration rules
+check-desc-excluded-counterfactual	desc-excluded*)	desc-excluded-disabled*)	FAIL: --check must not blame an earlier-sorted existing descendant --exclude-prefix when a young entry keeps the directory
 EOF
 }
 
