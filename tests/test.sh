@@ -11759,6 +11759,85 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_dec="$cfg/st-dec"
+mkdir "$st_dec"
+# 1-, 2-, 3-, and 4-byte UTF-8 Unicode escapes (including surrogate and range boundaries)
+# decode to real UTF-8 config paths.
+st_utf8_conf="$st_dec/$(printf 'st-utf8-A-\303\251-\342\202\254-\360\237\230\200-\355\237\277-\356\200\200-\364\217\277\277.conf')"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_utf8_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment="TMPCLEANER_CONF=%s/st-utf8-\\u0041-\\u00e9-\\u20ac-\\U0001f600-\\uD7FF-\\uE000-\\U0010ffff.conf"' "$st_dec")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_utf8_conf: valid"; then
+	echo 'FAIL: --status must decode 1-, 2-, 3-, and 4-byte UTF-8 Unicode escapes in service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Invalid surrogates, out-of-range Unicode code points, and zero escapes stay literal.
+st_fallback_conf=$st_dec/'st-fallback-\uD800-\uDFFF-\U0000d800-\U00110000-\u0000-\U00000000-\000-\x00.conf'
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_fallback_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment="TMPCLEANER_CONF=%s"' "$st_fallback_conf")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_fallback_conf: valid"; then
+	echo 'FAIL: --status must keep invalid surrogate, out-of-range, and zero escapes literal in service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Octal escapes, \s, \ , \', uppercase hex, unknown escapes, and a trailing backslash
+# decode without splitting an unquoted Environment= word.
+st_esc_conf="$st_dec/$(printf 'st oct A \303\251 J') 's' space \\z \\u12 \\400 trail\\"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_esc_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=TMPCLEANER_CONF=$st_dec/st\\040oct\\040\\101\\040\\303\\251\\040\\x4A\\040\\'s\\'\\sspace\\ \\z\\ \\u12\\ \\400\\ trail\\"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_esc_conf: valid"; then
+	echo 'FAIL: --status must decode octal, escaped-space, unknown, and trailing-backslash escapes in service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Control C-escapes (\a, \b, \f, \n, \r, \t, \v) decode to exact config paths and are
+# masked on --status stdout.
+st_ctrl_esc_conf="$st_dec/$(printf 'st-ctrl-\007\010\014\012\015\011\013.conf')"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_ctrl_esc_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment="TMPCLEANER_CONF=%s/st-ctrl-\\a\\b\\f\\n\\r\\t\\v.conf"' "$st_dec")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_dec/st-ctrl-???????.conf: valid" ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must decode control C-escapes in service Environment= to exact config paths and mask them on stdout'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Single-quoted assignments (such as 'TMPCLEANER_AGE=6h') and mixed quote segments
+# preserve spaces and literal opposite quotes across whitespace-separated entries.
+st_sq_conf="$st_dec/st single \"q\".conf"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_sq_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf "Environment=  'TMPCLEANER_CONF=%s'\tTMPCLEANER_AGE=\"6 hours\" 'TMPCLEANER_AGE=6h' 'TMPCLEANER_PREVIEW=1'" "$st_sq_conf")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_sq_conf: valid" \
+		'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	echo "FAIL: --status must decode single-quoted TMPCLEANER_* assignments (including 'TMPCLEANER_AGE=6h') in service Environment="
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_mix_conf="$st_dec/st mixed 's' \"d\".conf"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_mix_conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment=IGNORED =ignored TMPCLEANER_CONF=\047%s/st mixed \047\\\047s\\\047" \\"d\\".conf" \047TMPCLEANER_AGE=6h\047' "$st_dec")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_mix_conf: valid" 'rehearsal: off'; then
+	echo 'FAIL: --status must decode mixed single- and double-quoted segments and ignore words without a key=value in service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # Caller environment and --env-file take precedence over tmpcleaner.service Environment=
 # (including explicit empty overrides).
 st_units "$cfg/st-bin/tmpcleaner" \
@@ -12169,7 +12248,7 @@ for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "-
 		fail=1
 	fi
 done
-rm -rf "$st_root" "$st_qdir" "$cfg/st-bin" "$cfg/st-units" "$cfg/st-shadow" "$cfg/st.conf" "$cfg/st.cat" \
+rm -rf "$st_root" "$st_qdir" "$st_dec" "$cfg/st-bin" "$cfg/st-units" "$cfg/st-shadow" "$cfg/st.conf" "$cfg/st.cat" \
 	"$cfg/st.df" "$cfg/st.env" "$cfg/st-other.env" "$cfg/st-link.env" "$cfg/st-override.env" \
 	"$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"
 # --env-file=FILE safely loads unset TMPCLEANER_* variables without shell evaluation,
