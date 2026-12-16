@@ -106,13 +106,41 @@ fail_check() {
 	printf 'FAIL %s: %s\n' "$1" "$2"
 	fail=1
 }
+check_status() {
+	status_path=$1
+	status_forbid=$2
+	shift 2
+	status_rc=0
+	status_err_msg=
+	if [ -n "$status_path" ]; then
+		status_out=$(env PATH="$status_path" /usr/bin/tmpcleaner --status 2>&1) || status_rc=$?
+	else
+		status_out=$(/usr/bin/tmpcleaner --status 2>&1) || status_rc=$?
+	fi
+	if [ "$status_rc" -ne 0 ]; then
+		status_err_msg="/usr/bin/tmpcleaner --status${status_path:+ (PATH=$status_path)} exited $status_rc: $status_out"
+		return 1
+	fi
+	if printf '%s\n' "$status_out" | grep -Eq -- "$status_forbid"; then
+		status_err_msg="unexpected --status warning or diagnostic${status_path:+ (PATH=$status_path)}: $status_out"
+		return 1
+	fi
+	for status_want do
+		if ! printf '%s\n' "$status_out" | grep -Fxq -- "$status_want"; then
+			status_err_msg="/usr/bin/tmpcleaner --status${status_path:+ (PATH=$status_path)} missing '$status_want': $status_out"
+			return 1
+		fi
+	done
+	return 0
+}
 
 pkg=/pkg/linux-tmpcleaner.pkg.tar
 
 # (1) pacman -U --noconfirm installs /usr/bin/tmpcleaner,
 # /usr/lib/systemd/system/tmpcleaner.service and .timer,
 # /etc/tmpcleaner/tmpcleaner.conf and the license, the service's ExecStart
-# names /usr/bin/tmpcleaner, tmpcleaner.timer is not enabled, and .default is absent.
+# names /usr/bin/tmpcleaner, tmpcleaner.timer is not enabled, .default is absent,
+# and live /usr/bin/tmpcleaner --status passes with no warnings.
 # A clean install prints no source-install warning.
 if ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then
 	fail_check "pacman -U install" "$out"
@@ -138,6 +166,16 @@ else
 		fail_check "pacman -U install" "license file $lic missing on disk"
 	elif [ "$enabled" = enabled ] || [ "$active" = active ]; then
 		fail_check "pacman -U install" "tmpcleaner.timer state is enabled=$enabled active=$active"
+	elif ! check_status '' '^(warning|systemd|tmpcleaner):' \
+		'config: /etc/tmpcleaner/tmpcleaner.conf: valid' \
+		'timer: tmpcleaner.timer disabled, inactive (dead); start it with: systemctl enable --now tmpcleaner.timer' \
+		'timer last trigger: never' \
+		'timer next run: not scheduled' \
+		'service: tmpcleaner.service from /usr/lib/systemd/system/tmpcleaner.service' \
+		'service command: /usr/bin/tmpcleaner' \
+		'rehearsal: off' \
+		'last run: none recorded'; then
+		fail_check "pacman -U install" "$status_err_msg"
 	else
 		pass "pacman -U install"
 	fi
@@ -215,6 +253,30 @@ migration_files() {
 	done
 }
 
+check_shadowed_status() {
+	check_status "$1" "$2" \
+		'config: /etc/tmpcleaner/tmpcleaner.conf: valid' \
+		'warning: /etc/systemd/system/tmpcleaner.timer shadows /usr/lib/systemd/system/tmpcleaner.timer' \
+		'service: tmpcleaner.service from /etc/systemd/system/tmpcleaner.service' \
+		'warning: /etc/systemd/system/tmpcleaner.service shadows /usr/lib/systemd/system/tmpcleaner.service' \
+		'service command: /usr/local/bin/tmpcleaner' \
+		"$3" \
+		'rehearsal: off'
+}
+
+# With both installs present, /usr/local/bin ahead of /usr/bin on PATH matches
+# the service command so --status warns about the extra /usr/bin copy; without
+# /usr/local/bin on PATH, command -v resolves to /usr/bin so --status warns of
+# the PATH mismatch instead.
+check_migration_status() {
+	check_shadowed_status /usr/local/bin:/usr/bin:/bin \
+		'^(systemd|tmpcleaner):|tmpcleaner on PATH is' \
+		'warning: another tmpcleaner is installed at /usr/bin/tmpcleaner; the service runs /usr/local/bin/tmpcleaner' &&
+	check_shadowed_status /usr/bin:/bin \
+		'^(systemd|tmpcleaner):|another tmpcleaner is installed at' \
+		'warning: tmpcleaner on PATH is /usr/bin/tmpcleaner, but the service runs /usr/local/bin/tmpcleaner'
+}
+
 check_migration() {
 	scenario=$1
 	shift
@@ -251,6 +313,8 @@ check_migration() {
 			fail_check "$scenario ($transaction)" "unexpected migration advice: $out"
 		elif [ "$(migration_files)" != "$before" ]; then
 			fail_check "$scenario ($transaction)" "local files or symlinks changed"
+		elif [ "$scenario" = "source install left in place" ] && ! check_migration_status; then
+			fail_check "$scenario ($transaction)" "$status_err_msg"
 		else
 			pass "$scenario ($transaction)"
 		fi
