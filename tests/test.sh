@@ -16013,6 +16013,51 @@ if [ "$status" -ne 0 ] || [ -e "$counter_root/largebytes" ] ||
 	echo 'FAIL: cumulative byte counters above 32-bit range must accumulate as plain integers'
 	fail=1
 fi
+# Overflowing all-digit prior counters reset cleanly to 0, and duplicate prior
+# lines honor the first occurrence.
+printf 'tmpcleaner_runs_total 2\ntmpcleaner_removed_bytes_total 1%0304d\n' 0 > "$cfg/counters-corrupt.prom"
+printf '1234567' > "$counter_root/overflowbytes"
+old "$counter_root/overflowbytes"
+status=0
+TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 0 ] || [ -e "$counter_root/overflowbytes" ] ||
+	! grep -Fxq 'tmpcleaner_runs_total 3' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 7' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: overflowing all-digit prior counters must reset cleanly to 0'
+	fail=1
+fi
+cat > "$cfg/counters-corrupt.prom" <<'EOF'
+tmpcleaner_last_success_timestamp_seconds 12345
+tmpcleaner_last_success_timestamp_seconds 99999
+tmpcleaner_runs_total 10
+tmpcleaner_runs_total 99
+tmpcleaner_failures_total{category="protection"} 4
+tmpcleaner_failures_total{category="protection"} 99
+tmpcleaner_failures_total{category="backend"} 5
+tmpcleaner_failures_total{category="backend"} 99
+tmpcleaner_removed_files_total 2
+tmpcleaner_removed_files_total 99
+tmpcleaner_removed_directories_total 3
+tmpcleaner_removed_directories_total 99
+tmpcleaner_removed_bytes_total 8
+tmpcleaner_removed_bytes_total 99
+EOF
+status=0
+shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 42 ] ||
+	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 12345' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 11' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="protection"} 4' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 6' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 2' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_directories_total 3' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 8' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: duplicate prior metric lines must honor the first occurrence'
+	fail=1
+fi
 rm -rf "$counter_root" "$cfg/counters.conf" "$cfg/counters.prom" "$cfg/counters.lck" "$cfg/counters.clean" \
 	"$cfg/counters-target.prom" "$cfg/counters-target.expected" \
 	"$cfg/counters-link.prom" "$cfg/counters-link.lck" \
