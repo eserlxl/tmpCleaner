@@ -247,8 +247,8 @@ Environment variables:
   TMPCLEANER_CONF_D         Override drop-in directory holding *.conf files
                             (unset or empty: <TMPCLEANER_CONF>.d; when set, must
                             exist as a readable, searchable directory)
-  TMPCLEANER_AGE            Override duration on every aged d and D rule
-                            (e.g. 6h, 30m)
+  TMPCLEANER_AGE            Override finite durations on d and D rules
+                            (any modifier) (e.g. 6h, 30m)
   TMPCLEANER_MARKER_AGE     Expire markers by modification age (default: never)
                             Positive integer of at most six digits with m, min,
                             h, d or w (e.g. 1h); expired markers are named on
@@ -272,8 +272,9 @@ Environment variables:
                             larger of block and inode usage counts ('-' = 0).
                             If df fails or prints unexpected output, the run
                             aborts (exit 1, or 2 with --check/--check0)
-  TMPCLEANER_FULL_AGE       Age duration for every aged d and D rule when /tmp
-                            usage meets or exceeds TMPCLEANER_FULL_PERCENT
+  TMPCLEANER_FULL_AGE       Age duration to override finite durations on
+                            d and D rules when /tmp usage meets or exceeds
+                            TMPCLEANER_FULL_PERCENT
   TMPCLEANER_LIST           Set to 1 to list removed paths with control bytes
                             and backslashes escaped, top for the top-10
                             per-entry breakdown, or nul for raw NUL-separated
@@ -287,8 +288,9 @@ Environment variables:
                             owning user instead of by path (default: path;
                             --suggest-exclusions is unaffected)
   TMPCLEANER_SUMMARY        Set to json for one JSON completion record on stderr
-                            per real run, or one preview record per --dry-run
-                            (default: prose)
+                            per real run, or one preview record per --dry-run,
+                            TMPCLEANER_PREVIEW=1 or TMPCLEANER_PREVIEW=summary
+                            run (default: prose)
   TMPCLEANER_METRICS        Absolute path of a *.prom file for the
                             node_exporter textfile collector (real runs only)
 EOF
