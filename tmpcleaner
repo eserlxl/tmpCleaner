@@ -509,6 +509,21 @@ else
 	esac
 fi
 
+# The TMPCLEANER_* variables --env-file accepts and --status imports from the
+# service's Environment=, in documentation order. Names only, so loops may eval them.
+env_allowlist='TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE
+TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN
+TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE
+TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP
+TMPCLEANER_SUMMARY TMPCLEANER_METRICS'
+# Join the words of the list with single spaces for an awk string literal.
+join_words() { printf '%s' "$*"; }
+# shellcheck disable=SC2086 # word-split the fixed name list
+env_allowlist_awk='
+	order_n = split("'"$(join_words $env_allowlist)"'", order, " ")
+	for (i = 1; i <= order_n; i++) allowed[order[i]] = 1
+'
+
 if [ -n "$env_file" ]; then
 	if [ ! -f "$env_file" ] || [ ! -r "$env_file" ]; then
 		printf '%s\n' "${err_tag}tmpcleaner: --env-file requires a readable regular file: $(mask_controls "$env_file")" >&2
@@ -519,13 +534,7 @@ if [ -n "$env_file" ]; then
 			err_tag = ENVIRON["ERR_TAG"]
 			file = ENVIRON["FILE"]
 			shown_file = masked(file)
-			order_n = split( \
-				"TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE " \
-				"TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN " \
-				"TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE " \
-				"TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP " \
-				"TMPCLEANER_SUMMARY TMPCLEANER_METRICS", order, " ")
-			for (i = 1; i <= order_n; i++) allowed[order[i]] = 1
+			'"$env_allowlist_awk"'
 
 			lineno = 0
 			while ((got = (getline line < file)) > 0) {
@@ -651,29 +660,23 @@ probe_backend() {
 	fi
 }
 
-# --status runs --check-config as a child with the same settings, so an invalid
-# configuration still leaves the rest of the report; the child prints its own
-# diagnostics. The report reads no configuration, so the settings are cleared
-# and none of the validation below can end it early.
+# --status defers its --check-config child until after querying systemctl show
+# so unset TMPCLEANER_* settings can be filled from tmpcleaner.service's
+# Environment=. Save caller and --env-file settings here, then clear them so
+# none of the validation below can end the report early.
 if [ "${1:-}" = --status ]; then
 	probe_backend 2>/dev/null
-	status_conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
-	status_config=valid
-	if [ "$tmpfiles_version" -gt 0 ] && [ "$tmpfiles_version" -lt 256 ]; then
-		status_config=unchecked
-	elif ! sh "$0" --check-config > /dev/null; then
-		status_config=invalid
-	fi
+	for status_key in $env_allowlist; do
+		eval "status_set_$status_key=\${$status_key+x} status_val_$status_key=\${$status_key:-}"
+	done
 	# A service EnvironmentFile= with this line makes every timer run a preview.
 	status_file_preview=
 	case "$nl${env_entries:-}$nl" in
 		*"${nl}TMPCLEANER_PREVIEW=1$nl"*) status_file_preview=1 ;;
 		*"${nl}TMPCLEANER_PREVIEW=summary$nl"*) status_file_preview=summary ;;
 	esac
-	unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH \
-		TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE \
-		TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH \
-		TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS
+	# shellcheck disable=SC2086 # word-split the fixed name list
+	unset $env_allowlist
 fi
 
 if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
@@ -3275,6 +3278,160 @@ EOF
 			*) unit_state=${unit_load:-unknown} ;;
 		esac
 	}
+	# Parse TMPCLEANER_* assignments from systemd's C-quoted Environment= string,
+	# filtering through the 17-variable allowlist, and fill only variables unset
+	# in the caller environment and --env-file.
+	status_unit_preview=
+	status_fill_unit_env() {
+		[ -n "$unit_env" ] || return 0
+		mkdir -p -- "$scratch/unit-env" || exit "$errstatus"
+		status_unit_keys=$(
+			OUT_DIR=$scratch/unit-env UNIT_ENV=$unit_env LC_ALL=C gawk '
+				function utf8(cp) {
+					if (cp <= 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)) return ""
+					if (cp < 128) return sprintf("%c", cp)
+					if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+					if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+					return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+				}
+				BEGIN {
+					'"$env_allowlist_awk"'
+					s = ENVIRON["UNIT_ENV"]
+					out_dir = ENVIRON["OUT_DIR"]
+					n = length(s)
+					i = 1
+					while (i <= n) {
+						while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++
+						if (i > n) break
+						word = ""
+						quote = ""
+						while (i <= n) {
+							c = substr(s, i, 1)
+							if (quote == "" && c ~ /[ \t\r\n]/) break
+							if (c == "\\") {
+								if (i == n) { word = word "\\"; i++; break }
+								i++
+								esc = substr(s, i, 1)
+								if (match(substr(s, i, 9), /^(x[[:xdigit:]]{2}|[0-3][0-7]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})/)) {
+									seq = substr(s, i, RLENGTH)
+									value = strtonum(seq ~ /^[0-3]/ ? "0" seq : "0x" substr(seq, 2))
+									if (seq ~ /^[uU]/) {
+										decoded = utf8(value)
+										if (decoded != "") { word = word decoded; i += RLENGTH; continue }
+									} else if (value > 0) {
+										word = word sprintf("%c", value); i += RLENGTH; continue
+									}
+									word = word "\\" seq; i += RLENGTH; continue
+								}
+								idx = index("abfnrtvs\\\"\047 ", esc)
+								word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : "\\" esc)
+								i++
+								continue
+							}
+							if (quote != "") {
+								if (c == quote) { quote = ""; i++; continue }
+							} else if (quote == "" && (c == "\"" || c == "\047")) {
+								quote = c; i++; continue
+							}
+							word = word c
+							i++
+						}
+						eq = index(word, "=")
+						if (eq > 1) {
+							key = substr(word, 1, eq - 1)
+							if (key in allowed) {
+								seen[key] = 1
+								vals[key] = substr(word, eq + 1)
+							}
+						}
+					}
+					for (i = 1; i <= order_n; i++) {
+						k = order[i]
+						if (k in seen) {
+							path = out_dir "/" k
+							printf "%s", vals[k] > path
+							if (close(path) != 0) exit 1
+							print k
+						}
+					}
+					if (fflush() != 0) exit 1
+				}
+			'
+		) || exit "$errstatus"
+		[ -n "$status_unit_keys" ] || return 0
+		while IFS= read -r status_unit_key; do
+			[ -n "$status_unit_key" ] || continue
+			status_unit_val=$(cat -- "$scratch/unit-env/$status_unit_key" && printf x) || exit "$errstatus"
+			status_unit_val=${status_unit_val%x}
+			[ "$status_unit_key" != TMPCLEANER_PREVIEW ] || status_unit_preview=$status_unit_val
+			# The key is one of the allowlisted names printed above, never a value.
+			eval "[ -n \"\$status_set_$status_unit_key\" ] || { status_set_$status_unit_key=x; status_val_$status_unit_key=\$status_unit_val; }"
+		done <<EOF
+$status_unit_keys
+EOF
+	}
+	# Run --check-config in a subshell with the effective TMPCLEANER_* settings
+	# (caller env > --env-file > tmpcleaner.service Environment=).
+	status_run_check_config() {
+		(
+			for status_key in $env_allowlist; do
+				eval "[ -z \"\$status_set_$status_key\" ] || { $status_key=\$status_val_$status_key; export $status_key; }"
+			done
+			exec sh "$0" --check-config > /dev/null
+		)
+	}
+	# A unit file in a higher-priority directory hides the same name in lower-priority
+	# directories; name each hidden file once, even when /lib links to /usr/lib.
+	status_default_unit_dirs='/etc/systemd/system:/run/systemd/system:/usr/local/lib/systemd/system:/usr/lib/systemd/system:/lib/systemd/system'
+	warn_shadowed_unit() {
+		[ -n "$unit_fragment" ] || return 0
+		shadow_unit=$1
+		shadow_seen=0
+		shadow_hidden=$nl
+		case "${SYSTEMD_UNIT_PATH:-}" in
+			'') shadow_dirs=$status_default_unit_dirs ;;
+			*:) shadow_dirs="${SYSTEMD_UNIT_PATH}${status_default_unit_dirs}" ;;
+			*) shadow_dirs=$SYSTEMD_UNIT_PATH ;;
+		esac
+		while [ -n "$shadow_dirs" ]; do
+			case "$shadow_dirs" in
+				*:*) status_dir=${shadow_dirs%%:*}; shadow_dirs=${shadow_dirs#*:} ;;
+				*) status_dir=$shadow_dirs; shadow_dirs='' ;;
+			esac
+			case "$status_dir" in
+				/*) status_dir=${status_dir%/} ;;
+				*) continue ;;
+			esac
+			[ -f "$status_dir/$shadow_unit" ] || continue
+			if same_file "$status_dir/$shadow_unit" "$unit_fragment"; then
+				shadow_seen=1
+				continue
+			fi
+			[ "$shadow_seen" = 1 ] || continue
+			if resolve_path -e -- "$status_dir/$shadow_unit"; then
+				case "$shadow_hidden" in *"$nl$resolved_path$nl"*) continue ;; esac
+				shadow_hidden=$shadow_hidden$resolved_path$nl
+				status_line warning "$unit_fragment shadows $status_dir/$shadow_unit"
+			fi
+		done
+	}
+
+	status_systemd=0
+	if command -v systemctl > /dev/null 2>&1 &&
+		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
+		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic &&
+		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp; then
+		status_systemd=1
+		load_unit tmpcleaner.service
+		[ "$unit_load" != loaded ] || status_fill_unit_env
+	fi
+	status_conf=${status_val_TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
+	status_config=valid
+	if [ "$tmpfiles_version" -gt 0 ] && [ "$tmpfiles_version" -lt 256 ]; then
+		status_config=unchecked
+	elif ! status_run_check_config; then
+		status_config=invalid
+	fi
 
 	if [ "$tmpfiles_version" -ge 256 ]; then
 		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup, previews, checks, --check-config and --with-sources)"
@@ -3312,10 +3469,7 @@ EOF
 		status_line 'distribution cleaner' 'unknown (systemd-tmpfiles --cat-config failed)'
 	fi
 
-	if ! command -v systemctl > /dev/null 2>&1 ||
-		! show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState ||
-		! show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic ||
-		! show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp; then
+	if [ "$status_systemd" != 1 ]; then
 		status_line systemd unavailable
 		exit "$status_exit"
 	fi
@@ -3347,6 +3501,7 @@ EOF
 				esac ;;
 			*) status_line 'timer next run' "$unit_next" ;;
 		esac
+		warn_shadowed_unit tmpcleaner.timer
 	fi
 
 	load_unit tmpcleaner.service
@@ -3356,18 +3511,7 @@ EOF
 	fi
 	status_line service "tmpcleaner.service from ${unit_fragment:-an unknown file}"
 	[ -z "$unit_dropins" ] || status_line 'service drop-ins' "$unit_dropins"
-	# A unit file in a higher-priority directory hides the same name in the others;
-	# name each hidden file once, even when /lib links to /usr/lib.
-	status_hidden=$nl
-	for status_dir in /etc/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
-		if [ -n "$unit_fragment" ] && [ -f "$status_dir/tmpcleaner.service" ] &&
-			! same_file "$status_dir/tmpcleaner.service" "$unit_fragment" &&
-			resolve_path -e -- "$status_dir/tmpcleaner.service"; then
-			case "$status_hidden" in *"$nl$resolved_path$nl"*) continue ;; esac
-			status_hidden=$status_hidden$resolved_path$nl
-			status_line warning "$unit_fragment shadows $status_dir/tmpcleaner.service"
-		fi
-	done
+	warn_shadowed_unit tmpcleaner.service
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
 	case "$path_copy" in /*) ;; *) path_copy= ;; esac
@@ -3396,9 +3540,9 @@ $unit_exec
 EOF
 	[ -z "$unit_env" ] || status_line 'service environment' "$unit_env"
 	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
-	if printf '%s\n' "$unit_env" | LC_ALL=C grep -Eq '(^|[[:space:]"])TMPCLEANER_PREVIEW=1($|[[:space:]"])'; then
+	if [ "$status_unit_preview" = 1 ]; then
 		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
-	elif printf '%s\n' "$unit_env" | LC_ALL=C grep -Eq '(^|[[:space:]"])TMPCLEANER_PREVIEW=summary($|[[:space:]"])'; then
+	elif [ "$status_unit_preview" = summary ]; then
 		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
 	elif [ -n "$status_file_preview" ]; then
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"

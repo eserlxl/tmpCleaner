@@ -11223,24 +11223,36 @@ chmod +x "$cfg/st-bin/systemctl" "$cfg/st-bin/tmpcleaner" "$cfg/st-units/other-t
 printf 'LoadState=loaded\nUnitFileState=static\nActiveState=active\nSubState=waiting\n' \
 	> "$cfg/st-units/systemd-tmpfiles-clean.timer"
 # Write a freshly installed, never started timer and service running $1, with
-# extra service property lines $2.
+# extra service property lines $2 and optional extra timer property lines $3.
 st_units() {
-	printf 'LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nSubState=dead\nLastTriggerUSec=n/a\nNextElapseUSecRealtime=\nNextElapseUSecMonotonic=infinity\n' \
-		> "$cfg/st-units/tmpcleaner.timer"
+	printf 'LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nSubState=dead\nFragmentPath=%s/st-units/tmpcleaner.timer\nLastTriggerUSec=n/a\nNextElapseUSecRealtime=\nNextElapseUSecMonotonic=infinity\n%s\n' \
+		"$cfg" "${3:-}" > "$cfg/st-units/tmpcleaner.timer"
 	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
 		"$cfg" "$1" "$1" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
 # Run --status with ARGS and the settings in st_env and st_env2; a /proc scan, marker
 # walk, cleanup call, metrics write or non-show systemctl call leaves a trace.
+# Set st_caller_env=0 to omit the default caller TMPCLEANER_* variables so service
+# Environment= values can be tested without caller overrides.
 st_run() {
 	rm -f "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom" "$cfg/st.log"
 	st_status=0
-	env PATH="$cfg/st-bin:$PATH" SYSTEMCTL_SHIM_LOG="$cfg/st.log" SYSTEMCTL_SHIM_UNITS="$cfg/st-units" \
-		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/st.prom" TMPCLEANER_CONF="$cfg/st.conf" \
-		FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
-		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
-		TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-TMPCLEANER_LIST=}" "${st_env2:-TMPCLEANER_LIST=}" \
-		sh "$here/tmpcleaner" --status "$@" < /dev/null > "$cfg/st.out" 2> "$cfg/st.err" || st_status=$?
+	if [ "${st_caller_env:-1}" = 1 ]; then
+		env PATH="$cfg/st-bin:$PATH" SYSTEMCTL_SHIM_LOG="$cfg/st.log" SYSTEMCTL_SHIM_UNITS="$cfg/st-units" \
+			SYSTEMD_UNIT_PATH="${st_unit_dirs:-$cfg/st-units}" \
+			TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/st.prom" TMPCLEANER_CONF="$cfg/st.conf" \
+			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
+			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
+			sh "$here/tmpcleaner" --status "$@" < /dev/null > "$cfg/st.out" 2> "$cfg/st.err" || st_status=$?
+	else
+		env PATH="$cfg/st-bin:$PATH" SYSTEMCTL_SHIM_LOG="$cfg/st.log" SYSTEMCTL_SHIM_UNITS="$cfg/st-units" \
+			SYSTEMD_UNIT_PATH="${st_unit_dirs:-$cfg/st-units}" \
+			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
+			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
+			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
+			sh "$here/tmpcleaner" --status "$@" < /dev/null > "$cfg/st.out" 2> "$cfg/st.err" || st_status=$?
+	fi
 }
 st_untouched() {
 	[ ! -e "$cfg/st.proc" ] && [ ! -e "$cfg/st.clean" ] && [ ! -e "$cfg/st.prom" ] &&
@@ -11253,11 +11265,12 @@ st_has() {
 		grep -Fxq -- "$st_want" "$cfg/st.out" || return 1
 	done
 }
-st_env='' st_env2=''
+st_env='' st_env2='' st_caller_env=1 st_unit_dirs=''
 st_units "$cfg/st-bin/tmpcleaner"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+	! grep -Eq '^show --property=.*FragmentPath.* tmpcleaner\.timer$' "$cfg/st.log" ||
 	! st_has 'backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)' \
 		"config: $cfg/st.conf: valid" \
 		'/tmp usage: 12% (blocks 12%, inodes 3%)' \
@@ -11379,7 +11392,125 @@ for st_bad in "TMPCLEANER_CONF=$cfg/st-missing.conf" 'TMPCLEANER_AGE=6 hours'; d
 		fail=1
 	fi
 done
+# Service Environment= settings are validated when unset in caller env and --env-file.
+st_caller_env=0
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=\"TMPCLEANER_CONF=$cfg/st.conf\" TMPCLEANER_AGE=\"6 hours\" TMPCLEANER_METRICS=/var/lib/node_exporter/tmpcleaner.prom"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_AGE: 6 hours' "$cfg/st.err" ||
+	! st_has "config: $cfg/st.conf: invalid (errors on stderr)" 'last run: none recorded'; then
+	echo 'FAIL: --status must validate TMPCLEANER_* values from tmpcleaner.service Environment= and exit 1 on invalid settings'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=\"TMPCLEANER_CONF=$cfg/st.conf\" TMPCLEANER_METRICS=relative.prom"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)' "$cfg/st.err" ||
+	! st_has "config: $cfg/st.conf: invalid (errors on stderr)" 'last run: none recorded'; then
+	echo 'FAIL: --status must reject an invalid TMPCLEANER_METRICS from tmpcleaner.service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Systemd C-quoted words (as written by custom CONFDIR installs) are decoded, while
+# non-allowlisted variables (such as PATH or FOO) are ignored.
+st_qdir="$cfg/st conf \"1\" \\dir"
+mkdir "$st_qdir"
+printf 'd %s - - - amM:12h\n' "$st_root" > "$st_qdir/tmpcleaner.conf"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment="TMPCLEANER_CONF=%s/st\\x20conf \\"1\\" \\\\dir/tmpcleaner.conf" PATH=/nonexistent/bin TMPCLEANER_UNKNOWN=1 FOO="TMPCLEANER_PREVIEW=1" TMPCLEANER_AGE=6h TMPCLEANER_METRICS=/var/lib/node_exporter/tmpcleaner.prom' "$cfg")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $st_qdir/tmpcleaner.conf: valid" 'rehearsal: off'; then
+	echo 'FAIL: --status must decode C-quoted TMPCLEANER_* values from service Environment= and ignore non-allowlisted variables'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Caller environment and --env-file take precedence over tmpcleaner.service Environment=
+# (including explicit empty overrides).
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=\"TMPCLEANER_CONF=$cfg/st-missing.conf\" TMPCLEANER_AGE=\"6 hours\" TMPCLEANER_PREVIEW=invalid"
+printf 'TMPCLEANER_CONF="%s/st.conf"\nTMPCLEANER_AGE=6h\nTMPCLEANER_PREVIEW=\n' "$cfg" > "$cfg/st-override.env"
+st_run "--env-file=$cfg/st-override.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $cfg/st.conf: valid"; then
+	echo 'FAIL: --status must let --env-file override tmpcleaner.service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_caller_env=1
+st_env='TMPCLEANER_AGE=6h' st_env2='TMPCLEANER_PREVIEW='
+st_run
+st_env='' st_env2=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $cfg/st.conf: valid"; then
+	echo 'FAIL: --status must let caller environment override tmpcleaner.service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Rehearsal honors C-quoted and last-wins TMPCLEANER_PREVIEW in Environment=.
+st_units "$cfg/st-bin/tmpcleaner" 'Environment="TMPCLEANER_PREVIEW=1"'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	echo 'FAIL: --status must recognize C-quoted TMPCLEANER_PREVIEW=1 in Environment= as a rehearsal'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'Environment=TMPCLEANER_PREVIEW=1 TMPCLEANER_PREVIEW='
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must apply last-wins TMPCLEANER_PREVIEW in Environment= for rehearsal'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Unloaded service units do not contribute Environment= settings.
+st_units "$cfg/st-bin/tmpcleaner" 'LoadState=not-found
+Environment=TMPCLEANER_AGE="6 hours"'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $cfg/st.conf: valid" 'service: tmpcleaner.service not installed'; then
+	echo 'FAIL: --status must ignore Environment= when tmpcleaner.service is not loaded'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Unit shadowing warns for both tmpcleaner.timer and tmpcleaner.service using systemd
+# directory precedence and deduplicates /lib -> /usr/lib aliases.
+mkdir -p "$cfg/st-shadow/etc" "$cfg/st-shadow/usr-lib"
+ln -s usr-lib "$cfg/st-shadow/lib"
+: > "$cfg/st-shadow/etc/tmpcleaner.timer"
+: > "$cfg/st-shadow/etc/tmpcleaner.service"
+: > "$cfg/st-shadow/usr-lib/tmpcleaner.timer"
+: > "$cfg/st-shadow/usr-lib/tmpcleaner.service"
+st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib:$cfg/st-shadow/lib"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"FragmentPath=$cfg/st-shadow/etc/tmpcleaner.service" \
+	"FragmentPath=$cfg/st-shadow/etc/tmpcleaner.timer"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st-shadow/etc/tmpcleaner.timer shadows $cfg/st-shadow/usr-lib/tmpcleaner.timer" \
+		"warning: $cfg/st-shadow/etc/tmpcleaner.service shadows $cfg/st-shadow/usr-lib/tmpcleaner.service" ||
+	[ "$(grep -Fc ' shadows ' "$cfg/st.out")" -ne 2 ]; then
+	echo 'FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A lower-priority loaded unit must not claim to shadow a file in a higher-priority directory.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"FragmentPath=$cfg/st-shadow/usr-lib/tmpcleaner.service" \
+	"FragmentPath=$cfg/st-shadow/usr-lib/tmpcleaner.timer"
+st_run
+st_unit_dirs=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq ' shadows ' "$cfg/st.out"; then
+	echo 'FAIL: --status must honor systemd directory precedence when checking shadowed units'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # Without systemctl's bus, /tmp usage or a distribution age, the report says so and passes.
+st_units "$cfg/st-bin/tmpcleaner"
 st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2=DF_SHIM_STATUS=1
 : > "$cfg/st.cat"
 st_run
@@ -11388,6 +11519,17 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! st_has '/tmp usage: unavailable' 'distribution cleaner: no /tmp age limit' 'systemd: unavailable' ||
 	[ "$(tail -n 1 "$cfg/st.out")" != 'systemd: unavailable' ] || grep -q '^timer' "$cfg/st.out"; then
 	echo 'FAIL: --status must report an unavailable systemd and /tmp usage without failing'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# When systemd is unavailable, caller configuration errors still fail --status.
+st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2='TMPCLEANER_AGE=6 hours'
+st_run
+st_env='' st_env2=''
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_AGE: 6 hours' "$cfg/st.err" ||
+	! st_has "config: $cfg/st.conf: invalid (errors on stderr)" 'systemd: unavailable'; then
+	echo 'FAIL: --status without systemd must still fail on invalid caller configuration'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -11412,8 +11554,9 @@ for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "-
 		fail=1
 	fi
 done
-rm -rf "$st_root" "$cfg/st-bin" "$cfg/st-units" "$cfg/st.conf" "$cfg/st.cat" "$cfg/st.df" "$cfg/st.env" \
-	"$cfg/st-other.env" "$cfg/st-link.env" "$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"
+rm -rf "$st_root" "$st_qdir" "$cfg/st-bin" "$cfg/st-units" "$cfg/st-shadow" "$cfg/st.conf" "$cfg/st.cat" \
+	"$cfg/st.df" "$cfg/st.env" "$cfg/st-other.env" "$cfg/st-link.env" "$cfg/st-override.env" \
+	"$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"
 # --env-file=FILE safely loads unset TMPCLEANER_* variables without shell evaluation,
 # validates them through the existing validators, respects caller-env precedence, and fails closed.
 ef_root=$(mktemp -d "$dir/env-file.XXXXXX")
@@ -20761,7 +20904,7 @@ mkdir "$env_inv"
 sh "$here/tmpcleaner" --help |
 	LC_ALL=C gawk '/^Environment variables:$/ { s = 1; next } s && /^[^ \t]/ { exit } s && /^  TMPCLEANER_[A-Z0-9_]+([ \t]|$)/ { print $1 }' |
 	LC_ALL=C sort -u > "$env_inv/help"
-LC_ALL=C gawk '/order_n = split\(/ { s = 1 } s { while (match($0, /TMPCLEANER_[A-Z0-9_]+/)) { print substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH) } } s && /allowed\[order\[i\]\] = 1/ { exit }' "$here/tmpcleaner" |
+LC_ALL=C gawk '/^env_allowlist=\047/ { s = 1 } s { line = $0; while (match(line, /TMPCLEANER_[A-Z0-9_]+/)) { print substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH) } } s && /\047$/ { exit }' "$here/tmpcleaner" |
 	LC_ALL=C sort -u > "$env_inv/allowlist"
 LC_ALL=C gawk '/case "\$env_key" in/ { s = 1; next } s && /^[ \t]*esac/ { exit } s && /^[ \t]*TMPCLEANER_[A-Z0-9_]+\)/ { sub(/^[ \t]*/, ""); sub(/\).*/, ""); print }' "$here/tmpcleaner" |
 	LC_ALL=C sort -u > "$env_inv/case"

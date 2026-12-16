@@ -4,12 +4,15 @@ Timer status, the per-run summary, Prometheus metrics, scratch space, and the ru
 
 For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 `--env-file=FILE` when the service reads an `EnvironmentFile=`). It reports the
-`systemd-tmpfiles` version and what it supports, the `--check-config` verdict,
+`systemd-tmpfiles` version and what it supports, the `--check-config` verdict
+(including `TMPCLEANER_*` values from `tmpcleaner.service`'s `Environment=` for
+variables unset in the caller environment and `--env-file`),
 `/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
-and scheduled, which unit file and command the service runs, whether
+and scheduled, which unit file and command the service runs, any shadowed
+`tmpcleaner.timer` or `tmpcleaner.service` unit files, whether
 `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and how its last run ended. It exits
-`1` when the configuration is invalid or the last run failed; see the
+`1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
 [CLI reference](cli-reference.md) for every line. The timer schedule and run
 history come from systemd itself:
 
@@ -450,6 +453,10 @@ just the `.prom` file, for the staged temporary file and the persistent
 Environment=TMPCLEANER_METRICS=/var/lib/node_exporter/textfile_collector/tmpcleaner.prom
 ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
+
+`tmpcleaner --status` validates `TMPCLEANER_METRICS` path syntax from the
+service's `Environment=` but does not check `ProtectSystem=` or
+`ReadWritePaths=` coverage.
 
 The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
 scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch

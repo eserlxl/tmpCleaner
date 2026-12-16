@@ -152,6 +152,11 @@ status-rehearsal-env-file	elif ! env_files_checked; then	elif [ -n "$unit_env_fi
 summary-preview-real-run-guard	summary|1)	1)	FAIL: env-summary (default) must omit info lines
 summary-stderr-info-filter	if (priority[1] % 8 >= 6) next	if (0) next	FAIL: dry-after (default) must omit info lines
 summary-count-prefix-strip	summary_only {	0 {	FAIL: dry-after (default) must omit info lines
+status-unit-env-validate	[ "$unit_load" != loaded ] || status_fill_unit_env	:	FAIL: --status must validate TMPCLEANER_* values from tmpcleaner.service Environment= and exit 1 on invalid settings
+status-unit-env-precedence	eval "[ -n \"\$status_set_$status_unit_key\" ] || { status_set_$status_unit_key=x; status_val_$status_unit_key=\$status_unit_val; }"	eval "status_set_$status_unit_key=x; status_val_$status_unit_key=\$status_unit_val"	FAIL: --status must let --env-file override tmpcleaner.service Environment=
+status-unit-env-cquote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (0) {	FAIL: --status must decode C-quoted TMPCLEANER_* values from service Environment= and ignore non-allowlisted variables
+status-timer-shadow	warn_shadowed_unit tmpcleaner.timer	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
+status-shadow-precedence	[ "$shadow_seen" = 1 ] || continue	:	FAIL: --status must honor systemd directory precedence when checking shadowed units
 EOF
 }
 
