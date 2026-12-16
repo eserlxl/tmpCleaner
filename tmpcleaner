@@ -3438,6 +3438,7 @@ EOF
 		[ "$unit_load" != loaded ] || status_fill_unit_env
 	fi
 	status_conf=${status_val_TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
+	status_conf_d=${status_val_TMPCLEANER_CONF_D:-$status_conf.d}
 	status_config=valid
 	if [ "$tmpfiles_version" -gt 0 ] && [ "$tmpfiles_version" -lt 256 ]; then
 		status_config=unchecked
@@ -3463,6 +3464,33 @@ EOF
 			status_exit=1 ;;
 		*) status_line config "$status_conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)" ;;
 	esac
+	if [ -d "$status_conf_d" ] && [ -r "$status_conf_d" ] && [ -x "$status_conf_d" ]; then
+		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
+		LC_ALL=C
+		status_dropins=
+		for status_entry in "${status_conf_d%/}"/*.conf; do
+			[ -e "$status_entry" ] || [ -L "$status_entry" ] || continue
+			[ -d "$status_entry" ] && continue
+			[ -f "$status_entry" ] || continue
+			status_dropins=${status_dropins:+$status_dropins }$status_entry
+		done
+		[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"
+		for status_entry in "${status_conf_d%/}"/*; do
+			[ -e "$status_entry" ] || [ -L "$status_entry" ] || continue
+			case "${status_entry##*/}" in
+				*.conf) continue ;;
+			esac
+			if [ -f "$status_entry" ] || [ -L "$status_entry" ]; then
+				status_line warning "$status_entry is ignored; only *.conf drop-ins are read"
+			fi
+		done
+		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+	fi
+	for status_pending in "$status_conf.new" "$status_conf.pacnew"; do
+		if [ -f "$status_pending" ] || [ -L "$status_pending" ]; then
+			status_line warning "$status_pending exists; merge new defaults into $status_conf"
+		fi
+	done
 	if tmp_usage 2>/dev/null; then
 		status_line '/tmp usage' "$usage% (blocks $block_use%, inodes $inode_use%)"
 	else

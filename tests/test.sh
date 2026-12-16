@@ -11475,7 +11475,8 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		'timer last trigger: never' 'timer next run: not scheduled' \
 		"service: tmpcleaner.service from $cfg/st-units/tmpcleaner.service" \
 		"service command: $cfg/st-bin/tmpcleaner" 'rehearsal: off' 'last run: none recorded' ||
-	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' -e 'PrivateTmp=' "$cfg/st.out"; then
+	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' -e 'PrivateTmp=' \
+		-e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' "$cfg/st.out"; then
 	echo 'FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -11771,6 +11772,135 @@ for st_pt in no ''; do
 		fail=1
 	fi
 done
+# Active *.conf config drop-ins are listed in C-locale order (omitted when none exist);
+# ignored non-*.conf regular files or symlinks and pending .new/.pacnew copies warn
+# with control bytes masked and without changing exit status.
+st_units "$cfg/st-bin/tmpcleaner"
+mkdir -p "$cfg/st.conf.d/00-subdir.conf" "$cfg/st.conf.d/subdir"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq -e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' "$cfg/st.out"; then
+	echo 'FAIL: --status must omit config drop-ins: and warnings when the drop-in directory holds only subdirectories'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'x %s/keep-Z\n' "$st_root" > "$cfg/st.conf.d/10-Z.conf"
+printf 'x %s/keep-a\n' "$st_root" > "$cfg/st.conf.d/10-a.conf"
+printf 'x %s/keep-link\n' "$st_root" > "$cfg/st-link-target.conf"
+ln -s "$cfg/st-link-target.conf" "$cfg/st.conf.d/20-link.conf"
+printf 'x %s/ignored\n' "$st_root" > "$cfg/st.conf.d/60-typo"
+ln -s "$cfg/st-link-target.conf" "$cfg/st.conf.d/70-link"
+ln -s "$cfg/st-missing-target" "$cfg/st.conf.d/80-dangling"
+st_ctrl_ignored=$(printf '%s/st.conf.d/90-bad\033[2J\177' "$cfg")
+: > "$st_ctrl_ignored"
+st_env=''
+if LC_ALL=en_US.UTF-8 locale charmap 2>/dev/null | grep -qx UTF-8; then
+	st_env='LC_ALL=en_US.UTF-8'
+fi
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config drop-ins: $cfg/st.conf.d/10-Z.conf $cfg/st.conf.d/10-a.conf $cfg/st.conf.d/20-link.conf" \
+		"warning: $cfg/st.conf.d/60-typo is ignored; only *.conf drop-ins are read" \
+		"warning: $cfg/st.conf.d/70-link is ignored; only *.conf drop-ins are read" \
+		"warning: $cfg/st.conf.d/80-dangling is ignored; only *.conf drop-ins are read" \
+		"warning: $cfg/st.conf.d/90-bad?[2J? is ignored; only *.conf drop-ins are read" ||
+	grep -Fq -e '00-subdir.conf' -e '/subdir' "$cfg/st.out" ||
+	[ "$(grep -Fc 'is ignored;' "$cfg/st.out")" -ne 4 ] ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must list active *.conf drop-ins in C-locale order and warn on ignored non-*.conf files and symlinks with control bytes masked'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# TMPCLEANER_CONF_D overrides the default $status_conf.d from caller env or service Environment=,
+# and an empty TMPCLEANER_CONF_D= falls back to $status_conf.d.
+mkdir -p "$cfg/st-custom.d"
+printf 'x %s/keep-custom\n' "$st_root" > "$cfg/st-custom.d/50-custom.conf"
+printf 'x %s/ignored-custom\n' "$st_root" > "$cfg/st-custom.d/60-custom-typo"
+for st_confd_val in "$cfg/st-custom.d" "$cfg/st-custom.d/"; do
+	st_env="TMPCLEANER_CONF_D=$st_confd_val"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "config drop-ins: $cfg/st-custom.d/50-custom.conf" \
+			"warning: $cfg/st-custom.d/60-custom-typo is ignored; only *.conf drop-ins are read" ||
+		grep -Fq "$cfg/st.conf.d" "$cfg/st.out"; then
+		echo "FAIL: --status must honor caller TMPCLEANER_CONF_D=$st_confd_val"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_caller_env=0
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=\"TMPCLEANER_CONF=$cfg/st.conf\" \"TMPCLEANER_CONF_D=$cfg/st-custom.d\""
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config drop-ins: $cfg/st-custom.d/50-custom.conf" \
+		"warning: $cfg/st-custom.d/60-custom-typo is ignored; only *.conf drop-ins are read" ||
+	grep -Fq "$cfg/st.conf.d" "$cfg/st.out"; then
+	echo 'FAIL: --status must honor TMPCLEANER_CONF_D from tmpcleaner.service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='TMPCLEANER_CONF_D='
+st_run
+st_env='' st_caller_env=1
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config drop-ins: $cfg/st.conf.d/10-Z.conf $cfg/st.conf.d/10-a.conf $cfg/st.conf.d/20-link.conf" ||
+	grep -Fq -e '50-custom.conf' -e '60-custom-typo' "$cfg/st.out"; then
+	echo 'FAIL: --status must fall back to $status_conf.d when caller overrides TMPCLEANER_CONF_D='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Pending .new and .pacnew default copies warn without failing, while .default stays silent.
+st_units "$cfg/st-bin/tmpcleaner"
+cp "$cfg/st.conf" "$cfg/st.conf.default"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'merge new defaults' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn on tmpcleaner.conf.default'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+cp "$cfg/st.conf" "$cfg/st.conf.new"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf" ||
+	[ "$(grep -Fc 'merge new defaults' "$cfg/st.out")" -ne 1 ]; then
+	echo 'FAIL: --status must warn with exit 0 when $status_conf.new exists'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+cp "$cfg/st.conf" "$cfg/st.conf.pacnew"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf" \
+		"warning: $cfg/st.conf.pacnew exists; merge new defaults into $cfg/st.conf" ||
+	[ "$(grep -Fc 'merge new defaults' "$cfg/st.out")" -ne 2 ]; then
+	echo 'FAIL: --status must warn with exit 0 for both $status_conf.new and $status_conf.pacnew'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Control bytes in pending .new/.pacnew paths are masked, and config drop-ins/warnings
+# still appear when systemd is unavailable.
+st_ctrl_conf=$(printf '%s/st-ctrl\033.conf' "$cfg")
+cp "$cfg/st.conf" "$st_ctrl_conf"
+cp "$cfg/st.conf" "$st_ctrl_conf.pacnew"
+st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2="TMPCLEANER_CONF=$st_ctrl_conf"
+st_run
+st_env='' st_env2=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st-ctrl?.conf.pacnew exists; merge new defaults into $cfg/st-ctrl?.conf" \
+		'systemd: unavailable' ||
+	[ "$(tail -n 1 "$cfg/st.out")" != 'systemd: unavailable' ] ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must mask control bytes in .new/.pacnew warnings and still report them when systemd is unavailable'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -rf "$cfg/st.conf.d" "$cfg/st-custom.d" "$cfg/st-link-target.conf" \
+	"$cfg/st.conf.default" "$cfg/st.conf.new" "$cfg/st.conf.pacnew" \
+	"$st_ctrl_conf" "$st_ctrl_conf.pacnew"
 # Without systemctl's bus, /tmp usage or a distribution age, the report says so and passes.
 st_units "$cfg/st-bin/tmpcleaner"
 st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2=DF_SHIM_STATUS=1

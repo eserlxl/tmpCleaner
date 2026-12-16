@@ -6,7 +6,10 @@ For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 `--env-file=FILE` when the service reads an `EnvironmentFile=`). It reports the
 `systemd-tmpfiles` version and what it supports, the `--check-config` verdict
 (including `TMPCLEANER_*` values from `tmpcleaner.service`'s `Environment=` for
-variables unset in the caller environment and `--env-file`),
+variables unset in the caller environment and `--env-file`), active `*.conf`
+config drop-ins, warnings for ignored non-`*.conf` files or symlinks in the
+drop-in directory and pending `.new`/`.pacnew` default copies alongside the
+configuration file,
 `/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed

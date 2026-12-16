@@ -160,6 +160,9 @@ status-shadow-precedence	[ "$shadow_seen" = 1 ] || continue	:	FAIL: --status mus
 status-rehearsal-file-clears	elif [ "$status_file_preview_set" = 1 ]; then	elif false; then	FAIL: --status must let a matched --env-file clearing TMPCLEANER_PREVIEW= override Environment=TMPCLEANER_PREVIEW=1
 status-rehearsal-file-precedence	if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	if [ "$status_unit_preview" = 1 ]; then status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; elif [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	FAIL: --status must keep rehearsal unknown when Environment= sets TMPCLEANER_PREVIEW=1 but an EnvironmentFile= is unread
 status-private-tmp-warning	*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;	*) ;;	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateTmp=
+status-config-dropins-list	[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"	:	FAIL: --status must list active *.conf drop-ins in C-locale order
+status-dropin-ignored-warning	status_line warning "$status_entry is ignored; only *.conf drop-ins are read"	:	FAIL: --status must list active *.conf drop-ins in C-locale order and warn on ignored
+status-pending-defaults-warning	status_line warning "$status_pending exists; merge new defaults into $status_conf"	:	FAIL: --status must warn with exit 0 when $status_conf.new exists
 EOF
 }
 
