@@ -193,6 +193,8 @@ status-unit-env-ctrl-escapes	idx = index("abfnrtvs\\\"\047 ", esc)	idx = index("
 status-unit-env-unknown-escape	word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : "\\" esc)	word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : esc)	FAIL: --status must decode octal, escaped-space, unknown, and trailing-backslash escapes in service Environment=
 status-unit-env-trailing-bs	if (i == n) { word = word "\\"; i++; break }	if (i == n) { i++; break }	FAIL: --status must decode octal, escaped-space, unknown, and trailing-backslash escapes in service Environment=
 status-unit-env-single-quote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (quote == "" && c == "\"") {	FAIL: --status must decode single-quoted TMPCLEANER_* assignments (including 'TMPCLEANER_AGE=6h') in service Environment=
+status-result-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if [ "$unit_active" = failed ]; then	FAIL: --status must report a failed last run and exit 1 when ActiveState=inactive and Result=timeout
+status-unit-path-trailing-colon	*:) shadow_dirs="${SYSTEMD_UNIT_PATH}${status_default_unit_dirs}" ;;	*:) shadow_dirs=$status_default_unit_dirs ;;	FAIL: --status must warn about shadowed units when SYSTEMD_UNIT_PATH ends with a colon
 EOF
 }
 

@@ -12238,6 +12238,131 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Unloaded (not-found and masked) timer and service units report their state without
+# start hints, schedule lines, shadow warnings, or loaded-only service sections.
+for st_timer_load in not-found masked; do
+	st_units "$cfg/st-bin/tmpcleaner" '' \
+		"$(printf 'LoadState=%s\nFragmentPath=%s/st-shadow/etc/tmpcleaner.timer' "$st_timer_load" "$cfg")"
+	if [ "$st_timer_load" = not-found ]; then
+		st_timer_want='timer: tmpcleaner.timer not installed'
+	else
+		st_timer_want='timer: tmpcleaner.timer masked'
+	fi
+	st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib"
+	st_run
+	st_unit_dirs=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "$st_timer_want" "service: tmpcleaner.service from $cfg/st-units/tmpcleaner.service" \
+			'rehearsal: off' 'last run: none recorded' ||
+		grep -Fq -e 'start it with:' -e 'timer last trigger:' -e 'timer next run:' -e ' shadows ' "$cfg/st.out"; then
+		echo "FAIL: --status must report $st_timer_load timer without start hint, schedule or shadow warning"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-units/missing-tmpcleaner" \
+	"$(printf 'LoadState=masked\nEnvironment=TMPCLEANER_AGE="6 hours"\nPrivateTmp=yes\nActiveState=failed\nResult=exit-code\nFragmentPath=%s/st-shadow/etc/tmpcleaner.service' "$cfg")"
+st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib"
+st_run
+st_unit_dirs=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $cfg/st.conf: valid" \
+		'timer: tmpcleaner.timer disabled, inactive (dead); start it with: systemctl enable --now tmpcleaner.timer' \
+		'service: tmpcleaner.service masked' ||
+	grep -Fq -e 'service drop-ins:' -e 'service command:' -e 'service environment:' \
+		-e 'rehearsal:' -e 'last run:' -e 'PrivateTmp=' -e 'missing or not executable' -e ' shadows ' "$cfg/st.out"; then
+	echo 'FAIL: --status must report masked tmpcleaner.service with exit 0 and omit loaded-only service lines'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A non-success Result= (such as timeout) fails --status with exit 1 even when ActiveState=inactive,
+# while an empty Result= with an inactive unit does not report failure.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=inactive\nResult=timeout\nExecMainStatus=0\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (timeout, exit status 0) at Tue 2026-12-15 20:30:01 UTC'; then
+	echo 'FAIL: --status must report a failed last run and exit 1 when ActiveState=inactive and Result=timeout'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=inactive\nResult=')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: none recorded'; then
+	echo 'FAIL: --status must not report a failed run when ActiveState=inactive and Result= is empty'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# An empty FragmentPath= falls back to "an unknown file" and skips unit shadow checks.
+st_units "$cfg/st-bin/tmpcleaner" 'FragmentPath=' 'FragmentPath='
+st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib"
+st_run
+st_unit_dirs=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'service: tmpcleaner.service from an unknown file' \
+		"service command: $cfg/st-bin/tmpcleaner" 'rehearsal: off' 'last run: none recorded' ||
+	grep -Fq ' shadows ' "$cfg/st.out"; then
+	echo 'FAIL: --status must report an unknown file and skip shadow checks when FragmentPath= is empty'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Multiple ExecStart= properties are all reported and checked in order.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"ExecStart={ path=$cfg/st-units/other-tmpcleaner ; argv[]=$cfg/st-units/other-tmpcleaner --check-config ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	[ "$(grep -Fc 'service command:' "$cfg/st.out")" -ne 2 ] ||
+	! st_has "service command: $cfg/st-bin/tmpcleaner" \
+		"service command: $cfg/st-units/other-tmpcleaner --check-config" \
+		"warning: tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner"; then
+	echo 'FAIL: --status must report and check every ExecStart= command when multiple ExecStart= lines are present'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A trailing colon in SYSTEMD_UNIT_PATH still checks the configured unit directories before defaults.
+st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib:"
+st_units "$cfg/st-bin/tmpcleaner" \
+	"FragmentPath=$cfg/st-shadow/etc/tmpcleaner.service" \
+	"FragmentPath=$cfg/st-shadow/etc/tmpcleaner.timer"
+st_run
+st_unit_dirs=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st-shadow/etc/tmpcleaner.timer shadows $cfg/st-shadow/usr-lib/tmpcleaner.timer" \
+		"warning: $cfg/st-shadow/etc/tmpcleaner.service shadows $cfg/st-shadow/usr-lib/tmpcleaner.service"; then
+	echo 'FAIL: --status must warn about shadowed units when SYSTEMD_UNIT_PATH ends with a colon'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_unit_dirs="$cfg/st-shadow/etc:"
+st_run
+st_unit_dirs=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq "$cfg/st-shadow/usr-lib" "$cfg/st.out"; then
+	echo 'FAIL: --status must ignore empty trailing path entries when SYSTEMD_UNIT_PATH ends with a colon'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A malformed --env-file aborts --status with exit 1 and empty stdout before calling systemctl.
+st_units "$cfg/st-bin/tmpcleaner"
+st_ef_canary=$cfg/st-ef-canary
+rm -f "$st_ef_canary"
+for st_bad_env in \
+	'PATH=/evil' \
+	'export TMPCLEANER_AGE=6h' \
+	'TMPCLEANER_AGE="unterminated' \
+	"TMPCLEANER_AGE=\$(touch $st_ef_canary)"; do
+	printf '%s\n' "$st_bad_env" > "$cfg/st-bad.env"
+	st_run "--env-file=$cfg/st-bad.env"
+	if [ "$st_status" -ne 1 ] || [ -s "$cfg/st.out" ] || [ -e "$cfg/st.log" ] ||
+		[ -e "$st_ef_canary" ] || ! st_untouched ||
+		! grep -Fq "tmpcleaner: --env-file $cfg/st-bad.env:1:" "$cfg/st.err"; then
+		echo "FAIL: --status must fail with exit 1, empty stdout, and zero systemctl calls on malformed --env-file ($st_bad_env)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+rm -f "$cfg/st-bad.env" "$st_ef_canary"
 for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "--prefix=$st_root" \
 	--env-file=relative.env "--drop-in=$cfg/st.conf" --with-sources positional dup-env-file; do
 	set -- "$st_arg"
