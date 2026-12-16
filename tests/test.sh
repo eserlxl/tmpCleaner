@@ -11569,6 +11569,48 @@ if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# EnvironmentFile= overrides Environment= for rehearsal: an unread or mismatched
+# EnvironmentFile= keeps rehearsal unknown even when Environment= sets TMPCLEANER_PREVIEW=1,
+# while a matched --env-file clears or overrides it and one without TMPCLEANER_PREVIEW falls back.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment=TMPCLEANER_PREVIEW=1\nEnvironmentFiles=%s/st.env (ignore_errors=no)' "$cfg")"
+printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st.env"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown when Environment= sets TMPCLEANER_PREVIEW=1 but an EnvironmentFile= is unread'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run "--env-file=$cfg/st-other.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown when Environment= sets TMPCLEANER_PREVIEW=1 and --env-file mismatches EnvironmentFile='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must let a matched --env-file clearing TMPCLEANER_PREVIEW= override Environment=TMPCLEANER_PREVIEW=1'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has "rehearsal: on (TMPCLEANER_PREVIEW=summary in $cfg/st.env): timer runs reading it remove nothing"; then
+	echo 'FAIL: --status must let a matched --env-file setting TMPCLEANER_PREVIEW=summary override Environment=TMPCLEANER_PREVIEW=1'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/st.env"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	echo 'FAIL: --status must keep Environment=TMPCLEANER_PREVIEW=1 when a matched --env-file does not assign TMPCLEANER_PREVIEW'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # An invalid configuration fails the report but leaves the rest of it.
 st_units "$cfg/st-bin/tmpcleaner"
 for st_bad in "TMPCLEANER_CONF=$cfg/st-missing.conf" 'TMPCLEANER_AGE=6 hours'; do

@@ -157,6 +157,8 @@ status-unit-env-precedence	eval "[ -n \"\$status_set_$status_unit_key\" ] || { s
 status-unit-env-cquote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (0) {	FAIL: --status must decode C-quoted TMPCLEANER_* values from service Environment= and ignore non-allowlisted variables
 status-timer-shadow	warn_shadowed_unit tmpcleaner.timer	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
 status-shadow-precedence	[ "$shadow_seen" = 1 ] || continue	:	FAIL: --status must honor systemd directory precedence when checking shadowed units
+status-rehearsal-file-clears	elif [ "$status_file_preview_set" = 1 ]; then	elif false; then	FAIL: --status must let a matched --env-file clearing TMPCLEANER_PREVIEW= override Environment=TMPCLEANER_PREVIEW=1
+status-rehearsal-file-precedence	if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	if [ "$status_unit_preview" = 1 ]; then status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; elif [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	FAIL: --status must keep rehearsal unknown when Environment= sets TMPCLEANER_PREVIEW=1 but an EnvironmentFile= is unread
 EOF
 }
 

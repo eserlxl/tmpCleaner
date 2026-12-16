@@ -673,12 +673,19 @@ if [ "${1:-}" = --status ]; then
 	for status_key in $env_allowlist; do
 		eval "status_set_$status_key=\${$status_key+x} status_val_$status_key=\${$status_key:-}"
 	done
-	# A service EnvironmentFile= with this line makes every timer run a preview.
+	# A service EnvironmentFile= assignment overrides Environment= for TMPCLEANER_PREVIEW.
+	status_file_preview_set=0
 	status_file_preview=
-	case "$nl${env_entries:-}$nl" in
-		*"${nl}TMPCLEANER_PREVIEW=1$nl"*) status_file_preview=1 ;;
-		*"${nl}TMPCLEANER_PREVIEW=summary$nl"*) status_file_preview=summary ;;
-	esac
+	if [ -n "$env_file" ]; then
+		case "$nl${env_entries:-}$nl" in
+			*"${nl}TMPCLEANER_PREVIEW="*)
+				status_file_preview_set=1
+				status_file_preview=$nl$env_entries
+				status_file_preview=${status_file_preview#*"${nl}TMPCLEANER_PREVIEW="}
+				status_file_preview=${status_file_preview%%"$nl"*}
+				;;
+		esac
+	fi
 	# shellcheck disable=SC2086 # word-split the fixed name list
 	unset $env_allowlist
 fi
@@ -3544,14 +3551,16 @@ $unit_exec
 EOF
 	[ -z "$unit_env" ] || status_line 'service environment' "$unit_env"
 	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
-	if [ "$status_unit_preview" = 1 ]; then
-		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
-	elif [ "$status_unit_preview" = summary ]; then
-		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
-	elif [ -n "$status_file_preview" ]; then
+	if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"
 	elif ! env_files_checked; then
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
+	elif [ "$status_file_preview_set" = 1 ]; then
+		status_line rehearsal off
+	elif [ "$status_unit_preview" = 1 ]; then
+		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
+	elif [ "$status_unit_preview" = summary ]; then
+		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
 	else
 		status_line rehearsal off
 	fi
