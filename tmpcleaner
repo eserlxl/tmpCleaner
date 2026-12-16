@@ -197,9 +197,7 @@ Options:
                    print nothing on success and exit;
                    accepts trailing --prefix=PATH, --exclude-prefix=PATH,
                    --exclude-from0=FILE filters, --env-file=FILE and
-                   repeatable --drop-in=[NAME=]FILE (--check-config only;
-                   appends FILE, or replaces/inserts at *.conf NAME in
-                   C-locale order)
+                   repeatable --drop-in=[NAME=]FILE
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
   --status         Report the systemd-tmpfiles version and what it supports,
                    the --check-config verdict, /tmp usage, the distribution's
@@ -230,6 +228,12 @@ Cleanup options (any other argument is rejected with exit 2):
                            --check-config, --status; explicit environment
                            variables take precedence; pairs with systemd
                            EnvironmentFile=)
+  --drop-in=[NAME=]FILE    Stage a drop-in FILE alongside existing drop-ins
+                           (repeatable; appends FILE, or replaces/inserts at
+                           *.conf NAME in C-locale order; accepted only with
+                           --dry-run, --print-rules, --print-removable0,
+                           --suggest-exclusions, --check, --check0 and
+                           --check-config)
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory
 (TMPCLEANER_MARKER_DEPTH extends this to deeper directories).
@@ -460,21 +464,21 @@ case "${1:-}" in
 	--print-rules|--print-removable0|--suggest-exclusions|--check-config)
 		mode=$1; shift
 		case "$mode" in
-			--print-rules) validate_mode_args '--with-sources --exclude-from0=-' "$@" ;;
-			--print-removable0) validate_mode_args '--prefix --exclude-from0=-' "$@" ;;
+			--print-rules) validate_mode_args '--with-sources --exclude-from0=- --drop-in' "$@" ;;
+			--print-removable0) validate_mode_args '--prefix --exclude-from0=- --drop-in' "$@" ;;
 			--check-config) validate_mode_args '--prefix --exclude-from0=- --drop-in' "$@" ;;
-			--suggest-exclusions) validate_mode_args '--exclude-from0=-' "$@" ;;
+			--suggest-exclusions) validate_mode_args '--exclude-from0=- --drop-in' "$@" ;;
 		esac
 		set -- "$mode" "$@" ;;
 	--check)
 		errstatus=2 cr=$(printf '\r') check_one=1
 		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || check_error 'requires one absolute path under /tmp'
 		requested=$2; shift 2
-		validate_mode_args '--with-sources --exclude-from0=-' "$@"
+		validate_mode_args '--with-sources --exclude-from0=- --drop-in' "$@"
 		canonicalize_check ;;
 	--check0)
 		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
-		validate_mode_args '--with-reasons' "$@" ;;
+		validate_mode_args '--with-reasons --drop-in' "$@" ;;
 	--status)
 		mode=$1; shift
 		# validate_mode_args accepts exclusions in every mode; --status takes no filter.
@@ -488,7 +492,7 @@ case "${1:-}" in
 		set -- "$mode" "$@" ;;
 	*)
 		if [ -n "$has_dry_run" ]; then
-			validate_mode_args '--prefix --dry-run --summary-only --exclude-from0=- standalone' "$@"
+			validate_mode_args '--prefix --dry-run --summary-only --exclude-from0=- --drop-in standalone' "$@"
 		else
 			validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@"
 		fi ;;
@@ -1412,7 +1416,7 @@ tmp_age_rule() {
 # Validate the $conf_d/*.conf drop-ins in byte order. With an argument, also
 # call "$1" "$dropin" for each accepted regular file, so the files that are
 # read are the files that were validated; a callback failure returns 1.
-# When --check-config supplies staged --drop-in files, named slots replace or
+# When staged --drop-in files are supplied, named slots replace or
 # insert at their C-locale byte-order position and unnamed files follow in order.
 dropins() {
 	if [ -n "$dropins_named$dropins_append" ]; then

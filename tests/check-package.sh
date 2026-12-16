@@ -84,14 +84,19 @@ expect 1 'invalid TMPCLEANER_FULL_PERCENT: 101' --print-rules TMPCLEANER_CONF="$
 # --check-config refuses bad arguments, a missing file and invalid settings before any scan.
 extra_arg=--dry-run
 expect 2 'unsupported argument: --dry-run' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+extra_arg=
+expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" "--drop-in=$here/tmpcleaner.conf" TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" "--drop-in=$here/tmpcleaner.conf" TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_PREVIEW=1
 extra_arg="--drop-in=$here/tmpcleaner.conf"
-expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg='--drop-in=relative.tmp'
 expect 2 'unsupported argument: --drop-in=relative.tmp' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg="--drop-in=50-bad.txt=$here/tmpcleaner.conf"
 expect 2 "unsupported argument: --drop-in=50-bad.txt=$here/tmpcleaner.conf" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg="--drop-in=50-app.conf=$home/missing.tmp"
 expect 1 "--drop-in requires a readable regular file: $home/missing.tmp" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 1 "--drop-in requires a readable regular file: $home/missing.tmp" --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf"
+expect 1 "--drop-in requires a readable regular file: $home/missing.tmp" --dry-run TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg="--drop-in=$home"
 expect 1 "--drop-in requires a readable regular file: $home" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg=

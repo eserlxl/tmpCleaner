@@ -42,9 +42,12 @@ task:
 `validate: 'env TMPCLEANER_CONF=%s TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d tmpcleaner --check-config'`)
 or to validate a candidate drop-in directory in CI against the shipped main
 file (`TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D=/path/to/candidate.conf.d tmpcleaner --check-config`).
-To validate a single staged drop-in file alongside the live main configuration
-and existing sibling drop-ins without copying them into a temporary directory,
-pass repeatable `--drop-in=[NAME=]FILE` to `--check-config`:
+To validate or preview one or more staged drop-in files alongside the live main
+configuration and existing sibling drop-ins without copying them into a
+temporary directory or editing `/etc/tmpcleaner/tmpcleaner.conf.d/`, pass
+repeatable `--drop-in=[NAME=]FILE` to `--check-config` or any read-only preview
+or check mode (`--dry-run`, `--print-rules`, `--print-removable0`,
+`--suggest-exclusions`, `--check`, or `--check0`):
 `--drop-in=NAME=FILE` replaces an existing `NAME` or inserts `FILE` at `NAME`'s
 `C`-locale byte-order position among the `*.conf` drop-ins (`NAME` must be a
 valid `*.conf` basename without `/` or a leading `.`), and `--drop-in=FILE`
@@ -53,8 +56,13 @@ must be an absolute path to a readable regular file). For example, in an
 Ansible `template` or `copy` task deploying `50-my-job.conf`, use
 `validate: 'tmpcleaner --check-config --drop-in=50-my-job.conf=%s'`, or in a
 Puppet `file` resource, use
-`validate_cmd => 'tmpcleaner --check-config --drop-in=50-my-job.conf=%'`.
-`--drop-in` is accepted only with `--check-config`. To validate a candidate
+`validate_cmd => 'tmpcleaner --check-config --drop-in=50-my-job.conf=%'`, or
+preview a draft exclusion file before installing it with
+`sudo tmpcleaner --dry-run --drop-in=50-keep.conf=/path/to/50-keep.conf` or
+`sudo tmpcleaner --check /tmp/my-job/file --with-sources --drop-in=50-keep.conf=/path/to/50-keep.conf`.
+Real cleanup runs (including `TMPCLEANER_PREVIEW=1` or
+`TMPCLEANER_PREVIEW=summary` without explicit `--dry-run`), standalone exports,
+and `--status` reject `--drop-in` with exit `2`. To validate a candidate
 service environment file without shell sourcing, pass `--env-file=FILE` (for
 example, Ansible `validate: 'tmpcleaner --check-config --env-file=%s'` or
 Puppet `validate_cmd => 'tmpcleaner --check-config --env-file=%'`).

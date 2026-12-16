@@ -11174,25 +11174,219 @@ if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ] ||
 	echo 'FAIL: unsupported arguments must keep precedence over duplicate --drop-in names'
 	fail=1
 fi
-# Every non---check-config mode rejects --drop-in with exit 2 before config or scratch setup.
-for cc_di_mode in clean --dry-run --prefix=/tmp --print-rules --print-removable0 --suggest-exclusions \
-	--check --check0 --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --status; do
+# Read-only preview and check modes accept repeatable --drop-in=[NAME=]FILE with the same
+# C-locale byte-order merge, slot replacement, and unnamed append precedence, without modifying disk.
+di_root=$(mktemp -d "$dir/dropin-preview.XXXXXX")
+mkdir -p "$di_root/live" "$di_root/staged" "$di_root/appended" "$di_root/replace-me" "$di_root/order" "$cfg/di-prev.conf.d"
+touch "$di_root/live/old.txt" "$di_root/staged/old.txt" "$di_root/appended/old.txt" "$di_root/replace-me/old.txt" "$di_root/order/old.txt"
+old "$di_root/live/old.txt" "$di_root/staged/old.txt" "$di_root/appended/old.txt" "$di_root/replace-me/old.txt" "$di_root/order/old.txt" \
+	"$di_root/live" "$di_root/staged" "$di_root/appended" "$di_root/replace-me" "$di_root/order"
+printf 'd %s - - - amM:12h\n' "$di_root" > "$cfg/di-prev.conf"
+printf 'x %s/live\n' "$di_root" > "$cfg/di-prev.conf.d/10-live.conf"
+printf 'x %s/replace-me\n' "$di_root" > "$cfg/di-prev.conf.d/20-slot.conf"
+printf 'd %s/order - - - amM:12h\n' "$di_root" > "$cfg/di-prev.conf.d/30-a.conf"
+printf 'x %s/staged\n' "$di_root" > "$cfg/di-keep.tmp"
+printf 'x %s/appended\n' "$di_root" > "$cfg/di-append.tmp"
+printf 'd %s/order - - - -\n' "$di_root" > "$cfg/di-order-unaged.tmp"
+printf 'd %s/order - - - amM:12h\n' "$di_root" > "$cfg/di-order-aged.tmp"
+printf 'TMPCLEANER_PREVIEW=1\n' > "$cfg/di-preview.env"
+di_prev_untouched() {
+	[ -f "$di_root/live/old.txt" ] && [ -f "$di_root/staged/old.txt" ] && [ -f "$di_root/appended/old.txt" ] &&
+		[ -f "$di_root/replace-me/old.txt" ] && [ -f "$di_root/order/old.txt" ] &&
+		grep -Fxq "x $di_root/replace-me" "$cfg/di-prev.conf.d/20-slot.conf"
+}
+# --print-rules --with-sources merges in C-locale byte order, replaces 20-slot.conf, appends unnamed files, and labels staged paths.
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --print-rules --with-sources \
+	"--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" "--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=$cfg/di-append.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+di_src_want=$(printf '# source: %s\n# source: %s\n# source: %s\n# source: %s\n# source: %s\n# source: %s\n' \
+	"$cfg/di-prev.conf" "$cfg/di-prev.conf.d/10-live.conf" "$cfg/di-keep.tmp" \
+	"$cfg/di-order-unaged.tmp" "$cfg/di-prev.conf.d/30-a.conf" "$cfg/di-append.tmp")
+di_src_got=$(grep '^# source: ' "$cfg/cc.out" | head -n 6)
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched || [ "$di_src_got" != "$di_src_want" ] ||
+	grep -Fq "$cfg/di-prev.conf.d/20-slot.conf" "$cfg/cc.out" || grep -Fq "x $di_root/replace-me" "$cfg/cc.out" ||
+	! grep -Fxq "x $di_root/staged" "$cfg/cc.out" || ! grep -Fxq "x $di_root/appended" "$cfg/cc.out"; then
+	echo 'FAIL: --print-rules --with-sources must merge --drop-in in C-locale order and label staged paths'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+# Explicit --dry-run (in either flag order and with --summary-only) honors slot replace, C-locale order, and unnamed append.
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --dry-run \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" "--drop-in=$cfg/di-append.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched ||
+	! grep -Fq "$di_root/replace-me/old.txt" "$cfg/cc.err" ||
+	grep -Fq -e "$di_root/live/old.txt" -e "$di_root/staged/old.txt" -e "$di_root/appended/old.txt" -e "$di_root/order/old.txt" "$cfg/cc.err"; then
+	echo 'FAIL: --dry-run must honor --drop-in replacement, C-locale order (30-Z.conf < 30-a.conf), and unnamed append'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_TOP_DEPTH=3 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" \
+	"--drop-in=30-b.conf=$cfg/di-order-unaged.tmp" --dry-run --summary-only \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched || grep -Fq 'Would remove' "$cfg/cc.err" ||
+	! grep -Fq "under $di_root/order" "$cfg/cc.err" || grep -Fq "under $di_root/replace-me" "$cfg/cc.err"; then
+	echo 'FAIL: --dry-run --summary-only must accept preceding --drop-in and order 30-b.conf after 30-a.conf'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+# --print-removable0 honors staged --drop-in merge/replace precedence without modifying disk.
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --print-removable0 \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" "--drop-in=$cfg/di-append.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+di_rem_want=$(printf '%s\n%s\n' "$di_root/replace-me" "$di_root/replace-me/old.txt")
+di_rem_got=$(tr '\0' '\n' < "$cfg/cc.out")
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched || [ "$di_rem_got" != "$di_rem_want" ]; then
+	echo 'FAIL: --print-removable0 must honor staged --drop-in merge and replace precedence'
+	printf '%s\n' "$di_rem_got" | sed 's/^/  /'
+	fail=1
+fi
+# --suggest-exclusions omits entries kept by staged --drop-in and suggests newly exposed entries.
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --suggest-exclusions \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" "--drop-in=$cfg/di-append.tmp" \
+	> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched ||
+	! grep -Fxq "x \"$di_root/replace-me\"" "$cfg/cc.out" ||
+	grep -Fq -e "$di_root/live" -e "$di_root/staged" -e "$di_root/appended" -e "$di_root/order" "$cfg/cc.out"; then
+	echo 'FAIL: --suggest-exclusions must honor staged --drop-in merge and replace precedence'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+# --check --with-sources honors staged --drop-in and names staged paths for both kept and cleanup rules.
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/staged/old.txt" --with-sources \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "kept: $di_root/staged/old.txt" ] ||
+	! grep -Fxq "tmpcleaner: kept by configuration rule: x $di_root/staged" "$cfg/cc.err" ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/di-keep.tmp" "$cfg/cc.err"; then
+	echo 'FAIL: --check --with-sources must name a staged --drop-in exclusion source'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/appended/old.txt" --with-sources \
+	"--drop-in=$cfg/di-append.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "kept: $di_root/appended/old.txt" ] ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/di-append.tmp" "$cfg/cc.err"; then
+	echo 'FAIL: --check --with-sources must name an unnamed appended --drop-in exclusion source'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/replace-me/old.txt" --with-sources \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "would be removed: $di_root/replace-me/old.txt" ] ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/di-prev.conf" "$cfg/cc.err"; then
+	echo 'FAIL: --check --with-sources must reflect a replaced drop-in slot allowing removal'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/order/old.txt" --with-sources \
+	"--drop-in=30-a.conf=$cfg/di-order-aged.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "would be removed: $di_root/order/old.txt" ] ||
+	! grep -Fxq "tmpcleaner: rule source: $cfg/di-order-aged.tmp" "$cfg/cc.err"; then
+	echo 'FAIL: --check --with-sources must name a staged --drop-in cleanup rule source'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/order/old.txt" \
+	"--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 1 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "kept: $di_root/order/old.txt" ]; then
+	echo 'FAIL: --check must order staged 30-Z.conf before live 30-a.conf in C locale'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check "$di_root/order/old.txt" \
+	"--drop-in=30-b.conf=$cfg/di-order-unaged.tmp" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+if [ "$cc_status" -ne 0 ] || ! di_prev_untouched ||
+	[ "$(cat "$cfg/cc.out")" != "would be removed: $di_root/order/old.txt" ]; then
+	echo 'FAIL: --check must order staged 30-b.conf after live 30-a.conf in C locale'
+	sed 's/^/  /' "$cfg/cc.out" "$cfg/cc.err"
+	fail=1
+fi
+# --check0 honors staged --drop-in merge, replace, and append precedence.
+printf '%s\0%s\0%s\0%s\0%s\0' \
+	"$di_root/live/old.txt" "$di_root/staged/old.txt" "$di_root/appended/old.txt" \
+	"$di_root/replace-me/old.txt" "$di_root/order/old.txt" > "$cfg/cc.in"
+cc_status=0
+env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" --check0 --with-reasons \
+	"--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp" "--drop-in=$cfg/di-append.tmp" \
+	< "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+di_check0_want=$(printf 'kept|%s|other\nkept|%s|other\nkept|%s|other\nremoved|%s|\nkept|%s|other\n' \
+	"$di_root/live/old.txt" "$di_root/staged/old.txt" "$di_root/appended/old.txt" \
+	"$di_root/replace-me/old.txt" "$di_root/order/old.txt")
+di_check0_got=$(LC_ALL=C gawk 'BEGIN { RS = "\0" } { f[++n] = $0 } END { for (i = 1; i <= n; i += 3) printf "%s|%s|%s\n", f[i], f[i+1], f[i+2] }' < "$cfg/cc.out")
+if [ "$cc_status" -ne 1 ] || ! di_prev_untouched || [ "$di_check0_got" != "$di_check0_want" ]; then
+	echo 'FAIL: --check0 --with-reasons must honor staged --drop-in merge and replace precedence'
+	printf '%s\n' "$di_check0_got" | sed 's/^/  /'
+	fail=1
+fi
+# Missing and non-regular --drop-in files exit 2 in --check and --check0 (errstatus=2), and 1 in other preview modes.
+for cc_di_bad_kind in missing dir dangling fifo; do
+	case "$cc_di_bad_kind" in
+		missing) cc_di_bad_path="$cfg/cc-di-missing.tmp" ;;
+		dir) cc_di_bad_path="$cfg/cc-di.d" ;;
+		dangling) cc_di_bad_path="$cfg/cc-di-dangling.tmp" ;;
+		fifo) cc_di_bad_path="$cfg/cc-di-fifo.tmp" ;;
+	esac
+	for cc_di_chk_mode in --check --check0 --dry-run --print-rules; do
+		case "$cc_di_chk_mode" in
+			--check) cc_di_want_rc=2; set -- --check "$di_root/replace-me/old.txt" "--drop-in=50-app.conf=$cc_di_bad_path" ;;
+			--check0) cc_di_want_rc=2; set -- --check0 "--drop-in=50-app.conf=$cc_di_bad_path" ;;
+			*) cc_di_want_rc=1; set -- "$cc_di_chk_mode" "--drop-in=50-app.conf=$cc_di_bad_path" ;;
+		esac
+		cc_status=0
+		TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" "$@" < "$cfg/cc.in" \
+			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		if [ "$cc_status" -ne "$cc_di_want_rc" ] || [ -s "$cfg/cc.out" ] ||
+			! grep -Fxq "tmpcleaner: --drop-in requires a readable regular file: $cc_di_bad_path" "$cfg/cc.err"; then
+			echo "FAIL: $cc_di_chk_mode must reject $cc_di_bad_kind --drop-in file with exit $cc_di_want_rc"
+			sed 's/^/  /' "$cfg/cc.err"
+			fail=1
+		fi
+	done
+done
+# Real cleanup runs (including TMPCLEANER_PREVIEW without explicit --dry-run), standalone exports,
+# --status, and -h/--help reject --drop-in with exit 2 before config or scratch setup.
+for cc_di_mode in clean --prefix=/tmp preview-1 preview-summary env-preview \
+	--print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 standalone-dry \
+	--status help-after; do
 	for cc_di_opt in "--drop-in=$cfg/cc-di=ok 1.tmp" "--drop-in=50-app.conf=$cfg/cc-di=ok 1.tmp"; do
+		cc_di_prev_env=''
 		case "$cc_di_mode" in
 			clean) set -- "$cc_di_opt" ;;
-			--check) set -- --check "$cc_root/old.txt" "$cc_di_opt" ;;
+			preview-1) cc_di_prev_env=TMPCLEANER_PREVIEW=1; set -- "$cc_di_opt" ;;
+			preview-summary) cc_di_prev_env=TMPCLEANER_PREVIEW=summary; set -- "$cc_di_opt" ;;
+			env-preview) set -- "--env-file=$cfg/di-preview.env" "$cc_di_opt" ;;
+			standalone-dry) set -- --print-in-use0 --dry-run "$cc_di_opt" ;;
+			help-after) set -- "$cc_di_opt" --help ;;
 			*) set -- "$cc_di_mode" "$cc_di_opt" ;;
 		esac
 		cc_status=0
-		MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cfg/missing.conf" sh "$here/tmpcleaner" "$@" \
-			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		env -u TMPCLEANER_PREVIEW MKTEMP_SHIM_FAIL=both "${cc_di_prev_env:-TMPCLEANER_LIST=}" TMPCLEANER_CONF="$cfg/missing.conf" \
+			sh "$here/tmpcleaner" "$@" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
 		if [ "$cc_status" -ne 2 ] || [ -s "$cfg/cc.out" ]; then
 			echo "FAIL: $cc_di_mode must reject --drop-in with exit 2 ($cc_di_opt)"
 			fail=1
 		fi
 	done
 done
-rm -rf "$cc_root" "$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" \
+rm -rf "$cc_root" "$di_root" "$cfg/di-prev.conf" "$cfg/di-prev.conf.d" \
+	"$cfg/di-keep.tmp" "$cfg/di-append.tmp" "$cfg/di-order-unaged.tmp" "$cfg/di-order-aged.tmp" "$cfg/di-preview.env" \
+	"$cfg/cc.conf" "$cfg/cc.conf.d" "$cfg/cc-staged.tmp" "$cfg/cc-live.d" "$cfg/cc-cand.d" \
 	"$cfg/cc-di.conf" "$cfg/cc-di-nodir.conf" "$cfg/cc-di.d" "$cfg/cc-di-cache.d" \
 	"$cfg/cc-di=ok 1.tmp" "$cc_di_bs_ok" "$cc_di_bs_bad" "$cc_di_nl_ok" "$cc_di_nl_bad" \
 	"$cfg/cc-di-unaged.tmp" "$cfg/cc-di-aged.tmp" "$cfg/cc-di-xglob.tmp" \
