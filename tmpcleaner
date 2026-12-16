@@ -3578,12 +3578,10 @@ EOF
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"
 	elif ! env_files_checked; then
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
-	elif [ "$status_file_preview_set" = 1 ]; then
+	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then
 		status_line rehearsal off
-	elif [ "$status_unit_preview" = 1 ]; then
-		status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'
-	elif [ "$status_unit_preview" = summary ]; then
-		status_line rehearsal 'on (TMPCLEANER_PREVIEW=summary in Environment=): timer runs remove nothing'
+	elif [ "$status_unit_preview" = 1 ] || [ "$status_unit_preview" = summary ]; then
+		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_unit_preview in Environment=): timer runs remove nothing"
 	else
 		status_line rehearsal off
 	fi
