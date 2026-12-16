@@ -5591,6 +5591,17 @@ if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_ctrl_out" | grep -Fq 'systemd-
 	echo "FAIL: --suggest-exclusions should mask control bytes in the quoted aged /tmp rule"
 	fail=1
 fi
+printf 'q /tmp 1777 root root "10d\033[31m"\ne /tmp - - - "5d\t\033[31m\177"\n' > "$cfg/suggest.cat"
+status=0
+suggest_age_ctrl_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
+suggest_age_ctrl_expected=$(printf '%s\n%s\n%s' \
+	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d?[31m, kept paths included: q /tmp 1777 root root "10d?[31m"' \
+	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 5d??[31m?, kept paths included: e /tmp - - - "5d??[31m?"' \
+	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
+if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_age_ctrl_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_age_ctrl_expected" ]; then
+	echo 'FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings'
+	fail=1
+fi
 printf 'Q /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_bigq_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?

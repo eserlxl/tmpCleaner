@@ -1402,12 +1402,14 @@ tmp_age_rule() {
 		END {
 			if (specifier_failed) exit 1
 			warn_tag = ENVIRON["WARN_TAG"]
-			# Quote the configured lines with their control bytes masked.
+			# Quote the configured lines and ages with their control bytes masked.
+			own_age = masked(own_age)
+			e_age = masked(e_age)
 			own_line = masked(own_line)
 			e_line = masked(e_line)
 			if (ENVIRON["REPORT"] != "") {
-				if (own_age != "") print masked(own_age) "\t" own_line
-				if (e_age != "") print masked(e_age) "\t" e_line
+				if (own_age != "") print own_age "\t" own_line
+				if (e_age != "") print e_age "\t" e_line
 				exit
 			}
 			if (own_age != "")
