@@ -167,6 +167,15 @@ status-timer-start-hint	[ "$unit_active" = active ] || status_hint='; start it w
 status-exec-missing-warning	if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then	if false; then	FAIL: --status must warn with exit 0 when the service command is missing
 status-exec-nonexec-warning	if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then	if [ ! -f "$exec_path" ]; then	FAIL: --status must warn with exit 0 when the service command is not executable
 suggest-tmp-age-mask	own_age = masked(own_age)	own_age = own_age	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
+summary-only-dry-run-guard	if [ -n "$summary_only" ] && { [ "$cleanup_run" != 1 ] || [ -z "$has_dry_run" ]; }; then	if false; then	FAIL: tmpcleaner --summary-only (): rc 2, want 2 and 'tmpcleaner: --summary-only requires --dry-run'
+drop-in-regular-readable	if [ ! -f "$dropin_file" ] || [ ! -r "$dropin_file" ]; then	if false; then	want 1 and '--drop-in requires a readable regular file:
+env-file-double-quote-malformed	if (raw !~ /^"[^"]*"$/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_AGE="unterminated)
+env-file-single-quote-malformed	if (raw !~ /^\047[^\047]*\047$/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_AGE='unterminated)
+env-file-single-quote-backslash	if (val ~ /[\\\t]/) {	if (val ~ /[\t]/) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF='/tmp/a\b.conf')
+env-file-single-quote-tab	if (val ~ /[\\\t]/) {	if (val ~ /[\\]/) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF='/tmp/tab
+status-shadow-dedup	case "$shadow_hidden" in *"$nl$resolved_path$nl"*) continue ;; esac	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
+status-confd-subdir-skip	[ -d "$status_entry" ] && continue	[ -d "$status_entry" ] && { status_dropins=${status_dropins:+$status_dropins }$status_entry; continue; }	FAIL: --status must omit config drop-ins: and warnings when the drop-in directory holds only subdirectories
+status-service-shadow	warn_shadowed_unit tmpcleaner.service	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
 EOF
 }
 

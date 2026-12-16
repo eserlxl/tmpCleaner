@@ -12413,13 +12413,22 @@ for ef_malformed in \
 	'TMPCLEANER_AGE="6h" extra' \
 	'TMPCLEANER_AGE=6h\' \
 	'TMPCLEANER_AGE="6\"h"' \
-	"TMPCLEANER_AGE='\$(touch $ef_canary)'"; do
+	"TMPCLEANER_AGE='\$(touch $ef_canary)'" \
+	'TMPCLEANER_CONF='\''/tmp/a\b.conf'\''' \
+	"$(printf 'TMPCLEANER_CONF=\047/tmp/tab\tb.conf\047')"; do
 	printf '%s\n' "$ef_malformed" > "$cfg/ef-bad.env"
 	rm -f "$cfg/ef.clean"
 	ef_status=0
 	CLEAN_SHIM_MARKER="$cfg/ef.clean" TMPCLEANER_CONF="$cfg/ef=main 1.conf" \
 		sh "$here/tmpcleaner" "--env-file=$cfg/ef-bad.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
-	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] || [ -e "$ef_canary" ]; then
+	ef_bad_err_ok=1
+	case "$ef_malformed" in
+		*'="unterminated'|*"='unterminated"|*'="6h" extra'|*'="6'*'h"')
+			grep -Fq ': invalid quoted value for ' "$cfg/ef.err" || ef_bad_err_ok=0 ;;
+		*"='/tmp/"*)
+			grep -Fq ': unsupported syntax in value for ' "$cfg/ef.err" || ef_bad_err_ok=0 ;;
+	esac
+	if [ "$ef_status" -ne 1 ] || [ -e "$cfg/ef.clean" ] || [ -e "$ef_canary" ] || [ "$ef_bad_err_ok" -ne 1 ]; then
 		echo "FAIL: --env-file must reject malformed or shell-syntax line without executing it ($ef_malformed)"
 		sed 's/^/  /' "$cfg/ef.err"
 		fail=1
