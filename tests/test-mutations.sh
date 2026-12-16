@@ -206,6 +206,14 @@ status-unit-env-trailing-bs	if (i == n) { word = word "\\"; i++; break }	if (i =
 status-unit-env-single-quote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (quote == "" && c == "\"") {	FAIL: --status must decode single-quoted TMPCLEANER_* assignments (including 'TMPCLEANER_AGE=6h') in service Environment=
 status-result-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if [ "$unit_active" = failed ]; then	FAIL: --status must report a failed last run and exit 1 when ActiveState=inactive and Result=timeout
 status-unit-path-trailing-colon	*:) shadow_dirs="${SYSTEMD_UNIT_PATH}${status_default_unit_dirs}" ;;	*:) shadow_dirs=$status_default_unit_dirs ;;	FAIL: --status must warn about shadowed units when SYSTEMD_UNIT_PATH ends with a colon
+with-sources-mode-guard	if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then	if false; then	FAIL: JOURNAL_STREAM matching stderr should prefix --with-sources error with <3> (clean)
+with-reasons-mode-guard	if [ -n "$with_reasons" ] && [ "${1:-}" != --check0 ]; then	if false; then	FAIL: clean should reject --with-reasons with exit 2 before config or scratch setup
+prefix-dot-component-refusal	case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--prefix ;; esac ;;	flag=--prefix ;;	FAIL: --prefix=/tmp/a/../b should be rejected with exit 2 and keep old.txt
+drop-in-name-refusal	.*|*/*|*"$nl"*) ;;	dropin-name-disabled) ;;	FAIL: --check-config must reject invalid --drop-in argument with exit 2 (--drop-in=.hidden.conf=/tmp/x)
+standalone-extra-arg-refusal	[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; }	:	rc 1, want 2 and 'tmpcleaner: --print-expired-markers0 accepts no other arguments'
+exclude-from0-stdin-repeat	if [ "$from0_stdin" -gt 1 ]; then	if false; then	FAIL: TMPCLEANER_PREVIEW=1 with invalid CLI argument dup-from0 must exit 2 without notice, JSON, metrics, or cleanup
+metrics-path-newline-guard	/.prom|*/.prom|*"$nl"*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	metrics-path-disabled) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	FAIL: an invalid metrics path must leave existing metrics untouched
+env-value-nul-newline	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then	if printf '%s\n' "$2" | LC_ALL=C grep -Eq "$3"; then	FAIL: invalid scan age must stop before cleaning with the usual error status
 EOF
 }
 
@@ -286,7 +294,7 @@ while IFS=$tab read -r name old new expect; do
 	fi
 
 	if [ "$control_ran" -eq 0 ]; then
-		if ! (cd "$workdir" && unset TMPCLEANER_MUTATING && sh tests/test.sh) > "$workdir/control.out" 2>&1; then
+		if ! (cd "$workdir" && unset TMPCLEANER_MUTATING && sh tests/test.sh) < /dev/null > "$workdir/control.out" 2>&1; then
 			cat "$workdir/control.out" >&2
 			echo 'test-mutations.sh: control suite failed on unchanged copy' >&2
 			exit 1
@@ -298,7 +306,7 @@ while IFS=$tab read -r name old new expect; do
 	rm -f "$workdir/tmpcleaner.mut"
 
 	suite_status=0
-	(cd "$workdir" && TMPCLEANER_MUTATING=1 sh tests/test.sh) > "$workdir/suite.out" 2>&1 || suite_status=$?
+	(cd "$workdir" && TMPCLEANER_MUTATING=1 sh tests/test.sh) < /dev/null > "$workdir/suite.out" 2>&1 || suite_status=$?
 	if [ "$suite_status" -eq 0 ]; then
 		echo "SURVIVED $name: suite exited 0 (expected: $expect)"
 		survived=$((survived + 1))
