@@ -140,15 +140,16 @@ To share one set of `TMPCLEANER_*` settings between `tmpcleaner.service` and man
 EnvironmentFile=/etc/tmpcleaner/tmpcleaner.env
 ```
 
-Then pass the same absolute file to manual previews, checks, rule dumps or validation with `--env-file=FILE`:
+Then pass the same absolute file to manual previews, checks, rule dumps, validation or status reports with `--env-file=FILE`:
 
 ```sh
 sudo tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env
 sudo tmpcleaner --check /tmp/my-job/file --env-file=/etc/tmpcleaner/tmpcleaner.env
 tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
+tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 ```
 
-`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 17 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0` and `--check-config`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
+`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 17 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
 
 ## Environment variables
 
@@ -160,8 +161,8 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
-- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
-- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts the run.
+- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs (`--check-config` skips `df`; `--status` reports `unavailable` instead).
 - `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
@@ -213,8 +214,8 @@ or alert on them before real deletion is enabled; see the
 Manual runs can use `sudo env TMPCLEANER_PREVIEW=summary tmpcleaner` or
 `sudo env TMPCLEANER_PREVIEW=1 tmpcleaner` too.
 Explicit `--dry-run`, help, `--print-*`, `--suggest-exclusions`, `--check`,
-`--check0` and `--check-config` keep their existing behavior without an extra
-notice.
+`--check0`, `--check-config` and `--status` keep their existing behavior without
+an extra notice.
 
 When ready, remove the `Environment=TMPCLEANER_PREVIEW=...` line using
 `sudo systemctl edit tmpcleaner.service`, then run
@@ -455,10 +456,12 @@ failed; `0` if no override was selected before exit. See [run metrics](status-an
 With `TMPCLEANER_SUMMARY=json`, the run and preview records carry the same
 decision as `"pressure_active":true` or `false`.
 
-If `df` fails or its output cannot be parsed, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
-mode that reads `/tmp` usage, and nothing is removed. `-h`/`--help` and
+If `df` fails or its output cannot be parsed in pressure mode, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
+mode that uses `/tmp` usage for pressure-age selection, and nothing is removed. `-h`/`--help` and
 `--check-config` never run `df`; `--check-config` only validates both pressure
-variables.
+variables. `--status` reads `/tmp` usage with `df` to report `/tmp usage: ...`,
+prints `/tmp usage: unavailable` without aborting if `df` fails or its output
+cannot be parsed, and validates both pressure variables via `--check-config`.
 
 **The pressure age replaces only finite durations on `d` and `D` rules**, so
 the files those rules clean (all of `/tmp` under the shipped rule) can be
@@ -528,8 +531,8 @@ Environment=TMPCLEANER_LIST=1
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance summary with
 one fixed-schema JSON completion record on stderr per real run, including
 failed runs. `--dry-run`, `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary` runs emit one preview
-record with their would-remove counts instead, and the other preview modes emit
-none. Unset or empty preserves prose output;
+record with their would-remove counts instead, and the other preview, check and
+status modes emit none. Unset or empty preserves prose output;
 other values stop the run before cleaning.
 
 For journal collectors, add this service drop-in with

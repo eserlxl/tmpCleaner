@@ -147,11 +147,11 @@ prefix. Warnings, errors and backend logs may still appear on stderr; collectors
 can select the JSON record by its `tmpcleaner` field. `SIGHUP`, `SIGINT` and
 `SIGTERM` produce exit statuses `129`, `130` and `143`; once the exit handler has
 started, further signals are ignored so the record's status stands. `SIGKILL`
-cannot emit a completion record. Preview modes emit no completion record,
+cannot emit a completion record. Preview, check and status modes emit no completion record,
 including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
 `TMPCLEANER_PREVIEW=summary` runs emit a
 [preview record](#preview-records) instead; `--check`, `--check0`,
-`--check-config`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
+`--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
 record.
 
@@ -192,10 +192,11 @@ run atomically writes `tmpcleaner_removed_files`,
 gauges, together with five cumulative counters (`tmpcleaner_runs_total`,
 `tmpcleaner_failures_total`, `tmpcleaner_removed_files_total`,
 `tmpcleaner_removed_directories_total`, and `tmpcleaner_removed_bytes_total`),
-for the Prometheus `node_exporter` textfile collector. Preview modes
-(`--dry-run`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
+for the Prometheus `node_exporter` textfile collector. Preview, check and status modes
+(`--dry-run`, including `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary`,
+`--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`, `--check0`,
-`--check-config`, `--suggest-exclusions`) never touch the file, and a write
+`--check-config`, `--status`, `--suggest-exclusions`) never touch the file, and a write
 failure logs one line to stderr without changing the run's exit status.
 
 Publication serializes concurrent runs on a persistent sibling `<name>.lck`

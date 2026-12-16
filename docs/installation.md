@@ -4,7 +4,7 @@ Requirements, AUR and source installs, Makefile variables, and uninstalling.
 
 ## Requirements
 
-Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports which of these the installed version supports).
+Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1`, `TMPCLEANER_PREVIEW=summary` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports which of these the installed version supports).
 GNU coreutils >= 8.32, GNU findutils, gawk, grep, sed, and util-linux (`flock`, `mount`, `unshare`). diffutils is optional for a source install: only the merge notice's diff output needs it.
 
 ## Install
@@ -48,7 +48,8 @@ needed). It exits `0` once the effective configuration and `TMPCLEANER_*`
 settings (including `tmpcleaner.service`'s `Environment=`, such as a custom
 `CONFDIR`) validate and the last service run did not fail, and reports whether
 the timer is enabled and scheduled, which unit file and command the service
-runs, and whether `TMPCLEANER_PREVIEW=1` keeps it rehearsing; see
+runs, and whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps
+it rehearsing; see
 [Status and logs](status-and-logs.md).
 
 #### Migrating from a source install
