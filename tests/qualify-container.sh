@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Qualify the installed tmpCleaner service, timer, journal output, metrics and
-# source install/uninstall/reinstall lifecycle in a disposable systemd container.
+# Qualify the installed tmpCleaner service, timer, --status output, journal output,
+# metrics and source install/uninstall/reinstall lifecycle in a disposable systemd container.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,12 +67,37 @@ fail_check() {
 	printf 'FAIL %s: %s\n' "$1" "$2"
 	fail=1
 }
+check_status() {
+	status_rc=0
+	status_err_msg=
+	status_out=$(/usr/local/bin/tmpcleaner --status 2>&1) || status_rc=$?
+	if [ "$status_rc" -ne 0 ]; then
+		status_err_msg="tmpcleaner --status exited $status_rc: $status_out"
+		return 1
+	fi
+	if printf '%s\n' "$status_out" | grep -Eq '^(warning|systemd|tmpcleaner):'; then
+		status_err_msg="unexpected --status warning or diagnostic: $status_out"
+		return 1
+	fi
+	for want in \
+		'config: /etc/tmpcleaner/tmpcleaner.conf: valid' \
+		'service: tmpcleaner.service from /etc/systemd/system/tmpcleaner.service' \
+		'service command: /usr/local/bin/tmpcleaner' \
+		'rehearsal: off' \
+		"$@"; do
+		if ! printf '%s\n' "$status_out" | grep -Fxq -- "$want"; then
+			status_err_msg="tmpcleaner --status missing '$want': $status_out"
+			return 1
+		fi
+	done
+	return 0
+}
 
 cp -R /src /build
 cd /build
 
-# (1) make install with default variables installs the binary, units and config
-# and leaves tmpcleaner.timer disabled.
+# (1) make install with default variables installs the binary, units and config,
+# leaves tmpcleaner.timer disabled, and passes live --status readiness checks.
 if ! out=$(make install 2>&1); then
 	fail_check "make install" "$out"
 elif [ ! -x /usr/local/bin/tmpcleaner ]; then
@@ -86,6 +111,12 @@ else
 	active=$(systemctl is-active tmpcleaner.timer 2>/dev/null || :)
 	if [ "$enabled" != disabled ] || [ "$active" = active ]; then
 		fail_check "make install" "tmpcleaner.timer state is enabled=$enabled active=$active"
+	elif ! check_status \
+		'timer: tmpcleaner.timer disabled, inactive (dead); start it with: systemctl enable --now tmpcleaner.timer' \
+		'timer last trigger: never' \
+		'timer next run: not scheduled' \
+		'last run: none recorded'; then
+		fail_check "make install" "$status_err_msg"
 	else
 		pass "make install"
 	fi
@@ -212,7 +243,8 @@ else
 	fail_check "tmpcleaner.service run" "$svc_err"
 fi
 
-# (4) systemctl enable --now tmpcleaner.timer enables it and lists a next elapse.
+# (4) systemctl enable --now tmpcleaner.timer enables it, lists a next elapse,
+# and is reflected in live tmpcleaner --status output.
 if ! out=$(systemctl enable --now tmpcleaner.timer 2>&1); then
 	fail_check "tmpcleaner.timer" "$out"
 else
@@ -224,6 +256,13 @@ else
 		fail_check "tmpcleaner.timer" "state is enabled=$enabled active=$active"
 	elif [ -z "$timer_row" ] || printf '%s\n' "$timer_row" | grep -Eq '^[[:space:]]*(-|n/a)([[:space:]]|$)'; then
 		fail_check "tmpcleaner.timer" "not listed with a next elapse: $timers"
+	elif ! check_status 'timer: tmpcleaner.timer enabled, active (waiting)'; then
+		fail_check "tmpcleaner.timer" "$status_err_msg"
+	elif ! printf '%s\n' "$status_out" | grep -Eq '^timer next run: [^[:space:]].* after boot$' ||
+		printf '%s\n' "$status_out" | grep -Eq '^timer next run: (n/a|0|infinity) after boot$'; then
+		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report scheduled timer next run: $status_out"
+	elif ! printf '%s\n' "$status_out" | grep -Eq '^last run: succeeded \(exit status 0\) at .+$'; then
+		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report succeeded last run: $status_out"
 	else
 		pass "tmpcleaner.timer"
 	fi
