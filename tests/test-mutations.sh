@@ -89,7 +89,7 @@ drop-in-replace-slot	read_pairs(ENVIRON["DROPINS_NAMED"])	read_pairs(ENVIRON["DR
 drop-in-mode-guard	validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@"	validate_mode_args '--prefix --dry-run --exclude-from0=- --drop-in standalone' "$@"	rc 0, want 2 and 'unsupported argument: --drop-in=
 env-file-allowlist	if (!(key in allowed)) {	if (0) {	want 1 and 'unsupported variable: PATH'
 env-file-repeat	if [ "$env_file_count" -gt 1 ]; then	if false; then	want 2 and '--env-file may only be specified once'
-env-file-caller-precedence	TMPCLEANER_AGE) [ -n "${TMPCLEANER_AGE+x}" ] || { TMPCLEANER_AGE=$env_val; export TMPCLEANER_AGE; } ;;	TMPCLEANER_AGE) TMPCLEANER_AGE=$env_val; export TMPCLEANER_AGE ;;	FAIL: caller environment must override --env-file TMPCLEANER_AGE
+env-file-caller-precedence	eval "[ -n \"\${$env_key+x}\" ] || { $env_key=\${env_line#*=}; export $env_key; }"	eval "$env_key=\${env_line#*=}; export $env_key"	from-env.conf): rc 1, want 1 and 'cannot read 
 env-file-preview-recompute	previewing=1 dry_run_mode=--dry-run	dry_run_mode=--dry-run	FAIL: TMPCLEANER_PREVIEW=1 from --env-file must preview without removing files or writing metrics
 env-file-nul-refusal	if (index(line, "\0")) {	if (0) {	FAIL: --env-file must reject raw NUL bytes
 age-override-finite-guard	if (finite_timespan(substr(age, RLENGTH + 1))) {	if (1) {	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config

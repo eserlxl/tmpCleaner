@@ -520,11 +520,12 @@ TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SC
 TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE
 TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP
 TMPCLEANER_SUMMARY TMPCLEANER_METRICS'
-# Join the words of the list with single spaces for an awk string literal.
+# Join the words of the list with single spaces for awk and allowlist lookups.
 join_words() { printf '%s' "$*"; }
 # shellcheck disable=SC2086 # word-split the fixed name list
+env_allowlist_words=$(join_words $env_allowlist)
 env_allowlist_awk='
-	order_n = split("'"$(join_words $env_allowlist)"'", order, " ")
+	order_n = split("'"$env_allowlist_words"'", order, " ")
 	for (i = 1; i <= order_n; i++) allowed[order[i]] = 1
 '
 
@@ -618,27 +619,14 @@ if [ -n "$env_file" ]; then
 		while IFS= read -r env_line; do
 			[ -n "$env_line" ] || continue
 			env_key=${env_line%%=*}
-			env_val=${env_line#*=}
+			# The awk parser already allowlisted the key; a space-free exact match keeps eval safe.
 			case "$env_key" in
-				TMPCLEANER_CONF) [ -n "${TMPCLEANER_CONF+x}" ] || { TMPCLEANER_CONF=$env_val; export TMPCLEANER_CONF; } ;;
-				TMPCLEANER_CONF_D) [ -n "${TMPCLEANER_CONF_D+x}" ] || { TMPCLEANER_CONF_D=$env_val; export TMPCLEANER_CONF_D; } ;;
-				TMPCLEANER_AGE) [ -n "${TMPCLEANER_AGE+x}" ] || { TMPCLEANER_AGE=$env_val; export TMPCLEANER_AGE; } ;;
-				TMPCLEANER_MARKER_AGE) [ -n "${TMPCLEANER_MARKER_AGE+x}" ] || { TMPCLEANER_MARKER_AGE=$env_val; export TMPCLEANER_MARKER_AGE; } ;;
-				TMPCLEANER_MARKER_DEPTH) [ -n "${TMPCLEANER_MARKER_DEPTH+x}" ] || { TMPCLEANER_MARKER_DEPTH=$env_val; export TMPCLEANER_MARKER_DEPTH; } ;;
-				TMPCLEANER_PROTECT_TMPDIR) [ -n "${TMPCLEANER_PROTECT_TMPDIR+x}" ] || { TMPCLEANER_PROTECT_TMPDIR=$env_val; export TMPCLEANER_PROTECT_TMPDIR; } ;;
-				TMPCLEANER_REQUIRE_COMPLETE_SCAN) [ -n "${TMPCLEANER_REQUIRE_COMPLETE_SCAN+x}" ] || { TMPCLEANER_REQUIRE_COMPLETE_SCAN=$env_val; export TMPCLEANER_REQUIRE_COMPLETE_SCAN; } ;;
-				TMPCLEANER_PREVIEW) [ -n "${TMPCLEANER_PREVIEW+x}" ] || { TMPCLEANER_PREVIEW=$env_val; export TMPCLEANER_PREVIEW; } ;;
-				TMPCLEANER_MAX_SCAN_AGE) [ -n "${TMPCLEANER_MAX_SCAN_AGE+x}" ] || { TMPCLEANER_MAX_SCAN_AGE=$env_val; export TMPCLEANER_MAX_SCAN_AGE; } ;;
-				TMPCLEANER_FULL_PERCENT) [ -n "${TMPCLEANER_FULL_PERCENT+x}" ] || { TMPCLEANER_FULL_PERCENT=$env_val; export TMPCLEANER_FULL_PERCENT; } ;;
-				TMPCLEANER_FULL_AGE) [ -n "${TMPCLEANER_FULL_AGE+x}" ] || { TMPCLEANER_FULL_AGE=$env_val; export TMPCLEANER_FULL_AGE; } ;;
-				TMPCLEANER_LIST) [ -n "${TMPCLEANER_LIST+x}" ] || { TMPCLEANER_LIST=$env_val; export TMPCLEANER_LIST; } ;;
-				TMPCLEANER_TOP) [ -n "${TMPCLEANER_TOP+x}" ] || { TMPCLEANER_TOP=$env_val; export TMPCLEANER_TOP; } ;;
-				TMPCLEANER_TOP_DEPTH) [ -n "${TMPCLEANER_TOP_DEPTH+x}" ] || { TMPCLEANER_TOP_DEPTH=$env_val; export TMPCLEANER_TOP_DEPTH; } ;;
-				TMPCLEANER_TOP_GROUP) [ -n "${TMPCLEANER_TOP_GROUP+x}" ] || { TMPCLEANER_TOP_GROUP=$env_val; export TMPCLEANER_TOP_GROUP; } ;;
-				TMPCLEANER_SUMMARY) [ -n "${TMPCLEANER_SUMMARY+x}" ] || { TMPCLEANER_SUMMARY=$env_val; export TMPCLEANER_SUMMARY; } ;;
-				TMPCLEANER_METRICS) [ -n "${TMPCLEANER_METRICS+x}" ] || { TMPCLEANER_METRICS=$env_val; export TMPCLEANER_METRICS; } ;;
-				*) printf '%s\n' "${err_tag}tmpcleaner: --env-file: unsupported variable: $(mask_controls "$env_key")" >&2; exit "$errstatus" ;;
+				''|*' '*) ;;
+				*) case " $env_allowlist_words " in
+					*" $env_key "*) eval "[ -n \"\${$env_key+x}\" ] || { $env_key=\${env_line#*=}; export $env_key; }"; continue ;;
+				esac ;;
 			esac
+			printf '%s\n' "${err_tag}tmpcleaner: --env-file: unsupported variable: $(mask_controls "$env_key")" >&2; exit "$errstatus"
 		done <<EOF
 $env_entries
 EOF

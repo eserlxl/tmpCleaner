@@ -21300,8 +21300,8 @@ fi
 : > "$doc_dir/empty.md"
 check_doc_links "$doc_readme" || fail=1
 
-# All TMPCLEANER_* variable inventories (--help, --env-file allowlist and export
-# case, docs/configuration.md, and the startup unset line) must stay in sync.
+# All TMPCLEANER_* variable inventories (--help, --env-file allowlist,
+# docs/configuration.md, and the startup unset line) must stay in sync.
 env_inv=$cfg/env-inventory
 mkdir "$env_inv"
 sh "$here/tmpcleaner" --help |
@@ -21309,8 +21309,6 @@ sh "$here/tmpcleaner" --help |
 	LC_ALL=C sort -u > "$env_inv/help"
 LC_ALL=C gawk '/^env_allowlist=\047/ { s = 1 } s { line = $0; while (match(line, /TMPCLEANER_[A-Z0-9_]+/)) { print substr(line, RSTART, RLENGTH); line = substr(line, RSTART + RLENGTH) } } s && /\047$/ { exit }' "$here/tmpcleaner" |
 	LC_ALL=C sort -u > "$env_inv/allowlist"
-LC_ALL=C gawk '/case "\$env_key" in/ { s = 1; next } s && /^[ \t]*esac/ { exit } s && /^[ \t]*TMPCLEANER_[A-Z0-9_]+\)/ { sub(/^[ \t]*/, ""); sub(/\).*/, ""); print }' "$here/tmpcleaner" |
-	LC_ALL=C sort -u > "$env_inv/case"
 LC_ALL=C gawk '/^## Environment variables$/ { s = 1; next } s && /^## / { exit } s && /^- `TMPCLEANER_[A-Z0-9_]+`/ { sub(/^- `/, ""); sub(/`.*/, ""); print }' "$here/docs/configuration.md" |
 	LC_ALL=C sort -u > "$env_inv/docs"
 LC_ALL=C gawk '/^unset / { for (i = 2; i <= NF; i++) if ($i ~ /^TMPCLEANER_[A-Z0-9_]+$/ && $i != "TMPCLEANER_INSTALL_ROOT") print $i; exit }' "$here/tests/test.sh" |
@@ -21319,7 +21317,7 @@ if [ ! -s "$env_inv/help" ]; then
 	echo 'FAIL: TMPCLEANER_* inventory empty for --help'
 	fail=1
 fi
-for env_src in allowlist:--env-file-allowlist case:--env-file-case docs:docs/configuration.md unset:tests/test.sh-unset; do
+for env_src in allowlist:--env-file-allowlist docs:docs/configuration.md unset:tests/test.sh-unset; do
 	env_name=${env_src%%:*}
 	env_label=${env_src#*:}
 	if [ ! -s "$env_inv/$env_name" ]; then
