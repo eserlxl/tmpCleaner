@@ -175,7 +175,7 @@ env-file-single-quote-malformed	if (raw !~ /^\047[^\047]*\047$/) {	if (0) {	FAIL
 env-file-single-quote-backslash	if (val ~ /[\\\t]/) {	if (val ~ /[\t]/) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF='/tmp/a\b.conf')
 env-file-single-quote-tab	if (val ~ /[\\\t]/) {	if (val ~ /[\\]/) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF='/tmp/tab
 status-shadow-dedup	case "$shadow_hidden" in *"$nl$resolved_path$nl"*) continue ;; esac	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
-status-confd-subdir-skip	[ -d "$status_entry" ] && continue	[ -d "$status_entry" ] && { status_dropins=${status_dropins:+$status_dropins }$status_entry; continue; }	FAIL: --status must omit config drop-ins: and warnings when the drop-in directory holds only subdirectories
+status-confd-subdir-skip	[ -f "$status_entry" ] || continue	[ -e "$status_entry" ] || continue	FAIL: --status must omit config drop-ins: and warnings when the drop-in directory holds only subdirectories
 status-service-shadow	warn_shadowed_unit tmpcleaner.service	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
 EOF
 }

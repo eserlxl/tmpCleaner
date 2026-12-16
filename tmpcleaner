@@ -3459,8 +3459,6 @@ EOF
 		LC_ALL=C
 		status_dropins=
 		for status_entry in "${status_conf_d%/}"/*.conf; do
-			[ -e "$status_entry" ] || [ -L "$status_entry" ] || continue
-			[ -d "$status_entry" ] && continue
 			[ -f "$status_entry" ] || continue
 			status_dropins=${status_dropins:+$status_dropins }$status_entry
 		done
