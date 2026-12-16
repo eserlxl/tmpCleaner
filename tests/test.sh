@@ -11555,7 +11555,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		"service: tmpcleaner.service from $cfg/st-units/tmpcleaner.service" \
 		"service command: $cfg/st-bin/tmpcleaner" 'rehearsal: off' 'last run: none recorded' ||
 	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' -e 'PrivateTmp=' \
-		-e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' "$cfg/st.out"; then
+		-e 'service drop-ins:' -e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' "$cfg/st.out"; then
 	echo 'FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -12012,6 +12012,136 @@ if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	! st_has 'backend: systemd-tmpfiles 255 (cleanup and --with-sources; previews, checks and --check-config need 256)' \
 		"config: $cfg/st.conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)"; then
 	echo 'FAIL: --status on systemd 255 must name what the backend supports and skip the configuration check'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# systemd-tmpfiles 249-254 reports cleanup-only support, < 249 reports unsupported,
+# and an unknown version still runs --check-config.
+st_units "$cfg/st-bin/tmpcleaner"
+for st_ver in 249 254; do
+	st_env="TMPFILES_SHIM_VERSION=systemd $st_ver"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "backend: systemd-tmpfiles $st_ver (cleanup only; previews, checks and --check-config need 256, --with-sources 255)" \
+			"config: $cfg/st.conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)"; then
+		echo "FAIL: --status on systemd $st_ver must report cleanup-only support and skip the configuration check"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env='TMPFILES_SHIM_VERSION=systemd 248'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'backend: systemd-tmpfiles 248 (unsupported; tmpcleaner needs 249 or newer)' \
+		"config: $cfg/st.conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)"; then
+	echo 'FAIL: --status on systemd 248 must report an unsupported backend and skip the configuration check'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='TMPFILES_SHIM_VERSION=unknown'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'backend: systemd-tmpfiles unavailable or of unknown version' \
+		"config: $cfg/st.conf: valid"; then
+	echo 'FAIL: --status with an unknown systemd-tmpfiles version must report it and run --check-config'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A failing systemd-tmpfiles --cat-config reports an unknown distribution cleaner (exiting 0
+# when --check-config is skipped on < 256, and exit 1 when --check-config also reads it on 256+).
+st_env='CAT_SHIM_FAIL=1' st_env2='TMPFILES_SHIM_VERSION=systemd 255'
+st_run
+st_env='' st_env2=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "config: $cfg/st.conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)" \
+		'distribution cleaner: unknown (systemd-tmpfiles --cat-config failed)'; then
+	echo 'FAIL: --status on systemd 255 must report an unknown distribution cleaner with exit 0 when --cat-config fails'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='CAT_SHIM_FAIL=1'
+st_run
+st_env=''
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: configuration check failed' "$cfg/st.err" ||
+	! st_has "config: $cfg/st.conf: invalid (errors on stderr)" \
+		'distribution cleaner: unknown (systemd-tmpfiles --cat-config failed)'; then
+	echo 'FAIL: --status on systemd 257 must report an invalid config and unknown distribution cleaner when --cat-config fails'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# An enabled or linked inactive timer suggests starting it without re-enabling.
+for st_ufs in enabled enabled-runtime linked linked-runtime; do
+	st_units "$cfg/st-bin/tmpcleaner" '' "UnitFileState=$st_ufs"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "timer: tmpcleaner.timer $st_ufs, inactive (dead); start it with: systemctl start tmpcleaner.timer" ||
+		grep -Fq 'systemctl enable --now tmpcleaner.timer' "$cfg/st.out"; then
+		echo "FAIL: --status must suggest systemctl start tmpcleaner.timer for an enabled inactive timer ($st_ufs)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# A realtime NextElapseUSecRealtime takes precedence over monotonic NextElapseUSecMonotonic.
+st_units "$cfg/st-bin/tmpcleaner" '' \
+	"$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecRealtime=Wed 2026-12-16 03:00:00 UTC\nNextElapseUSecMonotonic=5h 15min')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'timer: tmpcleaner.timer enabled, active (waiting)' \
+		'timer next run: Wed 2026-12-16 03:00:00 UTC' ||
+	grep -Fq 'after boot' "$cfg/st.out"; then
+	echo 'FAIL: --status must report realtime NextElapseUSecRealtime ahead of monotonic next run'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Service drop-ins from DropInPaths= are printed when non-empty.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"DropInPaths=$cfg/st-units/tmpcleaner.service.d/10-a.conf $cfg/st-units/tmpcleaner.service.d/20-b.conf"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "service drop-ins: $cfg/st-units/tmpcleaner.service.d/10-a.conf $cfg/st-units/tmpcleaner.service.d/20-b.conf"; then
+	echo 'FAIL: --status must report service drop-ins when DropInPaths= is set'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Missing and non-executable service ExecStart commands warn without failing --status.
+st_units "$cfg/st-units/missing-tmpcleaner"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "service command: $cfg/st-units/missing-tmpcleaner" \
+		"warning: the service runs $cfg/st-units/missing-tmpcleaner, which is missing or not executable"; then
+	echo 'FAIL: --status must warn with exit 0 when the service command is missing'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf '#!/bin/sh\nexit 0\n' > "$cfg/st-units/nonexec-tmpcleaner"
+chmod 644 "$cfg/st-units/nonexec-tmpcleaner"
+st_units "$cfg/st-units/nonexec-tmpcleaner"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "service command: $cfg/st-units/nonexec-tmpcleaner" \
+		"warning: the service runs $cfg/st-units/nonexec-tmpcleaner, which is missing or not executable"; then
+	echo 'FAIL: --status must warn with exit 0 when the service command is not executable'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# An activating service reports running now, and a completed successful run reports succeeded.
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=activating\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: running now'; then
+	echo 'FAIL: --status must report last run: running now with exit 0 while tmpcleaner.service is activating'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'ExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: succeeded (exit status 0) at Tue 2026-12-15 20:30:01 UTC'; then
+	echo 'FAIL: --status must report last run: succeeded with exit status and timestamp with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi

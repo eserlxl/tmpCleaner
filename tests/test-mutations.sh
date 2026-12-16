@@ -163,6 +163,9 @@ status-private-tmp-warning	*) status_line warning "tmpcleaner.service has Privat
 status-config-dropins-list	[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"	:	FAIL: --status must list active *.conf drop-ins in C-locale order
 status-dropin-ignored-warning	status_line warning "$status_entry is ignored; only *.conf drop-ins are read"	:	FAIL: --status must list active *.conf drop-ins in C-locale order and warn on ignored
 status-pending-defaults-warning	status_line warning "$status_pending exists; merge new defaults into $status_conf"	:	FAIL: --status must warn with exit 0 when $status_conf.new exists
+status-timer-start-hint	[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer'	:	FAIL: --status must suggest systemctl start tmpcleaner.timer for an enabled inactive timer
+status-exec-missing-warning	if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then	if false; then	FAIL: --status must warn with exit 0 when the service command is missing
+status-exec-nonexec-warning	if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then	if [ ! -f "$exec_path" ]; then	FAIL: --status must warn with exit 0 when the service command is not executable
 suggest-tmp-age-mask	own_age = masked(own_age)	own_age = own_age	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
 EOF
 }
