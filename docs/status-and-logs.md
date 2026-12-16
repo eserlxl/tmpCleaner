@@ -109,7 +109,7 @@ fixed strings on a non-zero exit:
 
 | `failure` | Meaning |
 | --- | --- |
-| `config` | Failure before option and `TMPCLEANER_*` validation completes, including an unreadable, non-regular, or malformed `--env-file` (or an unknown key or control byte inside it), a scratch directory that cannot be created, an unreadable configuration file or drop-in, a missing, non-directory, or unreadable `TMPCLEANER_CONF_D`, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, and an `--exclude-from0` file that is not a readable regular file. |
+| `config` | Failure before option and `TMPCLEANER_*` validation completes, including an unreadable, non-regular, or malformed `--env-file` (or an unknown key or control byte inside it), a missing, unreadable, or non-regular `--drop-in` file (in `--dry-run` previews), a scratch directory that cannot be created, an unreadable configuration file or drop-in, a missing, non-directory, or unreadable `TMPCLEANER_CONF_D`, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, and an `--exclude-from0` file that is not a readable regular file. |
 | `protection` | Rule generation failed, including unreadable or malformed mount information, a `cannot preserve directory access time` refusal, an in-use scan failure, an incomplete strict protection walk, or a rejected configuration rule (an unparsable exclusion, or a cleanup root outside `/tmp` or across a nested `/tmp` mount). |
 | `stale-snapshot` | `TMPCLEANER_MAX_SCAN_AGE` refused cleanup because the snapshot was too old or its age could not be determined. |
 | `backend` | `systemd-tmpfiles --clean` returned non-zero. |

@@ -11345,31 +11345,99 @@ if [ "$cc_status" -ne 1 ] || ! di_prev_untouched || [ "$di_check0_got" != "$di_c
 	printf '%s\n' "$di_check0_got" | sed 's/^/  /'
 	fail=1
 fi
-# Missing and non-regular --drop-in files exit 2 in --check and --check0 (errstatus=2), and 1 in other preview modes.
-for cc_di_bad_kind in missing dir dangling fifo; do
+# Missing, unreadable, and non-regular --drop-in files exit 2 in --check and --check0 (errstatus=2),
+# and 1 in other preview modes; --dry-run under TMPCLEANER_SUMMARY=json emits a preview config-failure
+# record and preserves an existing TMPCLEANER_METRICS file.
+printf 'tmpcleaner_last_success_timestamp_seconds 12345\ntmpcleaner_runs_total 9\n' > "$cfg/cc.prom"
+cp "$cfg/cc.prom" "$cfg/cc.prom.want"
+cc_di_preview_fail_json='{"tmpcleaner":"preview","exit_status":1,"failure":"config","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}'
+if [ "$(id -u)" -ne 0 ]; then
+	chmod 000 "$cfg/cc-di-unreadable.tmp"
+fi
+for cc_di_bad_kind in missing dir dangling fifo unreadable; do
 	case "$cc_di_bad_kind" in
 		missing) cc_di_bad_path="$cfg/cc-di-missing.tmp" ;;
 		dir) cc_di_bad_path="$cfg/cc-di.d" ;;
 		dangling) cc_di_bad_path="$cfg/cc-di-dangling.tmp" ;;
 		fifo) cc_di_bad_path="$cfg/cc-di-fifo.tmp" ;;
+		unreadable)
+			[ "$(id -u)" -ne 0 ] || continue
+			cc_di_bad_path="$cfg/cc-di-unreadable.tmp"
+			;;
 	esac
-	for cc_di_chk_mode in --check --check0 --dry-run --print-rules; do
+	for cc_di_chk_mode in --check --check0 --print-rules --dry-run --dry-run-json --dry-run-json-after --dry-run-json-summary; do
+		cc_di_chk_sum=
 		case "$cc_di_chk_mode" in
-			--check) cc_di_want_rc=2; set -- --check "$di_root/replace-me/old.txt" "--drop-in=50-app.conf=$cc_di_bad_path" ;;
-			--check0) cc_di_want_rc=2; set -- --check0 "--drop-in=50-app.conf=$cc_di_bad_path" ;;
-			*) cc_di_want_rc=1; set -- "$cc_di_chk_mode" "--drop-in=50-app.conf=$cc_di_bad_path" ;;
+			--check)
+				cc_di_want_rc=2
+				cc_di_chk_sum=json
+				set -- --check "$di_root/replace-me/old.txt" "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
+			--check0)
+				cc_di_want_rc=2
+				cc_di_chk_sum=json
+				set -- --check0 "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
+			--print-rules)
+				cc_di_want_rc=1
+				cc_di_chk_sum=json
+				set -- --print-rules "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
+			--dry-run)
+				cc_di_want_rc=1
+				set -- --dry-run "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
+			--dry-run-json)
+				cc_di_want_rc=1
+				cc_di_chk_sum=json
+				set -- --dry-run "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
+			--dry-run-json-after)
+				cc_di_want_rc=1
+				cc_di_chk_sum=json
+				set -- "--drop-in=$cc_di_bad_path" --dry-run
+				;;
+			--dry-run-json-summary)
+				cc_di_want_rc=1
+				cc_di_chk_sum=json
+				set -- --dry-run --summary-only "--drop-in=50-app.conf=$cc_di_bad_path"
+				;;
 		esac
+		rm -rf "$cfg/cc.clean" "$cfg/cc.lck"
 		cc_status=0
-		TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" "$@" < "$cfg/cc.in" \
+		CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_SUMMARY="$cc_di_chk_sum" TMPCLEANER_METRICS="$cfg/cc.prom" \
+			TMPCLEANER_CONF="$cfg/di-prev.conf" sh "$here/tmpcleaner" "$@" < "$cfg/cc.in" \
 			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
-		if [ "$cc_status" -ne "$cc_di_want_rc" ] || [ -s "$cfg/cc.out" ] ||
-			! grep -Fxq "tmpcleaner: --drop-in requires a readable regular file: $cc_di_bad_path" "$cfg/cc.err"; then
-			echo "FAIL: $cc_di_chk_mode must reject $cc_di_bad_kind --drop-in file with exit $cc_di_want_rc"
+		if [ "$cc_status" -ne "$cc_di_want_rc" ] || [ -s "$cfg/cc.out" ] || ! di_prev_untouched ||
+			[ -e "$cfg/cc.clean" ] || [ -e "$cfg/cc.lck" ] || ! cmp -s "$cfg/cc.prom.want" "$cfg/cc.prom" ||
+			! grep -Fxq "tmpcleaner: --drop-in requires a readable regular file: $cc_di_bad_path" "$cfg/cc.err" ||
+			grep -Fq 'cannot write metrics' "$cfg/cc.err" || grep -Fq '"tmpcleaner":"run"' "$cfg/cc.err"; then
+			echo "FAIL: $cc_di_chk_mode must reject $cc_di_bad_kind --drop-in file with exit $cc_di_want_rc and preserve metrics"
 			sed 's/^/  /' "$cfg/cc.err"
 			fail=1
 		fi
+		case "$cc_di_chk_mode" in
+			--dry-run-json*)
+				if [ "$(grep -c '^[{]' "$cfg/cc.err")" -ne 1 ] ||
+					[ "$(grep '^[{]' "$cfg/cc.err")" != "$cc_di_preview_fail_json" ]; then
+					echo "FAIL: $cc_di_chk_mode must emit preview config-failure JSON on $cc_di_bad_kind --drop-in file"
+					sed 's/^/  /' "$cfg/cc.err"
+					fail=1
+				fi
+				;;
+			*)
+				if grep -q '^[{]' "$cfg/cc.err"; then
+					echo "FAIL: $cc_di_chk_mode must not emit JSON on $cc_di_bad_kind --drop-in file"
+					sed 's/^/  /' "$cfg/cc.err"
+					fail=1
+				fi
+				;;
+		esac
 	done
 done
+if [ "$(id -u)" -ne 0 ]; then
+	chmod 600 "$cfg/cc-di-unreadable.tmp"
+fi
 # Real cleanup runs (including TMPCLEANER_PREVIEW without explicit --dry-run), standalone exports,
 # --status, and -h/--help reject --drop-in with exit 2 before config or scratch setup.
 for cc_di_mode in clean --prefix=/tmp preview-1 preview-summary env-preview \
@@ -11403,7 +11471,7 @@ rm -rf "$cc_root" "$di_root" "$cfg/di-prev.conf" "$cfg/di-prev.conf.d" \
 	"$cfg/cc-di-unaged.tmp" "$cfg/cc-di-aged.tmp" "$cfg/cc-di-xglob.tmp" \
 	"$cfg/cc-di-bad.tmp" "$cfg/cc-di-outside.tmp" "$cfg/cc-di-dangling.tmp" "$cfg/cc-di-fifo.tmp" \
 	"$cfg/cc-di-unreadable.tmp" "$cfg/cc.in" "$cfg/cc.out" "$cfg/cc.err" "$cfg/cc.proc" "$cfg/cc.clean" \
-	"$cfg/cc.prom" "$cfg/cc.mountinfo"
+	"$cfg/cc.prom" "$cfg/cc.prom.want" "$cfg/cc.lck" "$cfg/cc.mountinfo"
 # --status reports the backend, the --check-config verdict, /tmp usage, the distribution's
 # /tmp age limit and the units from a read-only systemctl show, without root, a /proc scan,
 # a preview, a removal, or a metrics or JSON record. A PATH shim stands in for systemctl.
