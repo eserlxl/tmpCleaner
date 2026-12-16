@@ -3574,12 +3574,14 @@ $unit_exec
 EOF
 	[ -z "$unit_env" ] || status_line 'service environment' "$unit_env"
 	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
-	if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
-		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs reading it remove nothing"
-	elif ! env_files_checked; then
+	if ! env_files_checked; then
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
 	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then
-		status_line rehearsal off
+		if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
+			status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs remove nothing"
+		else
+			status_line rehearsal off
+		fi
 	elif [ "$status_unit_preview" = 1 ] || [ "$status_unit_preview" = summary ]; then
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_unit_preview in Environment=): timer runs remove nothing"
 	else
