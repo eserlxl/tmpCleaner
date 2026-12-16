@@ -12207,6 +12207,39 @@ for st_ufs in enabled enabled-runtime linked linked-runtime; do
 		fail=1
 	fi
 done
+# Non-enableable timers suggest starting when inactive and emit no hint when active.
+for st_ufs in static generated transient; do
+	st_units "$cfg/st-bin/tmpcleaner" '' "UnitFileState=$st_ufs"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "timer: tmpcleaner.timer $st_ufs, inactive (dead); start it with: systemctl start tmpcleaner.timer" ||
+		grep -Fq 'systemctl enable' "$cfg/st.out"; then
+		echo "FAIL: --status must suggest systemctl start tmpcleaner.timer for a non-enableable inactive timer ($st_ufs)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_units "$cfg/st-bin/tmpcleaner" '' \
+		"$(printf 'UnitFileState=%s\nActiveState=active\nSubState=waiting' "$st_ufs")"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "timer: tmpcleaner.timer $st_ufs, active (waiting)" ||
+		grep -Fq 'systemctl ' "$cfg/st.out"; then
+		echo "FAIL: --status must omit the timer hint for a non-enableable active timer ($st_ufs)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# An active disabled timer suggests enabling without starting.
+st_units "$cfg/st-bin/tmpcleaner" '' \
+	"$(printf 'UnitFileState=disabled\nActiveState=active\nSubState=waiting')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'timer: tmpcleaner.timer disabled, active (waiting); enable it with: systemctl enable tmpcleaner.timer' ||
+	grep -Fq 'systemctl enable --now tmpcleaner.timer' "$cfg/st.out"; then
+	echo 'FAIL: --status must suggest systemctl enable tmpcleaner.timer for an active disabled timer'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # A realtime NextElapseUSecRealtime takes precedence over monotonic NextElapseUSecMonotonic.
 st_units "$cfg/st-bin/tmpcleaner" '' \
 	"$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecRealtime=Wed 2026-12-16 03:00:00 UTC\nNextElapseUSecMonotonic=5h 15min')"

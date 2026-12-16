@@ -3511,9 +3511,14 @@ EOF
 	status_hint=
 	if [ "$unit_load" = loaded ]; then
 		case "$unit_file" in
-			enabled|enabled-runtime|linked|linked-runtime)
+			enabled|enabled-runtime|linked|linked-runtime|static|generated|transient)
 				[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer' ;;
-			*) status_hint='; start it with: systemctl enable --now tmpcleaner.timer' ;;
+			*)
+				if [ "$unit_active" = active ]; then
+					status_hint='; enable it with: systemctl enable tmpcleaner.timer'
+				else
+					status_hint='; start it with: systemctl enable --now tmpcleaner.timer'
+				fi ;;
 		esac
 	fi
 	status_line timer "tmpcleaner.timer $unit_state$status_hint"
