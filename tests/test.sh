@@ -11465,6 +11465,7 @@ st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
 	! grep -Eq '^show --property=.*FragmentPath.* tmpcleaner\.timer$' "$cfg/st.log" ||
+	! grep -Eq '^show --property=.*PrivateTmp.* tmpcleaner\.service$' "$cfg/st.log" ||
 	! st_has 'backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)' \
 		"config: $cfg/st.conf: valid" \
 		'/tmp usage: 12% (blocks 12%, inodes 3%)' \
@@ -11474,7 +11475,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		'timer last trigger: never' 'timer next run: not scheduled' \
 		"service: tmpcleaner.service from $cfg/st-units/tmpcleaner.service" \
 		"service command: $cfg/st-bin/tmpcleaner" 'rehearsal: off' 'last run: none recorded' ||
-	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' "$cfg/st.out"; then
+	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' -e 'PrivateTmp=' "$cfg/st.out"; then
 	echo 'FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -11745,6 +11746,31 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# PrivateTmp=yes and PrivateTmp=disconnected warn without changing exit status;
+# PrivateTmp=no and empty stay silent (absent is covered by the default test above).
+for st_pt in yes disconnected; do
+	st_units "$cfg/st-bin/tmpcleaner" "PrivateTmp=$st_pt"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+		! st_has "warning: tmpcleaner.service has PrivateTmp=$st_pt; the service cleans a private /tmp instead of the real /tmp" ||
+		[ "$(grep -Fc 'PrivateTmp=' "$cfg/st.out")" -ne 1 ]; then
+		echo "FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateTmp=$st_pt"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_pt in no ''; do
+	st_units "$cfg/st-bin/tmpcleaner" "PrivateTmp=$st_pt"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+		grep -Fq 'PrivateTmp=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn when tmpcleaner.service has PrivateTmp=$st_pt"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 # Without systemctl's bus, /tmp usage or a distribution age, the report says so and passes.
 st_units "$cfg/st-bin/tmpcleaner"
 st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2=DF_SHIM_STATUS=1

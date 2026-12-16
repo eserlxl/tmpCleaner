@@ -159,6 +159,7 @@ status-timer-shadow	warn_shadowed_unit tmpcleaner.timer	:	FAIL: --status must wa
 status-shadow-precedence	[ "$shadow_seen" = 1 ] || continue	:	FAIL: --status must honor systemd directory precedence when checking shadowed units
 status-rehearsal-file-clears	elif [ "$status_file_preview_set" = 1 ]; then	elif false; then	FAIL: --status must let a matched --env-file clearing TMPCLEANER_PREVIEW= override Environment=TMPCLEANER_PREVIEW=1
 status-rehearsal-file-precedence	if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	if [ "$status_unit_preview" = 1 ]; then status_line rehearsal 'on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; elif [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then	FAIL: --status must keep rehearsal unknown when Environment= sets TMPCLEANER_PREVIEW=1 but an EnvironmentFile= is unread
+status-private-tmp-warning	*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;	*) ;;	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateTmp=
 EOF
 }
 

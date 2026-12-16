@@ -11,6 +11,8 @@ variables unset in the caller environment and `--env-file`),
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed
 `tmpcleaner.timer` or `tmpcleaner.service` unit files, whether
+`tmpcleaner.service` runs with `PrivateTmp=` (cleaning a private `/tmp` instead
+of the real `/tmp`), whether
 `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and how its last run ended. It exits
 `1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
 [CLI reference](cli-reference.md) for every line. The timer schedule and run
@@ -456,7 +458,8 @@ ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
 
 `tmpcleaner --status` validates `TMPCLEANER_METRICS` path syntax from the
-service's `Environment=` but does not check `ProtectSystem=` or
+service's `Environment=` and warns when `tmpcleaner.service` sets `PrivateTmp=`
+(to anything other than `no`), but does not check `ProtectSystem=` or
 `ReadWritePaths=` coverage.
 
 The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its

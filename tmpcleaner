@@ -3252,7 +3252,7 @@ EOF
 	load_unit() {
 		unit_load='' unit_file='' unit_active='' unit_sub='' unit_last='' unit_next='' unit_next_boot=''
 		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files='' unit_env_paths=''
-		unit_result='' unit_status='' unit_exit_time=''
+		unit_private_tmp='' unit_result='' unit_status='' unit_exit_time=''
 		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
 			unit_value=${unit_line#*=}
 			case "$unit_line" in
@@ -3278,6 +3278,7 @@ EOF
 							unit_env_paths="$unit_env_paths$nl$unit_env_path"
 						fi
 					fi ;;
+				PrivateTmp=*) unit_private_tmp=$unit_value ;;
 				Result=*) unit_result=$unit_value ;;
 				ExecMainStatus=*) unit_status=$unit_value ;;
 				ExecMainExitTimestamp=*) unit_exit_time=$unit_value ;;
@@ -3431,7 +3432,7 @@ EOF
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
 		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic &&
-		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp; then
+		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainStatus,ExecMainExitTimestamp,PrivateTmp; then
 		status_systemd=1
 		load_unit tmpcleaner.service
 		[ "$unit_load" != loaded ] || status_fill_unit_env
@@ -3523,6 +3524,10 @@ EOF
 	status_line service "tmpcleaner.service from ${unit_fragment:-an unknown file}"
 	[ -z "$unit_dropins" ] || status_line 'service drop-ins' "$unit_dropins"
 	warn_shadowed_unit tmpcleaner.service
+	case "$unit_private_tmp" in
+		''|no) ;;
+		*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;
+	esac
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
 	case "$path_copy" in /*) ;; *) path_copy= ;; esac
