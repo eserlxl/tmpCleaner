@@ -7652,6 +7652,41 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $desc_cause/overridden/has-yo
 	fail=1
 fi
 rm -rf "$desc_cause" "$cfg/desc-cause.conf" "$cfg/desc-x-young.conf"
+# Overlapping rules or duplicate preview lines must count each old child only once.
+dup_root=$(mktemp -d "$dir/check-dup.XXXXXX")
+dup_dir=$dup_root/box
+mkdir "$dup_dir"
+touch "$dup_dir/aged" "$dup_dir/young"
+old "$dup_dir/aged" "$dup_dir"
+printf 'd "%s" - - - amM:12h\ne "%s" - - - amM:12h\n' "$dup_root" "$dup_root" > "$cfg/check-dup-early.conf"
+dup_preview=$(printf '<30>Would remove "%s/aged".\n<30>Would remove file "%s/aged".\n<30>Would remove directory "%s".' \
+	"$dup_dir" "$dup_dir" "$dup_dir")
+for dup_case in rules shim; do
+	dup_stdout=
+	dup_status=
+	if [ "$dup_case" = shim ]; then
+		dup_stdout=$dup_preview
+		dup_status=0
+	fi
+	status=0
+	check_out=$(CLEAN_SHIM_STDOUT=$dup_stdout CLEAN_SHIM_STATUS=$dup_status TMPCLEANER_CONF=$cfg/check-dup-early.conf \
+		sh "$here/tmpcleaner" --check "$dup_dir" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dup_dir" ] ||
+		[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $dup_dir/young" ]; then
+		echo "FAIL: --check must keep an old directory holding a young child despite duplicate announcements ($dup_case)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$dup_dir" |
+		CLEAN_SHIM_STDOUT=$dup_stdout CLEAN_SHIM_STATUS=$dup_status TMPCLEANER_CONF=$cfg/check-dup-early.conf \
+		sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	printf 'kept\0%s\0' "$dup_dir" > "$cfg/check0.expected"
+	if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+		echo "FAIL: --check0 must keep an old directory holding a young child despite duplicate announcements ($dup_case)"
+		fail=1
+	fi
+done
+rm -rf "$dup_root" "$cfg/check-dup-early.conf" "$cfg/check.err" "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" \
@@ -7777,6 +7812,40 @@ for reasons_mark_excl in '' "--exclude-prefix=$dir/reasons-marked-parent"; do
 	fi
 done
 rm -rf "$dir/reasons-marked-parent"
+# In-use checks outrank markers and exclusions in --check0 --with-reasons.
+prec_top=$dir/reasons-prec
+prec_root=$prec_top/root
+mkdir -p "$prec_root/sub"
+touch "$prec_root/.tmpcleaner-keep" "$prec_root/sub/held" "$prec_root/sub/other"
+old "$prec_root/.tmpcleaner-keep" "$prec_root/sub/held" "$prec_root/sub/other" "$prec_root/sub" "$prec_root"
+printf 'd %s - - - amM:12h\n' "$prec_top" > "$cfg/reasons-prec.conf"
+# shellcheck disable=SC2217 # sleep holds the directory cwd and descendant file open for precedence checks
+(cd "$prec_root" && exec sleep infinity < "$prec_root/sub/held") & prec_pid=$!
+pids="$pids $prec_pid"
+waited=0
+until [ "/proc/$prec_pid/cwd" -ef "$prec_root" ] &&
+	[ "/proc/$prec_pid/fd/0" -ef "$prec_root/sub/held" ]; do
+	if [ "$waited" -ge 100 ]; then
+		echo 'FAIL: timed out waiting for reasons precedence holder'
+		exit 1
+	fi
+	waited=$((waited + 1))
+	sleep 0.1
+done
+status=0
+printf '%s\0%s\0%s\0' "$prec_root" "$prec_root/sub" "$prec_root/sub/other" |
+	TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/reasons-prec.conf sh "$here/tmpcleaner" \
+	--check0 --with-reasons "--exclude-prefix=$prec_root" > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+printf 'kept\0%s\0in-use\0kept\0%s\0holds-in-use\0kept\0%s\0inside-in-use\0' \
+	"$prec_root" "$prec_root/sub" "$prec_root/sub/other" > "$cfg/check0.expected"
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 --with-reasons must prefer in-use, holds-in-use, and inside-in-use over markers and exclusions'
+	fail=1
+fi
+kill "$prec_pid" 2>/dev/null || :
+wait "$prec_pid" 2>/dev/null || :
+forget_pid "$prec_pid"
+rm -rf "$prec_top" "$cfg/reasons-prec.conf"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
