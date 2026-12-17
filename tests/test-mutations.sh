@@ -255,6 +255,12 @@ config-change-refusal	if ! config_fingerprint > "$scratch/config-after" || ! cmp
 config-change-cmp	if ! config_fingerprint > "$scratch/config-after" || ! cmp -s -- "$scratch/config-before" "$scratch/config-after"; then	if ! config_fingerprint > "$scratch/config-after"; then	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-conf)
 config-change-dropins	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$conf" 2>/dev/null	FAIL: real run must refuse cleanup when configuration changes during preparation (add-dropin)
 config-change-subdir-skip	[ ! -d "$dropin" ] && [ -e "$dropin" ] && set -- "$@" "$dropin"	[ -e "$dropin" ] && set -- "$@" "$dropin"	FAIL: real run must ignore changes inside *.conf subdirectories during preparation
+backend-signal-threshold	[ "$signal_status" -gt 128 ] || return 0	[ "$signal_status" -ge 128 ] || return 0	FAIL: non-signal backend exit 128 must not log a signal diagnostic
+backend-signal-err-tag	printf '%s\n' "${err_tag}tmpcleaner: $signal_cmd terminated by signal $((signal_status - 128))" >&2	printf '%s\n' "tmpcleaner: $signal_cmd terminated by signal $((signal_status - 128))" >&2	FAIL: JOURNAL_STREAM matching stderr must prefix backend signal diagnostic with <3>
+backend-signal-real-gate	report_backend_signal "$backend_status" 'systemd-tmpfiles --clean'	:	FAIL: signal-terminated systemd-tmpfiles --clean must log signal diagnostic
+backend-signal-timeout-precedence	elif [ "$backend_status" -gt 128 ]; then	fi; if [ "$backend_status" -gt 128 ]; then	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation
+backend-signal-suggest-gate	report_backend_signal "$suggest_status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated --suggest-exclusions must log signal diagnostic
+backend-signal-preview-gate	report_backend_signal "$status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated preview must log signal diagnostic
 EOF
 }
 

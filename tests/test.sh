@@ -554,7 +554,8 @@ esac
 # substitutes a cleanup status or post-cleanup hook (as for fixtures outside /tmp).
 if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ] &&
 	[ -z "\${CLEAN_SHIM_POST_STATUS:-}" ] && [ -z "\${CLEAN_SHIM_POST_UNLINK:-}" ] &&
-	[ -z "\${CLEAN_SHIM_POST_REDIRECT_LINK:-}" ]; then
+	[ -z "\${CLEAN_SHIM_POST_REDIRECT_LINK:-}" ] &&
+	[ -z "\${CLEAN_SHIM_SIGNAL:-}" ] && [ -z "\${CLEAN_SHIM_POST_SIGNAL:-}" ]; then
 	shim_in=\$(mktemp)
 	cat > "\$shim_in"
 	exec < "\$shim_in"
@@ -571,6 +572,15 @@ if [ -n "\${CLEAN_SHIM_KEEP_RULE:-}" ] && grep -Fxq -- "\$CLEAN_SHIM_KEEP_RULE";
 [ -z "\${CLEAN_SHIM_STDOUT:-}" ] || printf '%s\n' "\$CLEAN_SHIM_STDOUT"
 [ -z "\${CLEAN_SHIM_STDERR:-}" ] || printf '%s\n' "\$CLEAN_SHIM_STDERR" >&2
 [ -z "\${CLEAN_SHIM_STATUS:-}" ] || exit "\$CLEAN_SHIM_STATUS"
+if [ -n "\${CLEAN_SHIM_SIGNAL:-}" ]; then
+	ulimit -c 0 2>/dev/null || :
+	kill -s "\$CLEAN_SHIM_SIGNAL" "\$\$" || exit 1
+fi
+if [ -n "\${CLEAN_SHIM_POST_SIGNAL:-}" ]; then
+	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
+	ulimit -c 0 2>/dev/null || :
+	kill -s "\$CLEAN_SHIM_POST_SIGNAL" "\$\$" || exit 1
+fi
 if [ -n "\${CLEAN_SHIM_POST_STATUS:-}" ]; then
 	"$(command -v systemd-tmpfiles)" "\$@" || exit \$?
 	[ -z "\${CLEAN_SHIM_POST_NO_SEARCH:-}" ] || chmod a-x -- "\$CLEAN_SHIM_POST_NO_SEARCH" || exit 1
@@ -5287,6 +5297,117 @@ if [ "$status" -ne 0 ] || [ ! -f "$cache/run-1/logs/old" ] ||
 	fail=1
 fi
 rm -rf "$suggest_root" "$cfg/suggest-nested.conf" "$cfg/suggest-nested.conf.d" "$cfg/suggest-nested.err" "$cfg/suggest-x.conf" "$cfg/suggest-x.preview"
+# Signal-terminated preview runs (--dry-run, TMPCLEANER_PREVIEW=1/summary,
+# --print-removable0, and --suggest-exclusions) must emit the signal diagnostic
+# (with <3> when JOURNAL_STREAM matches stderr), ignore TMPCLEANER_CLEANUP_TIMEOUT,
+# keep exact exit statuses and JSON preview records, and leave non-signal exits unchanged.
+sig_prev_root=$(mktemp -d "$dir/sig-preview.XXXXXX")
+printf 'old-preview-bytes\n' > "$sig_prev_root/old.txt"
+old "$sig_prev_root/old.txt"
+printf 'd "%s" - - - amM:12h\n' "$sig_prev_root" > "$cfg/sig-prev.conf"
+: > "$cfg/sig-prev.other"
+sig_prev_other=$(stat -L -c '%d:%i' "$cfg/sig-prev.other")
+for sig_prev_mode in --dry-run preview-1 --dry-run-summary preview-summary --print-removable0 --suggest-exclusions; do
+	sig_prev_env=''
+	sig_prev_json=0
+	set --
+	case "$sig_prev_mode" in
+		--dry-run) set -- --dry-run; sig_prev_json=1 ;;
+		preview-1) sig_prev_env=1; sig_prev_json=1 ;;
+		--dry-run-summary) set -- --dry-run --summary-only; sig_prev_json=1 ;;
+		preview-summary) sig_prev_env=summary; sig_prev_json=1 ;;
+		--print-removable0) set -- --print-removable0 ;;
+		--suggest-exclusions) set -- --suggest-exclusions ;;
+	esac
+	for sig_prev_case in SEGV:11:139 KILL:9:137; do
+		sig_name=${sig_prev_case%%:*}
+		sig_rest=${sig_prev_case#*:}
+		sig_num=${sig_rest%:*}
+		expected_sig_status=${sig_rest#*:}
+		[ "$sig_prev_mode" != --suggest-exclusions ] || expected_sig_status=1
+		rm -f "$cfg/sig-prev.prom" "$cfg/sig-prev.out" "$cfg/sig-prev.err"
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_SIGNAL=$sig_name \
+			TMPCLEANER_CLEANUP_TIMEOUT=30 TMPCLEANER_PREVIEW=$sig_prev_env \
+			TMPCLEANER_METRICS=$cfg/sig-prev.prom TMPCLEANER_SUMMARY=json \
+			TMPCLEANER_CONF=$cfg/sig-prev.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+		sig_prev_ok=1
+		if [ "$status" -ne "$expected_sig_status" ] || [ -s "$cfg/sig-prev.out" ] ||
+			[ -e "$cfg/sig-prev.prom" ] || [ ! -e "$sig_prev_root/old.txt" ] ||
+			grep -Fq 'timed out after' "$cfg/sig-prev.err" ||
+			grep -Fq 'tmpcleaner: would remove ' "$cfg/sig-prev.err" ||
+			! grep -Fxq "tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal $sig_num" "$cfg/sig-prev.err"; then
+			sig_prev_ok=0
+		fi
+		if [ "$sig_prev_json" = 1 ]; then
+			expected_sig_json="{\"tmpcleaner\":\"preview\",\"exit_status\":$expected_sig_status,\"failure\":\"backend\",\"would_remove_files\":0,\"would_remove_directories\":0,\"would_remove_bytes\":0,\"counts_available\":false,\"pressure_active\":false,\"partial_protection_walk\":false}"
+			[ "$(grep '^[{]' "$cfg/sig-prev.err")" = "$expected_sig_json" ] || sig_prev_ok=0
+		else
+			! grep -q '^[{]' "$cfg/sig-prev.err" || sig_prev_ok=0
+		fi
+		if [ "$sig_prev_ok" -ne 1 ]; then
+			if [ "$sig_prev_mode" = --suggest-exclusions ]; then
+				echo "FAIL: signal-terminated --suggest-exclusions must log signal diagnostic ($sig_name)"
+			else
+				echo "FAIL: signal-terminated preview must log signal diagnostic ($sig_prev_mode, $sig_name)"
+			fi
+			fail=1
+		fi
+	done
+	: > "$cfg/sig-prev.err"
+	sig_prev_journal=$(stat -L -c '%d:%i' "$cfg/sig-prev.err")
+	expected_sig_status=139
+	[ "$sig_prev_mode" != --suggest-exclusions ] || expected_sig_status=1
+	status=0
+	JOURNAL_STREAM=$sig_prev_journal CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_SIGNAL=SEGV \
+		TMPCLEANER_PREVIEW=$sig_prev_env TMPCLEANER_CONF=$cfg/sig-prev.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2>> "$cfg/sig-prev.err" || status=$?
+	if [ "$status" -ne "$expected_sig_status" ] || [ -s "$cfg/sig-prev.out" ] ||
+		! grep -Fxq '<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11' "$cfg/sig-prev.err"; then
+		echo "FAIL: JOURNAL_STREAM matching stderr must prefix backend signal diagnostic with <3> ($sig_prev_mode)"
+		fail=1
+	fi
+	status=0
+	JOURNAL_STREAM=$sig_prev_other CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_SIGNAL=SEGV \
+		TMPCLEANER_PREVIEW=$sig_prev_env TMPCLEANER_CONF=$cfg/sig-prev.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+	if [ "$status" -ne "$expected_sig_status" ] || [ -s "$cfg/sig-prev.out" ] ||
+		! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11' "$cfg/sig-prev.err" ||
+		grep -Fq '<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal' "$cfg/sig-prev.err"; then
+		echo "FAIL: JOURNAL_STREAM naming another file must not tag preview signal diagnostic ($sig_prev_mode)"
+		fail=1
+	fi
+	for non_sig_status in 65 128; do
+		expected_non_sig=$non_sig_status
+		[ "$sig_prev_mode" != --suggest-exclusions ] || expected_non_sig=1
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_STATUS=$non_sig_status \
+			TMPCLEANER_PREVIEW=$sig_prev_env TMPCLEANER_CONF=$cfg/sig-prev.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+		if [ "$status" -ne "$expected_non_sig" ] || grep -Fq 'terminated by signal' "$cfg/sig-prev.err"; then
+			echo "FAIL: non-signal backend exit $non_sig_status must not log a signal diagnostic ($sig_prev_mode)"
+			fail=1
+		fi
+	done
+done
+: > "$cfg/sig-prev.err"
+sig_prev_journal=$(stat -L -c '%d:%i' "$cfg/sig-prev.err")
+status=0
+JOURNAL_STREAM=$sig_prev_journal CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_SIGNAL=SEGV \
+	CLEAN_SHIM_STDERR="<30>Would remove \"$sig_prev_root/old.txt\"" TMPCLEANER_SUMMARY=json \
+	TMPCLEANER_CONF=$cfg/sig-prev.conf sh "$here/tmpcleaner" --dry-run --summary-only \
+	> "$cfg/sig-prev.out" 2>> "$cfg/sig-prev.err" || status=$?
+if [ "$status" -ne 139 ] || [ -s "$cfg/sig-prev.out" ] ||
+	! grep -Fxq "Would remove \"$sig_prev_root/old.txt\"" "$cfg/sig-prev.err" ||
+	grep -Eq '^<[0-9]+>Would remove' "$cfg/sig-prev.err" ||
+	! grep -Fxq '<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11' "$cfg/sig-prev.err" ||
+	[ "$(grep '^[{]' "$cfg/sig-prev.err")" != '{"tmpcleaner":"preview","exit_status":139,"failure":"backend","would_remove_files":0,"would_remove_directories":0,"would_remove_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":false}' ]; then
+	echo 'FAIL: signal-terminated --dry-run --summary-only must strip backend prefixes, tag signal diagnostic, and emit backend JSON'
+	fail=1
+fi
+set --
+rm -rf "$sig_prev_root" "$cfg/sig-prev.conf" "$cfg/sig-prev.other" "$cfg/sig-prev.prom" "$cfg/sig-prev.out" "$cfg/sig-prev.err"
 ctrl_top=$(mktemp -d "$(printf '/tmp/tmpcleaner-ctrl-\001\t\177-XXXXXX')")
 touch "$ctrl_top/a" "$ctrl_top/b"
 old "$ctrl_top/a" "$ctrl_top/b" "$ctrl_top"
@@ -16764,6 +16885,7 @@ PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log \
 if [ "$status" -ne 137 ] || [ -s "$cfg/timeout.out" ] || [ -e "$timeout_root/old" ] ||
 	[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
 	[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+	grep -Fq 'terminated by signal' "$cfg/summary.err" ||
 	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err" ||
 	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 	! summary_ok 137 '"backend"' 0 0 0 false ||
@@ -16788,7 +16910,8 @@ if [ "$status" -ne 124 ] ||
 	echo 'FAIL: JOURNAL_STREAM matching stderr must prefix cleanup timeout diagnostic with <3>'
 	fail=1
 fi
-# Unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic on 124/137.
+# Unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic on 124/137;
+# exit 137 without timeout still reports the signal termination diagnostic.
 for timeout_unset_status in 124 137; do
 	rm -f "$cfg/timeout.log" "$cfg/summary.err"
 	status=0
@@ -16798,6 +16921,15 @@ for timeout_unset_status in 124 137; do
 	if [ "$status" -ne "$timeout_unset_status" ] || [ -e "$cfg/timeout.log" ] ||
 		grep -Fq 'timed out after' "$cfg/summary.err"; then
 		echo "FAIL: unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic ($timeout_unset_status)"
+		fail=1
+	fi
+	if [ "$timeout_unset_status" -eq 137 ]; then
+		if ! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean terminated by signal 9' "$cfg/summary.err"; then
+			echo 'FAIL: signal-terminated systemd-tmpfiles --clean must log signal diagnostic (status 137 without timeout)'
+			fail=1
+		fi
+	elif grep -Fq 'terminated by signal' "$cfg/summary.err"; then
+		echo 'FAIL: non-signal backend exit 124 must not log a signal diagnostic'
 		fail=1
 	fi
 done
@@ -16903,6 +17035,145 @@ if [ "$status" -ne 1 ] || ! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_CLEANUP_TI
 	echo 'FAIL: --status must validate TMPCLEANER_CLEANUP_TIMEOUT through --check-config'
 	fail=1
 fi
+# Real cleanup runs terminated by a signal (SIGSEGV, or SIGKILL without TMPCLEANER_CLEANUP_TIMEOUT)
+# log the signal number with ${err_tag}, keep exact exit status, failure="backend", post-cleanup
+# accounting, JSON summary, Prometheus metrics, and scratch cleanup, and leave non-signal exits unchanged.
+for sig_real_case in SEGV:11:139 KILL:9:137; do
+	sig_name=${sig_real_case%%:*}
+	sig_rest=${sig_real_case#*:}
+	sig_num=${sig_rest%:*}
+	expected_sig_status=${sig_rest#*:}
+	for sig_real_mode in json nul prose; do
+		printf 'sig-real-bytes\n' > "$timeout_root/old"
+		old "$timeout_root/old"
+		rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out"
+		sig_real_list='' sig_real_summary=''
+		case "$sig_real_mode" in
+			json) sig_real_summary=json ;;
+			nul) sig_real_list=nul sig_real_summary=json ;;
+			prose) ;;
+		esac
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$timeout_tmp" CLEAN_SHIM_SIGNAL=$sig_name \
+			TMPCLEANER_LIST=$sig_real_list TMPCLEANER_SUMMARY=$sig_real_summary \
+			TMPCLEANER_METRICS=$cfg/timeout.prom TMPCLEANER_CONF=$cfg/timeout.conf \
+			sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+		sig_real_ok=1
+		if [ "$status" -ne "$expected_sig_status" ] || [ -s "$cfg/timeout.out" ] ||
+			[ ! -e "$timeout_root/old" ] || [ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+			[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+			grep -Fq 'timed out after' "$cfg/summary.err" ||
+			! grep -Fxq "tmpcleaner: systemd-tmpfiles --clean terminated by signal $sig_num" "$cfg/summary.err" ||
+			! grep -Fxq "tmpcleaner_last_exit_status $expected_sig_status" "$cfg/timeout.prom" ||
+			! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom" ||
+			! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/timeout.prom" ||
+			! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/timeout.prom" ||
+			! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/timeout.prom" ||
+			! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/timeout.prom"; then
+			sig_real_ok=0
+		fi
+		if [ "$sig_real_mode" = prose ]; then
+			grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/summary.err" || sig_real_ok=0
+		else
+			summary_ok "$expected_sig_status" '"backend"' 0 0 0 false || sig_real_ok=0
+		fi
+		if [ "$sig_real_ok" -ne 1 ]; then
+			echo "FAIL: signal-terminated systemd-tmpfiles --clean must log signal diagnostic, preserve status, accounting, JSON, and metrics ($sig_name, $sig_real_mode)"
+			fail=1
+		fi
+	done
+done
+printf 'sig-post-segv-bytes\n' > "$timeout_root/old"
+sig_post_bytes=$(wc -c < "$timeout_root/old")
+old "$timeout_root/old"
+rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out"
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$timeout_tmp" CLEAN_SHIM_POST_SIGNAL=SEGV \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/timeout.prom TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 139 ] || [ -s "$cfg/timeout.out" ] || [ -e "$timeout_root/old" ] ||
+	[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+	[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean terminated by signal 11' "$cfg/summary.err" ||
+	! summary_ok 139 '"backend"' 0 0 0 false ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/timeout.prom" ||
+	! grep -Fxq "tmpcleaner_removed_bytes $sig_post_bytes" "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 0' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 139' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom"; then
+	echo 'FAIL: signal-terminated systemd-tmpfiles --clean after partial removal must log signal diagnostic, run accounting, and keep backend failure'
+	fail=1
+fi
+rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log"
+status=0
+PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	TMPDIR="$timeout_tmp" CLEAN_SHIM_SIGNAL=SEGV TMPCLEANER_CLEANUP_TIMEOUT=30 \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/timeout.prom TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 139 ] || [ -s "$cfg/timeout.out" ] ||
+	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	grep -Fq 'timed out after' "$cfg/summary.err" ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean terminated by signal 11' "$cfg/summary.err" ||
+	! summary_ok 139 '"backend"' 0 0 0 false ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 139' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom"; then
+	echo 'FAIL: SIGSEGV under TMPCLEANER_CLEANUP_TIMEOUT must still log signal diagnostic rather than timeout'
+	fail=1
+fi
+rm -f "$cfg/summary.err" "$cfg/timeout.log"
+status=0
+PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	TMPDIR="$timeout_tmp" CLEAN_SHIM_SIGNAL=KILL TMPCLEANER_CLEANUP_TIMEOUT=30 \
+	TMPCLEANER_CONF=$cfg/timeout.conf sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 137 ] ||
+	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err" ||
+	grep -Fq 'terminated by signal' "$cfg/summary.err"; then
+	echo 'FAIL: SIGKILL under TMPCLEANER_CLEANUP_TIMEOUT must keep timeout diagnostic without signal diagnostic'
+	fail=1
+fi
+: > "$cfg/sig-other"
+sig_other=$(stat -L -c '%d:%i' "$cfg/sig-other")
+for sig_j_case in SEGV:11:139: SEGV:11:139:30 KILL:9:137:; do
+	sig_name=${sig_j_case%%:*}
+	sig_rest=${sig_j_case#*:}
+	sig_num=${sig_rest%%:*}
+	sig_rest=${sig_rest#*:}
+	expected_sig_status=${sig_rest%%:*}
+	sig_timeout=${sig_rest#*:}
+	: > "$cfg/summary.err"
+	sig_journal=$(stat -L -c '%d:%i' "$cfg/summary.err")
+	status=0
+	PATH="$timeout_bin:$PATH" JOURNAL_STREAM=$sig_journal CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		CLEAN_SHIM_SIGNAL=$sig_name TMPCLEANER_CLEANUP_TIMEOUT=$sig_timeout TMPCLEANER_CONF=$cfg/timeout.conf \
+		sh "$here/tmpcleaner" >/dev/null 2>> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne "$expected_sig_status" ] ||
+		! grep -Fxq "<3>tmpcleaner: systemd-tmpfiles --clean terminated by signal $sig_num" "$cfg/summary.err"; then
+		echo "FAIL: JOURNAL_STREAM matching stderr must prefix backend signal diagnostic with <3> ($sig_name, timeout=${sig_timeout:-unset})"
+		fail=1
+	fi
+done
+status=0
+JOURNAL_STREAM=$sig_other CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_SIGNAL=SEGV \
+	TMPCLEANER_CONF=$cfg/timeout.conf sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 139 ] ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean terminated by signal 11' "$cfg/summary.err" ||
+	grep -Fq '<3>tmpcleaner: systemd-tmpfiles --clean terminated by signal' "$cfg/summary.err"; then
+	echo 'FAIL: JOURNAL_STREAM naming another file must not tag real cleanup signal diagnostic'
+	fail=1
+fi
+for non_sig_status in 0 42 73 128; do
+	rm -f "$cfg/summary.err"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" CLEAN_SHIM_STATUS=$non_sig_status \
+		TMPCLEANER_CONF=$cfg/timeout.conf sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne "$non_sig_status" ] || grep -Fq 'terminated by signal' "$cfg/summary.err"; then
+		echo "FAIL: non-signal backend exit $non_sig_status must not log a signal diagnostic (real)"
+		fail=1
+	fi
+done
+rm -f "$cfg/sig-other"
 exec 9<&-
 rm -rf "$timeout_root" "$timeout_tmp" "$timeout_bin" "$cfg/timeout.conf" "$cfg/timeout.env" \
 	"$cfg/timeout.prom" "$cfg/timeout.lck" "$cfg/timeout.out" "$cfg/timeout.log" "$cfg/timeout.called" "$cfg/summary.err"

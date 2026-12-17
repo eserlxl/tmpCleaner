@@ -3156,6 +3156,13 @@ parsed_tmpfiles() {
 		SYSTEMD_COLORS=0 SYSTEMD_URLIFY=0 systemd-tmpfiles "$@"
 }
 
+# Log a journal-tagged error when backend command $2 was terminated by a signal ($1 > 128).
+report_backend_signal() {
+	signal_status=$1 signal_cmd=$2
+	[ "$signal_status" -gt 128 ] || return 0
+	printf '%s\n' "${err_tag}tmpcleaner: $signal_cmd terminated by signal $((signal_status - 128))" >&2
+}
+
 # Name each rule that a <stdin>:N: diagnostic in $3 points at, numbering the
 # lines of $1 and $2 as one probe; print the diagnostics when none maps.
 # $4 is the kind of rule named. A console-prefixed diagnostic below error
@@ -5148,15 +5155,16 @@ if [ "${1:-}" = --suggest-exclusions ]; then
 	preview_snapshot --suggest-exclusions before "$scratch/before" "$sizes_file" "$scratch/before-roots"
 	# Stream the preview to scratch and check its write independently of the backend status.
 	if ! {
-		status=0
-		tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || status=$?
-		printf '%s\n' "$status" > "$scratch/preview-status"
-	} | cat > "$scratch/preview" || ! IFS= read -r status < "$scratch/preview-status"; then
+		suggest_status=0
+		tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || suggest_status=$?
+		printf '%s\n' "$suggest_status" > "$scratch/preview-status"
+	} | cat > "$scratch/preview" || ! IFS= read -r suggest_status < "$scratch/preview-status"; then
 		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
 		exit "$errstatus"
 	fi
-	if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+	if [ "$suggest_status" -ne 0 ] && [ "$suggest_status" -ne 73 ]; then
 		LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
+		report_backend_signal "$suggest_status" 'systemd-tmpfiles --clean --dry-run'
 		exit "$errstatus"
 	fi
 	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots" \
@@ -5318,12 +5326,7 @@ case "${1:-}" in
 				parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
 			fi
 		fi
-		if [ "$arg" = --dry-run ] && [ -n "$summary_only" ]; then
-			if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-				LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/stderr" >&2 || cat "$scratch/stderr" >&2
-				failure=backend
-				exit "$status"
-			fi
+		if [ "$arg" = --dry-run ] && [ -n "$summary_only" ] && { [ "$status" -eq 0 ] || [ "$status" -eq 73 ]; }; then
 			# Forward non-info diagnostics without <N> prefixes; skip info lines (including multi-line filenames).
 			LC_ALL=C gawk "$preview_message_awk"'
 				BEGINFILE { if (ERRNO != "") exit 1 }
@@ -5342,12 +5345,15 @@ case "${1:-}" in
 				printf '%s\n' "${err_tag}tmpcleaner: --dry-run cannot summarize the preview" >&2
 				exit 1
 			}
+		elif [ "$arg" = --dry-run ] && [ -n "$summary_only" ]; then
+			LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/stderr" >&2 || cat "$scratch/stderr" >&2
 		else
 			cat "$scratch/stderr" >&2
-			if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
-				failure=backend
-				exit "$status"
-			fi
+		fi
+		if [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; then
+			report_backend_signal "$status" 'systemd-tmpfiles --clean --dry-run'
+			failure=backend
+			exit "$status"
 		fi
 		if [ "$arg" = --print-removable0 ]; then
 			# The backend splits names at CR and LF. Skip every line that could
@@ -5536,6 +5542,8 @@ else
 fi
 if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then
 	printf '%s\n' "${err_tag}tmpcleaner: systemd-tmpfiles --clean timed out after ${TMPCLEANER_CLEANUP_TIMEOUT}s" >&2
+elif [ "$backend_status" -gt 128 ]; then
+	report_backend_signal "$backend_status" 'systemd-tmpfiles --clean'
 fi
 [ "$backend_status" -eq 0 ] || failure=backend
 

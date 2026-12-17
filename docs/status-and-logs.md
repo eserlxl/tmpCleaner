@@ -116,7 +116,7 @@ fixed strings on a non-zero exit:
 | `config` | Failure before option and `TMPCLEANER_*` validation completes, including an unreadable, non-regular, or malformed `--env-file` (or an unknown key or control byte inside it), a missing, unreadable, or non-regular `--drop-in` file (in `--dry-run` previews), a scratch directory that cannot be created, an unreadable configuration file or drop-in, a missing, non-directory, or unreadable `TMPCLEANER_CONF_D`, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, an `--exclude-from0` file that is not a readable regular file, or a real run aborted before cleanup because the main configuration file, drop-in directory, or a `*.conf` drop-in changed or became unreadable during preparation (`tmpcleaner: configuration changed during preparation; nothing was removed`). |
 | `protection` | Rule generation failed, including unreadable or malformed mount information, a `cannot preserve directory access time` refusal, an in-use scan failure, an incomplete strict protection walk, or a rejected configuration rule (an unparsable exclusion, or a cleanup root outside `/tmp` or across a nested `/tmp` mount). |
 | `stale-snapshot` | `TMPCLEANER_MAX_SCAN_AGE` refused cleanup because the snapshot was too old or its age could not be determined. |
-| `backend` | `systemd-tmpfiles --clean` returned non-zero, including timing out under `TMPCLEANER_CLEANUP_TIMEOUT` (exit `124`, or `137` after `SIGKILL` escalation). |
+| `backend` | `systemd-tmpfiles --clean` returned non-zero, including timing out under `TMPCLEANER_CLEANUP_TIMEOUT` (exit `124`, or `137` after `SIGKILL` escalation) or being terminated by signal `N` (exit `128 + N`, emitting `tmpcleaner: systemd-tmpfiles --clean terminated by signal N` on stderr, prefixed with `<3>` when `JOURNAL_STREAM` matches stderr). |
 | `signal` | The run received `SIGHUP`, `SIGINT` or `SIGTERM`. |
 | `error` | Any other non-zero exit, including a `/tmp` mounted read-only (per-mount or superblock `ro`), an unreadable `/tmp` usage in pressure mode, and a missing `/proc`. |
 
@@ -524,7 +524,10 @@ The schema is fixed: `tmpcleaner` is always `"preview"`, so collectors that
 select records by this field keep previews apart from `"run"` records.
 `exit_status` and `failure` follow the completion record: `failure` is `null`
 on success, `"backend"` when `systemd-tmpfiles --clean --dry-run` returned
-non-zero, and otherwise one of the same fixed strings. `would_remove_files`,
+non-zero (including signal termination `128 + N`, emitting
+`tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal N` on stderr,
+prefixed with `<3>` when `JOURNAL_STREAM` matches stderr), and otherwise one of
+the same fixed strings. `would_remove_files`,
 `would_remove_directories` and `would_remove_bytes` are the non-negative
 integers of the `tmpcleaner: would remove N files and M directories (about B
 bytes)` line, estimates read from the backend's preview. `counts_available` is
