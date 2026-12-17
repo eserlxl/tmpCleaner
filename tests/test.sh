@@ -16399,8 +16399,9 @@ if [ "$status" -ne 0 ] || [ -e "$counter_root/largebytes" ] ||
 	echo 'FAIL: cumulative byte counters above 32-bit range must accumulate as plain integers'
 	fail=1
 fi
-# Overflowing all-digit prior counters reset cleanly to 0, and duplicate prior
-# lines honor the first occurrence.
+# Overflowing all-digit prior counters and last_success reset cleanly to 0, leading
+# zeros normalize to canonical integers, and duplicate prior lines honor the
+# first occurrence.
 printf 'tmpcleaner_runs_total 2\ntmpcleaner_removed_bytes_total 1%0304d\n' 0 > "$cfg/counters-corrupt.prom"
 printf '1234567' > "$counter_root/overflowbytes"
 old "$counter_root/overflowbytes"
@@ -16411,6 +16412,30 @@ if [ "$status" -ne 0 ] || [ -e "$counter_root/overflowbytes" ] ||
 	! grep -Fxq 'tmpcleaner_runs_total 3' "$cfg/counters-corrupt.prom" ||
 	! grep -Fxq 'tmpcleaner_removed_bytes_total 7' "$cfg/counters-corrupt.prom"; then
 	echo 'FAIL: overflowing all-digit prior counters must reset cleanly to 0'
+	fail=1
+fi
+printf 'tmpcleaner_last_success_timestamp_seconds 1%0309d\ntmpcleaner_runs_total 3\ntmpcleaner_failures_total{category="backend"} 1\n' 0 > "$cfg/counters-corrupt.prom"
+status=0
+shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 42 ] ||
+	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 4' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 2' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: overflowing all-digit prior last_success must reset cleanly to 0'
+	fail=1
+fi
+printf 'tmpcleaner_last_success_timestamp_seconds 002000000000\ntmpcleaner_runs_total 4\ntmpcleaner_failures_total{category="backend"} 2\n' > "$cfg/counters-corrupt.prom"
+status=0
+shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
+	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+if [ "$status" -ne 42 ] ||
+	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 2000000000' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_runs_total 5' "$cfg/counters-corrupt.prom" ||
+	! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 3' "$cfg/counters-corrupt.prom"; then
+	echo 'FAIL: prior last_success with leading zeros must carry forward as a canonical integer'
 	fail=1
 fi
 cat > "$cfg/counters-corrupt.prom" <<'EOF'

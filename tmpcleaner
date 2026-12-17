@@ -814,7 +814,7 @@ write_metrics() {
 						return v
 					}
 					/^tmpcleaner_last_success_timestamp_seconds [0-9]+$/ {
-						if (!seen["last_success"]++) last_success = $2
+						if (!seen["last_success"]++) last_success = uint($2)
 						next
 					}
 					/^tmpcleaner_runs_total [0-9]+$/ {
@@ -842,7 +842,7 @@ write_metrics() {
 					}
 					END {
 						if (ENVIRON["EXIT_STATUS"] == "0") last_success = ENVIRON["NOW"]
-						else if (last_success == "") last_success = "0"
+						else last_success = sprintf("%.0f", last_success + 0)
 						runs += 1
 						fc = ENVIRON["FAILURE_CLASS"]
 						if (ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1
