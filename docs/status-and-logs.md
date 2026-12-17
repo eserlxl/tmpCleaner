@@ -12,7 +12,9 @@ drop-in directory, pending `.new`/`.pacnew` default copies alongside the
 configuration file, and broken `TMPCLEANER_METRICS` destinations (missing or
 non-directory collector directory, directory or symlink-to-directory `.prom`
 target, or existing symlink or non-directory sibling `.lck`),
-`/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
+`/tmp` usage (and a warning when `/proc/self/mountinfo` reports `/tmp` mounted
+read-only in per-mount or superblock `ro` options), any `/tmp` age that
+`systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed
 `tmpcleaner.timer` or `tmpcleaner.service` unit files, whether
