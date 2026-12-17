@@ -20877,6 +20877,84 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/conf-race.out" ] ||
 	echo 'FAIL: a subsequent unchanged run after a mid-preparation config refusal must clean cleanly with the updated drop-in'
 	fail=1
 fi
+conf_race_runs=$((conf_race_runs + 1))
+# Real cleanup runs must succeed when cmp (diffutils) is absent from PATH, and
+# still refuse mid-preparation configuration changes.
+conf_race_nocmp_bin=$cfg/conf-race-nocmp-bin
+mkdir "$conf_race_nocmp_bin"
+conf_race_sys_path=$(
+	set -f
+	IFS=:
+	out=''
+	for conf_race_path_dir in $PATH; do
+		case "$conf_race_path_dir" in
+			"$shimdir"|"$noawkdir"|"") continue ;;
+		esac
+		out=${out:+$out:}$conf_race_path_dir
+	done
+	printf '%s\n' "$out"
+)
+for conf_race_tool in cat chmod cksum comm cp cut date df dirname env find flock gawk grep id ln ls mkdir mktemp mv readlink realpath rm rmdir sed sh sleep sort stat systemd-tmpfiles tee timeout touch tr uname unshare wc xargs; do
+	conf_race_tool_path=$(PATH=$conf_race_sys_path command -v "$conf_race_tool" 2>/dev/null) || {
+		echo "FAIL: missing required runtime tool for no-cmp test: $conf_race_tool"
+		fail=1
+		continue
+	}
+	ln -s "$conf_race_tool_path" "$conf_race_nocmp_bin/$conf_race_tool"
+done
+conf_race_nocmp_path=$shimdir:$noawkdir:$conf_race_nocmp_bin
+if PATH="$conf_race_nocmp_path" command -v cmp >/dev/null 2>&1 ||
+	PATH="$conf_race_nocmp_path" command -v diff >/dev/null 2>&1; then
+	echo 'FAIL: no-cmp test PATH must exclude cmp and diff'
+	fail=1
+fi
+printf 'clean-me\n' > "$conf_race_root/other"
+old "$conf_race_root/other"
+conf_race_other_bytes=$(wc -c < "$conf_race_root/other")
+conf_race_runs=$((conf_race_runs + 1))
+status=0
+PATH="$conf_race_nocmp_path" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+	> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/conf-race.out" ] ||
+	[ ! -f "$conf_race_root/old" ] || [ -e "$conf_race_root/other" ] ||
+	! summary_ok 0 null 1 0 "$conf_race_other_bytes" true ||
+	[ "$(wc -l < "$cfg/summary.err")" -ne 1 ] ||
+	! summary_metrics_ok 1 0 "$conf_race_other_bytes" 1 ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/summary.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+	echo 'FAIL: real run without cmp on PATH must clean cleanly when configuration is unchanged'
+	fail=1
+fi
+rm -f "$conf_race_done" "$cfg/conf-race.called"
+printf 'clean-me\n' > "$conf_race_root/other"
+old "$conf_race_root/other"
+printf 'printf "x %s/other\\n" >> "%s"\n' "$conf_race_root" "$conf_race_conf" > "$conf_race_hook"
+conf_race_runs=$((conf_race_runs + 1))
+conf_race_fails=$((conf_race_fails + 1))
+status=0
+PATH="$conf_race_nocmp_path" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+	CLEAN_SHIM_MARKER=$cfg/conf-race.called \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+	> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+	[ -e "$cfg/conf-race.called" ] || [ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+	! grep -Fxq 'tmpcleaner: configuration changed during preparation; nothing was removed' "$cfg/summary.err" ||
+	[ "$(wc -l < "$cfg/summary.err")" -ne 2 ] ||
+	! summary_ok 1 '"config"' 0 0 0 false ||
+	! summary_metrics_ok 0 0 0 0 ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/summary.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+	echo 'FAIL: real run without cmp on PATH must still refuse mid-preparation configuration changes'
+	fail=1
+fi
 # Read-only and preview modes ignore mid-preparation configuration changes.
 printf 'clean-me\n' > "$conf_race_root/other"
 old "$conf_race_root/other"
@@ -20907,7 +20985,6 @@ set --
 # Ignored *.conf subdirectories (and symlinks to directories) in $conf_d must
 # not abort real runs when their contents change during preparation, while
 # edits to real regular or symlinked *.conf drop-ins alongside them still refuse.
-conf_race_runs=$((conf_race_runs + 1))
 for conf_race_dir_mode in default env-d; do
 	chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
 	rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_ignored_target" "$conf_race_link_target" "$conf_race_done" "$cfg/conf-race.called"
@@ -21020,7 +21097,7 @@ done
 chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
 rm -rf "$conf_race_root" "$conf_race_d" "$conf_race_alt_d" "$conf_race_ignored_target" \
 	"$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_link_target" "$conf_race_link_target.tmp" \
-	"$conf_race_hook" "$conf_race_done" "$cfg/conf-race.called" "$cfg/conf-race.out" "$cfg/conf-race.err" \
+	"$conf_race_hook" "$conf_race_done" "$conf_race_nocmp_bin" "$cfg/conf-race.called" "$cfg/conf-race.out" "$cfg/conf-race.err" \
 	"$cfg/summary.err" "$cfg/summary.prom"
 
 # TMPDIR reaches scratch through a symlink. Its physical name can contain glob and control bytes.

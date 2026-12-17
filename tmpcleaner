@@ -52,7 +52,7 @@ resolve_path() {
 	resolved_path=$(realpath "$@" 2>/dev/null && printf x) || return 1
 	resolved_path=${resolved_path%"$nl"x}
 }
-scratch='' metrics_ready='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
+scratch='' metrics_ready='' config_before='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 dry_run_mode='' preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
 failure_category() {
 	case "$exit_status:$failure" in
@@ -1516,6 +1516,12 @@ config_fingerprint() {
 	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null
 }
 
+# Checksum the configuration inventory with coreutils' cksum (diffutils is
+# optional); fails when either step fails.
+config_checksum() {
+	config_fingerprint > "$scratch/config-inventory" && LC_ALL=C cksum < "$scratch/config-inventory"
+}
+
 conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 conf_d=${TMPCLEANER_CONF_D:-$conf.d}
 # --status left the configuration to its --check-config child.
@@ -2706,7 +2712,7 @@ rules() {
 		clean_sources=$scratch/clean-sources
 		{ : > "$keep_sources" && : > "$clean_sources"; } || return 1
 	fi
-	if [ "$previewing" = 0 ] && ! config_fingerprint > "$scratch/config-before"; then
+	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then
 		failure=config
 		printf '%s\n' "${err_tag}tmpcleaner: configuration changed during preparation; nothing was removed" >&2
 		exit "$errstatus"
@@ -5547,7 +5553,7 @@ if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEANER_METRICS:-}" ]; th
 		exit "$errstatus"
 	fi
 fi
-if ! config_fingerprint > "$scratch/config-after" || ! cmp -s -- "$scratch/config-before" "$scratch/config-after"; then
+if ! config_after=$(config_checksum) || [ "$config_before" != "$config_after" ]; then
 	failure=config
 	printf '%s\n' "${err_tag}tmpcleaner: configuration changed during preparation; nothing was removed" >&2
 	exit "$errstatus"
