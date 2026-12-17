@@ -548,6 +548,10 @@ case "\$*" in
 	"--create --dry-run -"|"--create -")
 		[ -z "\${KEEP_SHIM_ERR:-}" ] || printf '%s\n' "\$KEEP_SHIM_ERR" >&2
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
+		if [ -n "\${KEEP_SHIM_SIGNAL:-}" ]; then
+			ulimit -c 0 2>/dev/null || :
+			kill -s "\$KEEP_SHIM_SIGNAL" "\$\$" || exit 1
+		fi
 		exec "$(command -v systemd-tmpfiles)" "\$@" ;;
 esac
 # The aged X tests exercise real keep-only probes unless the caller explicitly
@@ -5406,6 +5410,80 @@ if [ "$status" -ne 139 ] || [ -s "$cfg/sig-prev.out" ] ||
 	echo 'FAIL: signal-terminated --dry-run --summary-only must strip backend prefixes, tag signal diagnostic, and emit backend JSON'
 	fail=1
 fi
+# Signal-terminated rule probes (--check-config and generate_rules via --print-rules,
+# both with --dry-run and on systemd < 256 without --dry-run) must emit the signal
+# diagnostic (with <3> when JOURNAL_STREAM matches stderr) while keeping exit status 1
+# and existing parse-error diagnostics intact.
+for sig_probe_mode in --check-config --print-rules --print-rules-255; do
+	sig_probe_ver=''
+	sig_probe_cmd='systemd-tmpfiles --create --dry-run'
+	sig_probe_msg='tmpcleaner: an exclusion rule failed to parse; nothing was removed'
+	case "$sig_probe_mode" in
+		--check-config)
+			set -- --check-config
+			sig_probe_msg='tmpcleaner: a rule failed to parse'
+			;;
+		--print-rules)
+			set -- --print-rules
+			;;
+		--print-rules-255)
+			set -- --print-rules
+			sig_probe_ver='systemd 255'
+			sig_probe_cmd='systemd-tmpfiles --create'
+			;;
+	esac
+	for sig_probe_case in SEGV:11 KILL:9; do
+		sig_name=${sig_probe_case%:*}
+		sig_num=${sig_probe_case#*:}
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPFILES_SHIM_VERSION=$sig_probe_ver \
+			KEEP_SHIM_SIGNAL=$sig_name TMPCLEANER_CONF=$cfg/sig-prev.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/sig-prev.out" ] ||
+			! grep -Fxq "tmpcleaner: $sig_probe_cmd terminated by signal $sig_num" "$cfg/sig-prev.err" ||
+			! grep -Fxq "$sig_probe_msg" "$cfg/sig-prev.err"; then
+			echo "FAIL: signal-terminated rule probe must log signal diagnostic ($sig_probe_mode, $sig_name)"
+			fail=1
+		fi
+	done
+	: > "$cfg/sig-prev.err"
+	sig_probe_journal=$(stat -L -c '%d:%i' "$cfg/sig-prev.err")
+	status=0
+	JOURNAL_STREAM=$sig_probe_journal CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		TMPFILES_SHIM_VERSION=$sig_probe_ver KEEP_SHIM_ERR='<27>partial probe error' \
+		KEEP_SHIM_SIGNAL=SEGV TMPCLEANER_CONF=$cfg/sig-prev.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2>> "$cfg/sig-prev.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/sig-prev.out" ] ||
+		! grep -Fxq 'partial probe error' "$cfg/sig-prev.err" ||
+		grep -Eq '^<[0-9]+>partial probe error' "$cfg/sig-prev.err" ||
+		! grep -Fxq "<3>tmpcleaner: $sig_probe_cmd terminated by signal 11" "$cfg/sig-prev.err" ||
+		! grep -Fxq "<3>$sig_probe_msg" "$cfg/sig-prev.err"; then
+		echo "FAIL: JOURNAL_STREAM matching stderr must prefix rule probe signal diagnostic with <3> ($sig_probe_mode)"
+		fail=1
+	fi
+	status=0
+	JOURNAL_STREAM=$sig_prev_other CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		TMPFILES_SHIM_VERSION=$sig_probe_ver KEEP_SHIM_SIGNAL=SEGV TMPCLEANER_CONF=$cfg/sig-prev.conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/sig-prev.out" ] ||
+		! grep -Fxq "tmpcleaner: $sig_probe_cmd terminated by signal 11" "$cfg/sig-prev.err" ||
+		grep -Fq "<3>tmpcleaner: $sig_probe_cmd terminated by signal" "$cfg/sig-prev.err"; then
+		echo "FAIL: JOURNAL_STREAM naming another file must not tag rule probe signal diagnostic ($sig_probe_mode)"
+		fail=1
+	fi
+	for non_sig_status in 65 128; do
+		status=0
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPFILES_SHIM_VERSION=$sig_probe_ver \
+			KEEP_SHIM_STATUS=$non_sig_status TMPCLEANER_CONF=$cfg/sig-prev.conf \
+			sh "$here/tmpcleaner" "$@" > "$cfg/sig-prev.out" 2> "$cfg/sig-prev.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/sig-prev.out" ] ||
+			grep -Fq 'terminated by signal' "$cfg/sig-prev.err" ||
+			! grep -Fxq "$sig_probe_msg" "$cfg/sig-prev.err"; then
+			echo "FAIL: non-signal rule probe exit $non_sig_status must not log a signal diagnostic ($sig_probe_mode)"
+			fail=1
+		fi
+	done
+done
 set --
 rm -rf "$sig_prev_root" "$cfg/sig-prev.conf" "$cfg/sig-prev.other" "$cfg/sig-prev.prom" "$cfg/sig-prev.out" "$cfg/sig-prev.err"
 ctrl_top=$(mktemp -d "$(printf '/tmp/tmpcleaner-ctrl-\001\t\177-XXXXXX')")
@@ -6376,10 +6454,12 @@ for mode in --check --check0; do
 	for check_case in exact ancestor descendant alias unsafe unexplained unrelated \
 		mounted mount-parent mount-sibling missing mount-unrelated \
 		noncanon-dotdot noncanon-dot noncanon-slash noncanon-trailing \
-		prefixed-info prefixed-unsafe restore-time empty-fail empty-73; do
+		prefixed-info prefixed-unsafe restore-time empty-fail empty-73 \
+		empty-128 signal-empty signal-partial; do
 		preview_stdout="Would remove file \"$readable/old\"."
 		diagnostic="Opening directory \"$blocked\" failed, ignoring: Permission denied"
 		preview_status=73
+		preview_signal=
 		expected_status=2
 		expected_err=
 		mount_info=
@@ -6465,6 +6545,29 @@ Failed to open directory $readable: Permission denied"
 				diagnostic=
 				expected_err='tmpcleaner: systemd-tmpfiles preview exited with status 73'
 				;;
+			empty-128)
+				target=$readable/fresh
+				preview_stdout=
+				diagnostic=
+				preview_status=128
+				expected_err='tmpcleaner: systemd-tmpfiles preview exited with status 128'
+				;;
+			signal-empty)
+				target=$readable/fresh
+				preview_stdout=
+				diagnostic=
+				preview_status=
+				preview_signal=SEGV
+				expected_err='tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11'
+				;;
+			signal-partial)
+				target=$readable/fresh
+				preview_stdout="<30>Would remove file \"$readable/old\"."
+				diagnostic=
+				preview_status=
+				preview_signal=SEGV
+				expected_err="Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11"
+				;;
 		esac
 		set -- "$mode"
 		[ "$mode" != --check ] || set -- "$mode" "$target"
@@ -6480,7 +6583,8 @@ Failed to open directory $readable: Permission denied"
 		fi
 		status=0
 		CLEAN_SHIM_STDOUT=$preview_stdout CLEAN_SHIM_STDERR=$diagnostic CLEAN_SHIM_STATUS=$preview_status \
-			MOUNTINFO_SHIM_FILE=$mount_info TMPCLEANER_CONF=$cfg/check-denied.conf sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
+			CLEAN_SHIM_SIGNAL=$preview_signal MOUNTINFO_SHIM_FILE=$mount_info TMPCLEANER_CONF=$cfg/check-denied.conf \
+			sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 			> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
 		err_ok=1
 		if [ "$expected_status" = 2 ]; then
@@ -6495,6 +6599,32 @@ Failed to open directory $readable: Permission denied"
 			fail=1
 		fi
 	done
+	: > "$cfg/check-denied.err"
+	check_journal=$(stat -L -c '%d:%i' "$cfg/check-denied.err")
+	: > "$cfg/check-denied.other"
+	check_other=$(stat -L -c '%d:%i' "$cfg/check-denied.other")
+	set -- "$mode"
+	[ "$mode" != --check ] || set -- "$mode" "$readable/fresh"
+	status=0
+	JOURNAL_STREAM=$check_journal CLEAN_SHIM_STDOUT="<30>Would remove file \"$readable/old\"." \
+		CLEAN_SHIM_SIGNAL=SEGV TMPCLEANER_CONF=$cfg/check-denied.conf \
+		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
+		> "$cfg/check-denied.out" 2>> "$cfg/check-denied.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
+		[ "$(cat "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11" ]; then
+		echo "FAIL: JOURNAL_STREAM matching stderr must prefix $mode signal diagnostic with <3>"
+		fail=1
+	fi
+	status=0
+	JOURNAL_STREAM=$check_other CLEAN_SHIM_STDOUT="<30>Would remove file \"$readable/old\"." \
+		CLEAN_SHIM_SIGNAL=KILL TMPCLEANER_CONF=$cfg/check-denied.conf \
+		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
+		> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
+		[ "$(cat "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 9" ]; then
+		echo "FAIL: JOURNAL_STREAM naming another file must not tag $mode signal diagnostic"
+		fail=1
+	fi
 done
 # The preview without a matching exclusion needs the same evidence before naming the rule.
 keep_rule="x $blocked"
@@ -6517,7 +6647,7 @@ for failed_dir in "$blocked" "$readable"; do
 	fi
 done
 rm -rf "$check_tree"
-rm -f "$cfg/check-denied.conf" "$cfg/check-denied.mounts" "$cfg/check-denied.paths" "$cfg/check-denied.expected" "$cfg/check-denied.out" "$cfg/check-denied.err"
+rm -f "$cfg/check-denied.conf" "$cfg/check-denied.mounts" "$cfg/check-denied.paths" "$cfg/check-denied.expected" "$cfg/check-denied.out" "$cfg/check-denied.err" "$cfg/check-denied.other"
 
 # A separate cleanup root can override an ancestor x exclusion.
 override_root=$dir/check-override

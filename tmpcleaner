@@ -3229,6 +3229,7 @@ probe_rules() {
 		return 0
 	fi
 	report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/probe-errors" "$probe_kind"
+	report_backend_signal "$probe_status" "systemd-tmpfiles --create${*:+ $*}"
 	return 1
 }
 
@@ -3868,7 +3869,10 @@ refuse_check() {
 	if [ "$check_status" -ne 0 ]; then
 		if [ -n "$preview" ]; then
 			printf '%s\n' "$preview" | LC_ALL=C sed -E 's/^<[0-9]+>//' >&2
-		else
+		fi
+		if [ "$check_status" -gt 128 ]; then
+			report_backend_signal "$check_status" 'systemd-tmpfiles --clean --dry-run'
+		elif [ -z "$preview" ]; then
 			printf '%s\n' "${err_tag}tmpcleaner: systemd-tmpfiles preview exited with status $check_status" >&2
 		fi
 	fi
