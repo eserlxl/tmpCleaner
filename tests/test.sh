@@ -424,7 +424,17 @@ case "\$*" in
 	*-fprintf*) [ -z "\${FIND_SHIM_FPRINTF_MARKER:-}" ] || : > "\$FIND_SHIM_FPRINTF_MARKER" ;;
 esac
 case "\$*" in
-	*"-samefile"*) [ -z "\${FIND_SHIM_SNAPSHOT_DELAY:-}" ] || sleep "\$FIND_SHIM_SNAPSHOT_DELAY" ;;
+	*"-samefile"*)
+		[ -z "\${FIND_SHIM_SNAPSHOT_DELAY:-}" ] || sleep "\$FIND_SHIM_SNAPSHOT_DELAY"
+		if [ -n "\${FIND_SHIM_BEFORE_HOOK:-}" ]; then
+			case "\$*" in
+				*"-printf %y %p\0"*)
+					if [ -z "\${FIND_SHIM_BEFORE_HOOK_DONE:-}" ] || [ ! -e "\$FIND_SHIM_BEFORE_HOOK_DONE" ]; then
+						[ -z "\${FIND_SHIM_BEFORE_HOOK_DONE:-}" ] || : > "\$FIND_SHIM_BEFORE_HOOK_DONE"
+						sh "\$FIND_SHIM_BEFORE_HOOK" || exit 2
+					fi ;;
+			esac
+		fi ;;
 esac
 if [ -n "\${FIND_SHIM_CHECK_LOG:-}" ] && [ "\$1" != /tmp ] && [ "\$1" != /proc/self/ns/mnt ]; then
 	printf '%s\n' "\$1" >> "\$FIND_SHIM_CHECK_LOG"
@@ -20229,6 +20239,144 @@ if [ "$status" -ne 0 ] || [ -e "$alias_root/dir-a/nested" ] ||
 	fail=1
 fi
 rm -rf "$alias_root" "$cfg/alias-acct.conf" "$cfg/alias-acct.out" "$cfg/alias-acct.err" "$cfg/summary.err" "$cfg/summary.prom"
+
+# Real runs must refuse cleanup when $conf, $conf_d, or any *.conf drop-in
+# changes or becomes unreadable during preparation, while read-only modes
+# stay unaffected and a clean subsequent run applies the updated rules.
+conf_race_root=$(mktemp -d "$dir/conf-race.XXXXXX")
+conf_race_conf=$cfg/conf-race.conf
+conf_race_d=$cfg/conf-race.conf.d
+conf_race_alt_d=$cfg/conf-race-alt.d
+conf_race_hook=$cfg/conf-race.hook
+conf_race_done=$cfg/conf-race.done
+conf_race_runs=0
+conf_race_fails=0
+rm -f "$cfg/summary.prom"
+for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin remove-dropin create-confd remove-confd-env; do
+	rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_done" "$cfg/conf-race.called"
+	printf 'keep-me\n' > "$conf_race_root/old"
+	printf 'clean-me\n' > "$conf_race_root/other"
+	old "$conf_race_root/old" "$conf_race_root/other"
+	printf 'd %s - - - amM:12h\n' "$conf_race_root" > "$conf_race_conf"
+	conf_race_env_d=''
+	case "$conf_race_case" in
+		edit-conf)
+			mkdir "$conf_race_d"
+			printf 'printf "x %s/old\\n" >> "%s"\n' "$conf_race_root" "$conf_race_conf" > "$conf_race_hook" ;;
+		replace-conf)
+			mkdir "$conf_race_d"
+			printf 'printf "d %s - - - amM:12h\\n" > "%s.tmp" && mv -fT -- "%s.tmp" "%s"\n' \
+				"$conf_race_root" "$conf_race_conf" "$conf_race_conf" "$conf_race_conf" > "$conf_race_hook" ;;
+		remove-conf)
+			mkdir "$conf_race_d"
+			printf 'rm -f -- "%s"\n' "$conf_race_conf" > "$conf_race_hook" ;;
+		add-dropin)
+			mkdir "$conf_race_d"
+			printf 'printf "x %s/old\\n" > "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
+		edit-dropin)
+			mkdir "$conf_race_d"
+			printf '# initial drop-in\n' > "$conf_race_d/50-keep.conf"
+			printf 'printf "x %s/old\\n" >> "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
+		remove-dropin)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_d/50-keep.conf"
+			printf 'rm -f -- "%s/50-keep.conf"\n' "$conf_race_d" > "$conf_race_hook" ;;
+		create-confd)
+			printf 'mkdir -p -- "%s" && printf "x %s/old\\n" > "%s/50-keep.conf"\n' \
+				"$conf_race_d" "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
+		remove-confd-env)
+			mkdir "$conf_race_alt_d"
+			conf_race_env_d=$conf_race_alt_d
+			printf 'rmdir -- "%s"\n' "$conf_race_alt_d" > "$conf_race_hook" ;;
+	esac
+	conf_race_runs=$((conf_race_runs + 1))
+	conf_race_fails=$((conf_race_fails + 1))
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+		CLEAN_SHIM_MARKER=$cfg/conf-race.called \
+		TMPCLEANER_LIST=nul TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$conf_race_conf TMPCLEANER_CONF_D=$conf_race_env_d \
+		sh "$here/tmpcleaner" > "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+		[ -e "$cfg/conf-race.called" ] || [ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+		! grep -Fxq 'tmpcleaner: configuration changed during preparation; nothing was removed' "$cfg/summary.err" ||
+		! summary_ok 1 '"config"' 0 0 0 false ||
+		! summary_metrics_ok 0 0 0 0 ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+		echo "FAIL: real run must refuse cleanup when configuration changes during preparation ($conf_race_case)"
+		fail=1
+	fi
+done
+# Journal-attached stderr prefixes the mid-preparation config-change error with <3>.
+rm -rf "$conf_race_d" "$conf_race_done" "$cfg/conf-race.called"
+mkdir "$conf_race_d"
+printf 'd %s - - - amM:12h\n' "$conf_race_root" > "$conf_race_conf"
+printf 'printf "x %s/old\\n" > "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook"
+: > "$cfg/summary.err"
+conf_race_journal=$(stat -L -c '%d:%i' "$cfg/summary.err")
+status=0
+JOURNAL_STREAM=$conf_race_journal CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+	CLEAN_SHIM_MARKER=$cfg/conf-race.called \
+	TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" > "$cfg/conf-race.out" 2>> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+	[ -e "$cfg/conf-race.called" ] || [ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+	! grep -Fxq '<3>tmpcleaner: configuration changed during preparation; nothing was removed' "$cfg/summary.err"; then
+	echo 'FAIL: JOURNAL_STREAM matching stderr must prefix mid-preparation config-change refusal with <3>'
+	fail=1
+fi
+# A subsequent unchanged run succeeds and honours the updated drop-in.
+conf_race_other_bytes=$(wc -c < "$conf_race_root/other")
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+	> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/conf-race.out" ] ||
+	[ ! -f "$conf_race_root/old" ] || [ -e "$conf_race_root/other" ] ||
+	! summary_ok 0 null 1 0 "$conf_race_other_bytes" true ||
+	! summary_metrics_ok 1 0 "$conf_race_other_bytes" 1 ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/summary.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+	! grep -Fxq "tmpcleaner_runs_total $((conf_race_runs + 1))" "$cfg/summary.prom"; then
+	echo 'FAIL: a subsequent unchanged run after a mid-preparation config refusal must clean cleanly with the updated drop-in'
+	fail=1
+fi
+# Read-only and preview modes ignore mid-preparation configuration changes.
+printf 'clean-me\n' > "$conf_race_root/other"
+old "$conf_race_root/other"
+for conf_race_mode in --dry-run preview-1 preview-summary --print-removable0 --suggest-exclusions; do
+	rm -rf "$conf_race_d" "$conf_race_done"
+	mkdir "$conf_race_d"
+	printf 'd %s - - - amM:12h\n' "$conf_race_root" > "$conf_race_conf"
+	printf 'printf "x %s/old\\n" > "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook"
+	conf_race_preview=''
+	case "$conf_race_mode" in
+		preview-1) set --; conf_race_preview=1 ;;
+		preview-summary) set --; conf_race_preview=summary ;;
+		*) set -- "$conf_race_mode" ;;
+	esac
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+		TMPCLEANER_PREVIEW=$conf_race_preview TMPCLEANER_CONF=$conf_race_conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/conf-race.out" 2> "$cfg/conf-race.err" || status=$?
+	if [ "$status" -ne 0 ] || [ ! -e "$conf_race_done" ] ||
+		[ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+		grep -Fq 'configuration changed during preparation' "$cfg/conf-race.err"; then
+		echo "FAIL: read-only mode must ignore mid-preparation configuration changes ($conf_race_mode)"
+		fail=1
+	fi
+done
+set --
+rm -rf "$conf_race_root" "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_conf.tmp" \
+	"$conf_race_hook" "$conf_race_done" "$cfg/conf-race.called" "$cfg/conf-race.out" "$cfg/conf-race.err" \
+	"$cfg/summary.err" "$cfg/summary.prom"
 
 # TMPDIR reaches scratch through a symlink. Its physical name can contain glob and control bytes.
 # The single-quoted root also exercises the removal-count parser.

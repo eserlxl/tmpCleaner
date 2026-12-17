@@ -32,6 +32,18 @@ unreadable or non-regular `*.conf` entry stops the run before cleaning. An
 `x`/`X` line that `systemd-tmpfiles` cannot parse stops every mode before
 cleaning.
 
+For real cleanup runs, tmpcleaner fingerprints the main configuration file, the
+drop-in directory (when present), and every
+`*.conf` drop-in immediately before reading the rules and again immediately
+before invoking `systemd-tmpfiles --clean`. If any of them is modified,
+atomically replaced, added, removed, or becomes unreadable while preparation
+(the in-use scan, marker walk, and pre-cleanup snapshot) is running, tmpcleaner
+aborts with exit `1`,
+`tmpcleaner: configuration changed during preparation; nothing was removed`, and
+`failure="config"` without deleting anything. Read-only, preview, check, and
+status modes are unaffected; the next run picks up the updated configuration
+cleanly.
+
 To validate a configuration before installing it, for example from a
 configuration management tool or CI, run
 `TMPCLEANER_CONF=/path/to/candidate.conf tmpcleaner --check-config`; its
