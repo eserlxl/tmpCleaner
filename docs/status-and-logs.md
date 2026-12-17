@@ -19,8 +19,11 @@ from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed
 `tmpcleaner.timer` or `tmpcleaner.service` unit files, whether
 `tmpcleaner.service` runs with `PrivateTmp=` (cleaning a private `/tmp` instead
-of the real `/tmp`), whether
-`TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and how its last run ended. It exits
+of the real `/tmp`), whether an effective valid `TMPCLEANER_CLEANUP_TIMEOUT` is
+not shorter than a finite `TimeoutStartSec`, whether
+`TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and
+how its last run ended (distinguishing exit statuses from signal kills and core
+dumps). It exits
 `1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
 [CLI reference](cli-reference.md) for every line. The timer schedule and run
 history come from systemd itself:
@@ -507,7 +510,8 @@ before `TimeoutStartSec=10min` terminates the whole cgroup, set opt-in
 [`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
 below ten minutes so tmpcleaner logs the timeout, classifies `failure="backend"`,
 and still completes post-cleanup accounting, JSON reporting, and metrics
-publication.
+publication (`tmpcleaner --status` warns if an effective valid
+`TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than a finite `TimeoutStartSec`).
 
 ## Preview records
 

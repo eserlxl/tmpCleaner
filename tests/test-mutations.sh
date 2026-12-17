@@ -261,6 +261,14 @@ backend-signal-real-gate	report_backend_signal "$backend_status" 'systemd-tmpfil
 backend-signal-timeout-precedence	elif [ "$backend_status" -gt 128 ]; then	fi; if [ "$backend_status" -gt 128 ]; then	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation
 backend-signal-suggest-gate	report_backend_signal "$suggest_status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated --suggest-exclusions must log signal diagnostic
 backend-signal-preview-gate	report_backend_signal "$status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated preview must log signal diagnostic
+status-load-exec-main-code	ExecMainCode=*) unit_code=$unit_value ;;	ExecMainCode=*) ;;	FAIL: --status must report ExecMainCode=2 as signal instead of exit status
+status-exec-main-code-killed	2) status_term="signal ${unit_status:-unknown}" ;;	2) status_term='' ;;	FAIL: --status must report ExecMainCode=2 as signal instead of exit status
+status-exec-main-code-dumped	3) status_term="signal ${unit_status:-unknown}, core dumped" ;;	3) status_term="signal ${unit_status:-unknown}" ;;	FAIL: --status must report ExecMainCode=3 as signal with core dumped
+status-load-timeout-start	TimeoutStartUSec=*) unit_timeout_start=$unit_value ;;	TimeoutStartUSec=*) ;;	FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT exceeds TimeoutStartUSec
+status-timeout-conflict-ge	exit ((cleanup + 0) * 1e6 >= timespan_usec ? 0 : 1)	exit ((cleanup + 0) * 1e6 > timespan_usec ? 0 : 1)	FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT equals TimeoutStartUSec
+status-timeout-conflict-zero	if (!finite_timespan(ENVIRON["TIMEOUT_START"]) || timespan_usec <= 0) exit 1	if (!finite_timespan(ENVIRON["TIMEOUT_START"])) exit 1	FAIL: --status must ignore unset, infinity, zero, and unparseable TimeoutStartUSec
+status-timeout-conflict-invalid	if (cleanup !~ /^[0-9]{1,6}$/ || cleanup ~ /^0+$/) exit 1	if (0) exit 1	FAIL: --status must skip timeout conflict warning for invalid TMPCLEANER_CLEANUP_TIMEOUT
+status-timeout-conflict-warning	status_line warning "TMPCLEANER_CLEANUP_TIMEOUT=${status_cleanup_timeout}s is not shorter than tmpcleaner.service TimeoutStartSec=$unit_timeout_start; systemd may stop the service before cleanup times out"	:	FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT exceeds TimeoutStartUSec
 EOF
 }
 

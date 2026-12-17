@@ -459,7 +459,9 @@ Environment=TMPCLEANER_CLEANUP_TIMEOUT=300
 Choose a value below `tmpcleaner.service`'s `TimeoutStartSec=10min` so a hung
 backend is stopped cleanly with post-cleanup accounting, JSON summary, and
 metrics rather than triggering systemd's cgroup `SIGTERM`/`SIGKILL` teardown;
-see [status and logs](status-and-logs.md).
+`tmpcleaner --status` emits an advisory warning when an effective valid
+`TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than the service's finite
+`TimeoutStartSec`; see [status and logs](status-and-logs.md).
 
 ## Use a different age when /tmp is nearly full
 

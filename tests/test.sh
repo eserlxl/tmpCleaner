@@ -12521,6 +12521,220 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Signaled kills (ExecMainCode=2) and core dumps (ExecMainCode=3) report signal numbers
+# rather than exit statuses, while ExecMainCode=1 or empty preserves exit status formatting.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=oom-kill\nExecMainCode=2\nExecMainStatus=9\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Eq '^show --property=.*ExecMainCode.* tmpcleaner\.service$' "$cfg/st.log" ||
+	! grep -Eq '^show --property=.*TimeoutStartUSec.* tmpcleaner\.service$' "$cfg/st.log" ||
+	grep -Eq 'ExecMainStartTimestamp|ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+	! st_has 'last run: failed (oom-kill, signal 9) at Tue 2026-12-15 20:30:01 UTC' ||
+	grep -Fq 'exit status 9' "$cfg/st.out"; then
+	echo 'FAIL: --status must report ExecMainCode=2 as signal instead of exit status'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=core-dump\nExecMainCode=3\nExecMainStatus=11\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (core-dump, signal 11, core dumped) at Tue 2026-12-15 20:30:01 UTC' ||
+	grep -Fq 'exit status 11' "$cfg/st.out"; then
+	echo 'FAIL: --status must report ExecMainCode=3 as signal with core dumped'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=signal\nExecMainCode=2\nExecMainStatus=')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (signal, signal unknown)'; then
+	echo 'FAIL: --status must report signal unknown for ExecMainCode=2 with empty ExecMainStatus'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=core-dump\nExecMainCode=3\nExecMainStatus=')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (core-dump, signal unknown, core dumped)'; then
+	echo 'FAIL: --status must report signal unknown with core dumped for ExecMainCode=3 with empty ExecMainStatus'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=1\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (exit-code, exit status 1) at Tue 2026-12-15 20:30:01 UTC'; then
+	echo 'FAIL: --status must preserve exit status formatting for ExecMainCode=1'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=inactive\nResult=success\nExecMainCode=2\nExecMainStatus=15\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: succeeded (signal 15) at Tue 2026-12-15 20:30:01 UTC'; then
+	echo 'FAIL: --status must format ExecMainCode=2 as signal on succeeded runs too'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Advisory warning when effective valid TMPCLEANER_CLEANUP_TIMEOUT is at or above a finite
+# tmpcleaner.service TimeoutStartUSec (from caller env, --env-file, or service Environment=).
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=10min'
+for st_to_eq in 600 0600; do
+	st_env="TMPCLEANER_CLEANUP_TIMEOUT=$st_to_eq"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: TMPCLEANER_CLEANUP_TIMEOUT=${st_to_eq}s is not shorter than tmpcleaner.service TimeoutStartSec=10min; systemd may stop the service before cleanup times out"; then
+		echo "FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT equals TimeoutStartUSec ($st_to_eq)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=900'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: TMPCLEANER_CLEANUP_TIMEOUT=900s is not shorter than tmpcleaner.service TimeoutStartSec=10min; systemd may stop the service before cleanup times out'; then
+	echo 'FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT exceeds TimeoutStartUSec (caller)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=599'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn when TMPCLEANER_CLEANUP_TIMEOUT is shorter than TimeoutStartUSec'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_caller_env=0
+printf 'TMPCLEANER_CONF="%s/st.conf"\nTMPCLEANER_CLEANUP_TIMEOUT=900\n' "$cfg" > "$cfg/st-timeout.env"
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=10min'
+st_run "--env-file=$cfg/st-timeout.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: TMPCLEANER_CLEANUP_TIMEOUT=900s is not shorter than tmpcleaner.service TimeoutStartSec=10min; systemd may stop the service before cleanup times out'; then
+	echo 'FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT exceeds TimeoutStartUSec (--env-file)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'TimeoutStartUSec=10min\nEnvironment="TMPCLEANER_CONF=%s/st.conf" "TMPCLEANER_CLEANUP_TIMEOUT=900"\nActiveState=failed\nResult=oom-kill\nExecMainCode=2\nExecMainStatus=9' "$cfg")"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: TMPCLEANER_CLEANUP_TIMEOUT=900s is not shorter than tmpcleaner.service TimeoutStartSec=10min; systemd may stop the service before cleanup times out' \
+		'last run: failed (oom-kill, signal 9)'; then
+	echo 'FAIL: --status must warn on service Environment= TMPCLEANER_CLEANUP_TIMEOUT conflict and report signaled kill together'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Caller and --env-file overrides below TimeoutStartUSec (or clearing it) suppress service Environment= warnings.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'TimeoutStartUSec=10min\nEnvironment="TMPCLEANER_CONF=%s/st.conf" "TMPCLEANER_CLEANUP_TIMEOUT=900"' "$cfg")"
+for st_to_ovr in 300 ''; do
+	st_env="TMPCLEANER_CLEANUP_TIMEOUT=$st_to_ovr"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+		echo "FAIL: --status must let caller TMPCLEANER_CLEANUP_TIMEOUT override service Environment= ($st_to_ovr)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+printf 'TMPCLEANER_CONF="%s/st.conf"\nTMPCLEANER_CLEANUP_TIMEOUT=300\n' "$cfg" > "$cfg/st-timeout.env"
+st_run "--env-file=$cfg/st-timeout.env"
+st_caller_env=1
+rm -f "$cfg/st-timeout.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+	echo 'FAIL: --status must let --env-file TMPCLEANER_CLEANUP_TIMEOUT override service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Compound and subsecond systemd timespans in TimeoutStartUSec are compared in microseconds.
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=1min 30s'
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=90'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: TMPCLEANER_CLEANUP_TIMEOUT=90s is not shorter than tmpcleaner.service TimeoutStartSec=1min 30s; systemd may stop the service before cleanup times out'; then
+	echo 'FAIL: --status must parse compound TimeoutStartUSec timespans (1min 30s at 90s)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=89'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn when TMPCLEANER_CLEANUP_TIMEOUT is below compound TimeoutStartUSec (89s < 1min 30s)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=500ms'
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=1'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: TMPCLEANER_CLEANUP_TIMEOUT=1s is not shorter than tmpcleaner.service TimeoutStartSec=500ms; systemd may stop the service before cleanup times out'; then
+	echo 'FAIL: --status must warn when TMPCLEANER_CLEANUP_TIMEOUT exceeds subsecond TimeoutStartUSec (500ms)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=1.5s'
+st_env='TMPCLEANER_CLEANUP_TIMEOUT=1'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn when TMPCLEANER_CLEANUP_TIMEOUT is shorter than fractional TimeoutStartUSec (1s < 1.5s)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Unset, infinity, zero, and unparseable TimeoutStartUSec values emit no timeout warning.
+for st_to_ign in '' 'infinity' 'n/a' '0' '0s' 'bogus'; do
+	st_units "$cfg/st-bin/tmpcleaner" "TimeoutStartUSec=$st_to_ign"
+	st_env='TMPCLEANER_CLEANUP_TIMEOUT=900'
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+		echo "FAIL: --status must ignore unset, infinity, zero, and unparseable TimeoutStartUSec ($st_to_ign)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# Invalid TMPCLEANER_CLEANUP_TIMEOUT fails --check-config without emitting a timeout conflict warning.
+st_units "$cfg/st-bin/tmpcleaner" 'TimeoutStartUSec=10min'
+for st_to_bad in 0 bogus 1000000 900s; do
+	st_env="TMPCLEANER_CLEANUP_TIMEOUT=$st_to_bad"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 1 ] || ! st_untouched ||
+		! grep -Fxq "tmpcleaner: invalid TMPCLEANER_CLEANUP_TIMEOUT: $st_to_bad" "$cfg/st.err" ||
+		grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+		echo "FAIL: --status must skip timeout conflict warning for invalid TMPCLEANER_CLEANUP_TIMEOUT ($st_to_bad)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# Unloaded/masked services emit no timeout conflict warning.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'LoadState=masked\nTimeoutStartUSec=10min\nEnvironment="TMPCLEANER_CLEANUP_TIMEOUT=900"')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+	echo 'FAIL: --status must not emit timeout conflict warning for masked tmpcleaner.service'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # An empty FragmentPath= falls back to "an unknown file" and skips unit shadow checks.
 st_units "$cfg/st-bin/tmpcleaner" 'FragmentPath=' 'FragmentPath='
 st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib"
