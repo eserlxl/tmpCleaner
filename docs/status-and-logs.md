@@ -8,8 +8,10 @@ For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 (including `TMPCLEANER_*` values from `tmpcleaner.service`'s `Environment=` for
 variables unset in the caller environment and `--env-file`), active `*.conf`
 config drop-ins, warnings for ignored non-`*.conf` files or symlinks in the
-drop-in directory and pending `.new`/`.pacnew` default copies alongside the
-configuration file,
+drop-in directory, pending `.new`/`.pacnew` default copies alongside the
+configuration file, and broken `TMPCLEANER_METRICS` destinations (missing or
+non-directory collector directory, directory or symlink-to-directory `.prom`
+target, or existing symlink or non-directory sibling `.lck`),
 `/tmp` usage, any `/tmp` age that `systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed
@@ -461,9 +463,14 @@ ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
 
 `tmpcleaner --status` validates `TMPCLEANER_METRICS` path syntax from the
-service's `Environment=` and warns when `tmpcleaner.service` sets `PrivateTmp=`
-(to anything other than `no`), but does not check `ProtectSystem=` or
-`ReadWritePaths=` coverage.
+effective environment (caller, `--env-file`, or the service's `Environment=`),
+emits advisory `warning:` lines without creating or modifying files, parsing
+`.prom` contents, or changing its exit status when a valid `TMPCLEANER_METRICS`
+collector directory is missing or not a directory, when the `.prom` target is a
+directory or symlink to a directory, or when an existing sibling `<name>.lck`
+is a symlink or not a directory, and warns when `tmpcleaner.service` sets
+`PrivateTmp=` (to anything other than `no`), but does not check
+`ProtectSystem=` or `ReadWritePaths=` coverage.
 
 The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
 scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch

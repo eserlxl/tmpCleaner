@@ -3508,6 +3508,29 @@ EOF
 			status_line warning "$status_pending exists; merge new defaults into $status_conf"
 		fi
 	done
+	status_metrics=${status_val_TMPCLEANER_METRICS:-}
+	case "$status_metrics" in
+		/?*.prom)
+			case "$status_metrics" in
+				/.prom|*/.prom|*"$nl"*) status_metrics='' ;;
+			esac
+			;;
+		*) status_metrics='' ;;
+	esac
+	if [ -n "$status_metrics" ]; then
+		status_mdir=${status_metrics%/*}
+		status_mdir=${status_mdir:-/}
+		status_mlock=${status_metrics%.prom}.lck
+		if [ ! -d "$status_mdir" ]; then
+			status_line warning "metrics directory $status_mdir is missing or not a directory; runs cannot write metrics"
+		fi
+		if [ -d "$status_metrics" ]; then
+			status_line warning "metrics target $status_metrics is a directory or symlink to a directory; runs cannot write metrics"
+		fi
+		if [ -L "$status_mlock" ] || { [ -e "$status_mlock" ] && [ ! -d "$status_mlock" ]; }; then
+			status_line warning "metrics lock $status_mlock is a symlink or not a directory; runs cannot write metrics"
+		fi
+	fi
 	if tmp_usage 2>/dev/null; then
 		status_line '/tmp usage' "$usage% (blocks $block_use%, inodes $inode_use%)"
 	else

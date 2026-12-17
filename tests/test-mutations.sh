@@ -241,6 +241,9 @@ tmp-mount-ro-comma-delim	case ",$tmp_mnt_opts,$tmp_sb_opts," in *,ro,*) return 0
 atime-superblock-ro	case ",$mnt_opts,$sb_opts," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac	case ",$mnt_opts," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac	FAIL: superblock ro /tmp mount must satisfy A:12h without invoking unshare
 status-ro-tmp-warning	status_line warning '/tmp is mounted read-only; cleanup cannot remove entries'	:	FAIL: --status must warn on read-only /tmp mount (per-mount)
 real-ro-tmp-refusal	if [ "$previewing" = 0 ] && tmp_mount_ro; then	if false; then	FAIL: real cleanup on read-only /tmp must fail fast before scanning (per-mount)
+status-metrics-dir-warning	if [ ! -d "$status_mdir" ]; then	if false; then	FAIL: --status must warn when the metrics collector directory is missing or not a directory
+status-metrics-target-warning	if [ -d "$status_metrics" ]; then	if false; then	FAIL: --status must warn when the metrics .prom target is a directory or symlink to a directory
+status-metrics-lock-warning	if [ -L "$status_mlock" ] || { [ -e "$status_mlock" ] && [ ! -d "$status_mlock" ]; }; then	if false; then	FAIL: --status must warn when the metrics .lck path is a symlink or not a directory
 EOF
 }
 

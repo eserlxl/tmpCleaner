@@ -12469,6 +12469,190 @@ for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "-
 		fail=1
 	fi
 done
+# Read-only on-disk metrics destination health checks in --status: warn without modifying
+# anything, changing exit status, parsing .prom contents, or querying new unit properties.
+st_mdir=$cfg/st-metrics
+mkdir -p "$st_mdir/ok" "$st_mdir/target-dir" "$st_mdir/dir-target.prom" "$st_mdir/both.prom"
+printf 'not valid prometheus\n' > "$st_mdir/notdir"
+printf 'not valid prometheus\n' > "$st_mdir/ok/existing.prom"
+mkdir "$st_mdir/ok/existing.lck"
+ln -s "$st_mdir/ok" "$st_mdir/ok-link"
+ln -s "$st_mdir/notdir" "$st_mdir/ok/reglink.prom"
+ln -s "$st_mdir/nowhere" "$st_mdir/ok/dangling.prom"
+ln -s "$st_mdir/nowhere" "$st_mdir/dangling-dir"
+ln -s "$st_mdir/target-dir" "$st_mdir/dirlink-target.prom"
+: > "$st_mdir/lck-file.lck"
+ln -s "$st_mdir/target-dir" "$st_mdir/lck-dirlink.lck"
+ln -s "$st_mdir/notdir" "$st_mdir/lck-filelink.lck"
+ln -s "$st_mdir/nowhere" "$st_mdir/lck-dangling.lck"
+: > "$st_mdir/both.lck"
+st_units "$cfg/st-bin/tmpcleaner"
+# Healthy destinations and unset TMPCLEANER_METRICS emit no metrics warning and query no
+# sandbox unit properties.
+st_caller_env=0
+st_units "$cfg/st-bin/tmpcleaner" "Environment=\"TMPCLEANER_CONF=$cfg/st.conf\""
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+	grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+	grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
+	echo 'FAIL: --status must emit no metrics warning and query no sandbox properties when TMPCLEANER_METRICS is unset'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_caller_env=1
+st_units "$cfg/st-bin/tmpcleaner"
+for st_m_ok in \
+	"$st_mdir/ok/fresh.prom" \
+	"$st_mdir/ok/existing.prom" \
+	"$st_mdir/ok/reglink.prom" \
+	"$st_mdir/ok/dangling.prom" \
+	"$st_mdir/ok-link/fresh.prom"; do
+	st_env="TMPCLEANER_METRICS=$st_m_ok"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+		grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+		grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
+		echo "FAIL: --status must emit no metrics warning for a healthy destination ($st_m_ok)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+if [ -e "$st_mdir/ok/fresh.prom" ] || [ -e "$st_mdir/ok/fresh.lck" ] ||
+	[ "$(cat "$st_mdir/ok/existing.prom")" != 'not valid prometheus' ] ||
+	[ ! -L "$st_mdir/ok/reglink.prom" ] || [ ! -L "$st_mdir/ok/dangling.prom" ]; then
+	echo 'FAIL: --status must keep healthy metrics destinations completely read-only'
+	fail=1
+fi
+# Missing and non-directory collector directories warn with exit 0 from caller env,
+# --env-file (including without systemd), and service Environment=, and mask control bytes.
+for st_m_dir in "$st_mdir/missing" "$st_mdir/notdir" "$st_mdir/dangling-dir"; do
+	st_env="TMPCLEANER_METRICS=$st_m_dir/m.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+		grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+		! st_has "warning: metrics directory $st_m_dir is missing or not a directory; runs cannot write metrics" ||
+		[ "$(grep -Fc 'metrics directory ' "$cfg/st.out")" -ne 1 ] ||
+		grep -Fq -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
+		echo "FAIL: --status must warn when the metrics collector directory is missing or not a directory ($st_m_dir)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+if [ -e "$st_mdir/missing" ]; then
+	echo 'FAIL: --status must not create a missing metrics collector directory'
+	fail=1
+fi
+st_caller_env=0
+printf 'TMPCLEANER_CONF="%s/st.conf"\nTMPCLEANER_METRICS="%s/missing/ef.prom"\n' "$cfg" "$st_mdir" > "$st_mdir/m.env"
+st_env=SYSTEMCTL_SHIM_FAIL=1
+st_run "--env-file=$st_mdir/m.env"
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: metrics directory $st_mdir/missing is missing or not a directory; runs cannot write metrics" \
+		'systemd: unavailable' ||
+	[ "$(tail -n 1 "$cfg/st.out")" != 'systemd: unavailable' ]; then
+	echo 'FAIL: --status must warn on a missing metrics collector directory from --env-file even without systemd'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"Environment=\"TMPCLEANER_CONF=$cfg/st.conf\" \"TMPCLEANER_METRICS=$st_mdir/missing/svc.prom\""
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: metrics directory $st_mdir/missing is missing or not a directory; runs cannot write metrics"; then
+	echo 'FAIL: --status must warn on a missing metrics collector directory from tmpcleaner.service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_env='TMPCLEANER_METRICS='
+st_run
+st_env='' st_caller_env=1
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
+	echo 'FAIL: --status must suppress service Environment= metrics warnings when caller clears TMPCLEANER_METRICS='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner"
+st_ctrl_mdir=$(printf '%s/missing\033\177' "$st_mdir")
+st_env="TMPCLEANER_METRICS=$st_ctrl_mdir/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: metrics directory $st_mdir/missing?? is missing or not a directory; runs cannot write metrics" ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must mask control bytes in metrics destination warnings'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Directory and symlink-to-directory .prom targets warn with exit 0 and leave entries untouched.
+for st_m_target in "$st_mdir/dir-target.prom" "$st_mdir/dirlink-target.prom"; do
+	st_env="TMPCLEANER_METRICS=$st_m_target"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: metrics target $st_m_target is a directory or symlink to a directory; runs cannot write metrics" ||
+		[ "$(grep -Fc 'metrics target ' "$cfg/st.out")" -ne 1 ] ||
+		grep -Fq -e 'metrics directory ' -e 'metrics lock ' "$cfg/st.out"; then
+		echo "FAIL: --status must warn when the metrics .prom target is a directory or symlink to a directory ($st_m_target)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+if [ ! -d "$st_mdir/dir-target.prom" ] || [ -L "$st_mdir/dir-target.prom" ] ||
+	[ ! -L "$st_mdir/dirlink-target.prom" ] || [ -e "$st_mdir/dir-target.lck" ] || [ -e "$st_mdir/dirlink-target.lck" ]; then
+	echo 'FAIL: --status must not alter directory .prom targets or create lock files'
+	fail=1
+fi
+# Existing symlink or non-directory sibling .lck paths warn with exit 0 and leave entries untouched.
+for st_m_lck in lck-file lck-dirlink lck-filelink lck-dangling; do
+	st_env="TMPCLEANER_METRICS=$st_mdir/$st_m_lck.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: metrics lock $st_mdir/$st_m_lck.lck is a symlink or not a directory; runs cannot write metrics" ||
+		[ "$(grep -Fc 'metrics lock ' "$cfg/st.out")" -ne 1 ] ||
+		grep -Fq -e 'metrics directory ' -e 'metrics target ' "$cfg/st.out"; then
+		echo "FAIL: --status must warn when the metrics .lck path is a symlink or not a directory ($st_m_lck)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+if [ ! -f "$st_mdir/lck-file.lck" ] || [ -L "$st_mdir/lck-file.lck" ] ||
+	[ ! -L "$st_mdir/lck-dirlink.lck" ] || [ ! -L "$st_mdir/lck-filelink.lck" ] || [ ! -L "$st_mdir/lck-dangling.lck" ]; then
+	echo 'FAIL: --status must leave broken .lck paths untouched'
+	fail=1
+fi
+# Both a directory .prom target and a non-directory .lck warn together in one pass.
+st_env="TMPCLEANER_METRICS=$st_mdir/both.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: metrics target $st_mdir/both.prom is a directory or symlink to a directory; runs cannot write metrics" \
+		"warning: metrics lock $st_mdir/both.lck is a symlink or not a directory; runs cannot write metrics"; then
+	echo 'FAIL: --status must report both a directory .prom target and a non-directory .lck together'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Syntactically invalid TMPCLEANER_METRICS fails config check without emitting destination warnings.
+for st_m_bad in relative.prom /.prom "$st_mdir/missing/.prom"; do
+	st_env="TMPCLEANER_METRICS=$st_m_bad"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 1 ] || ! st_untouched ||
+		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)' "$cfg/st.err" ||
+		grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
+		echo "FAIL: --status must skip destination warnings for invalid TMPCLEANER_METRICS syntax ($st_m_bad)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+rm -rf "$st_mdir"
 # Read-only /tmp mounts (per-mount ro or superblock ro such as after errors=remount-ro)
 # warn in --status without failing, fail fast in real cleanup runs before scanning with
 # failure=error in JSON and Prometheus metrics, and leave all read-only modes working.
