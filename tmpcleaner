@@ -1499,16 +1499,19 @@ dropins() {
 	done < "$scratch/dropins-merged"
 }
 
-# Stat $conf, $conf_d and its *.conf entries; a real run compares two such
-# inventories to refuse cleanup when the configuration changed mid-run. The
-# directory's own times also catch added or removed drop-ins.
+# Stat $conf, $conf_d and its non-directory *.conf entries; a real run compares
+# two such inventories to refuse cleanup when the configuration changed mid-run.
+# The directory's own times also catch added or removed drop-ins.
 config_fingerprint() {
 	set -- "$conf"
 	if [ -d "$conf_d" ]; then
 		set -- "$@" "$conf_d"
+		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
+		LC_ALL=C
 		for dropin in "${conf_d%/}"/*.conf; do
-			[ -e "$dropin" ] && set -- "$@" "$dropin"
+			[ ! -d "$dropin" ] && [ -e "$dropin" ] && set -- "$@" "$dropin"
 		done
+		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
 	fi
 	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null
 }

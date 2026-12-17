@@ -254,6 +254,7 @@ cleanup-timeout-log-137	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$bac
 config-change-refusal	if ! config_fingerprint > "$scratch/config-after" || ! cmp -s -- "$scratch/config-before" "$scratch/config-after"; then	if false; then	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-conf)
 config-change-cmp	if ! config_fingerprint > "$scratch/config-after" || ! cmp -s -- "$scratch/config-before" "$scratch/config-after"; then	if ! config_fingerprint > "$scratch/config-after"; then	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-conf)
 config-change-dropins	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$conf" 2>/dev/null	FAIL: real run must refuse cleanup when configuration changes during preparation (add-dropin)
+config-change-subdir-skip	[ ! -d "$dropin" ] && [ -e "$dropin" ] && set -- "$@" "$dropin"	[ -e "$dropin" ] && set -- "$@" "$dropin"	FAIL: real run must ignore changes inside *.conf subdirectories during preparation
 EOF
 }
 

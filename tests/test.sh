@@ -20247,13 +20247,16 @@ conf_race_root=$(mktemp -d "$dir/conf-race.XXXXXX")
 conf_race_conf=$cfg/conf-race.conf
 conf_race_d=$cfg/conf-race.conf.d
 conf_race_alt_d=$cfg/conf-race-alt.d
+conf_race_link_target=$cfg/conf-race-link.conf
+conf_race_ignored_target=$cfg/conf-race-ignored-target
 conf_race_hook=$cfg/conf-race.hook
 conf_race_done=$cfg/conf-race.done
 conf_race_runs=0
 conf_race_fails=0
 rm -f "$cfg/summary.prom"
-for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin remove-dropin create-confd remove-confd-env; do
-	rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_done" "$cfg/conf-race.called"
+for conf_race_case in edit-conf replace-conf remove-conf chmod-conf add-dropin edit-dropin replace-dropin remove-dropin chmod-dropin edit-link-dropin replace-link-dropin remove-link-dropin chmod-link-dropin replace-dropin-with-dir create-confd remove-confd-env chmod-confd; do
+	chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
+	rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_link_target" "$conf_race_link_target.tmp" "$conf_race_done" "$cfg/conf-race.called"
 	printf 'keep-me\n' > "$conf_race_root/old"
 	printf 'clean-me\n' > "$conf_race_root/other"
 	old "$conf_race_root/old" "$conf_race_root/other"
@@ -20270,6 +20273,9 @@ for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin 
 		remove-conf)
 			mkdir "$conf_race_d"
 			printf 'rm -f -- "%s"\n' "$conf_race_conf" > "$conf_race_hook" ;;
+		chmod-conf)
+			mkdir "$conf_race_d"
+			printf 'chmod 000 -- "%s"\n' "$conf_race_conf" > "$conf_race_hook" ;;
 		add-dropin)
 			mkdir "$conf_race_d"
 			printf 'printf "x %s/old\\n" > "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
@@ -20277,10 +20283,44 @@ for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin 
 			mkdir "$conf_race_d"
 			printf '# initial drop-in\n' > "$conf_race_d/50-keep.conf"
 			printf 'printf "x %s/old\\n" >> "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
+		replace-dropin)
+			mkdir "$conf_race_d"
+			printf '# initial drop-in\n' > "$conf_race_d/50-keep.conf"
+			printf 'printf "x %s/old\\n" > "%s/50-keep.conf.tmp" && mv -fT -- "%s/50-keep.conf.tmp" "%s/50-keep.conf"\n' \
+				"$conf_race_root" "$conf_race_d" "$conf_race_d" "$conf_race_d" > "$conf_race_hook" ;;
 		remove-dropin)
 			mkdir "$conf_race_d"
 			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_d/50-keep.conf"
 			printf 'rm -f -- "%s/50-keep.conf"\n' "$conf_race_d" > "$conf_race_hook" ;;
+		chmod-dropin)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_d/50-keep.conf"
+			printf 'chmod 000 -- "%s/50-keep.conf"\n' "$conf_race_d" > "$conf_race_hook" ;;
+		edit-link-dropin)
+			mkdir "$conf_race_d"
+			printf '# initial linked drop-in\n' > "$conf_race_link_target"
+			ln -s "$conf_race_link_target" "$conf_race_d/50-keep.conf"
+			printf 'printf "x %s/old\\n" >> "%s"\n' "$conf_race_root" "$conf_race_link_target" > "$conf_race_hook" ;;
+		replace-link-dropin)
+			mkdir "$conf_race_d"
+			printf '# initial linked drop-in\n' > "$conf_race_link_target"
+			ln -s "$conf_race_link_target" "$conf_race_d/50-keep.conf"
+			printf 'printf "x %s/old\\n" > "%s.tmp" && mv -fT -- "%s.tmp" "%s"\n' \
+				"$conf_race_root" "$conf_race_link_target" "$conf_race_link_target" "$conf_race_link_target" > "$conf_race_hook" ;;
+		remove-link-dropin)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_link_target"
+			ln -s "$conf_race_link_target" "$conf_race_d/50-keep.conf"
+			printf 'rm -f -- "%s"\n' "$conf_race_link_target" > "$conf_race_hook" ;;
+		chmod-link-dropin)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_link_target"
+			ln -s "$conf_race_link_target" "$conf_race_d/50-keep.conf"
+			printf 'chmod 000 -- "%s"\n' "$conf_race_link_target" > "$conf_race_hook" ;;
+		replace-dropin-with-dir)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_d/50-keep.conf"
+			printf 'rm -f -- "%s/50-keep.conf" && mkdir -- "%s/50-keep.conf"\n' "$conf_race_d" "$conf_race_d" > "$conf_race_hook" ;;
 		create-confd)
 			printf 'mkdir -p -- "%s" && printf "x %s/old\\n" > "%s/50-keep.conf"\n' \
 				"$conf_race_d" "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
@@ -20288,6 +20328,10 @@ for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin 
 			mkdir "$conf_race_alt_d"
 			conf_race_env_d=$conf_race_alt_d
 			printf 'rmdir -- "%s"\n' "$conf_race_alt_d" > "$conf_race_hook" ;;
+		chmod-confd)
+			mkdir "$conf_race_d"
+			printf 'x %s/old\n' "$conf_race_root" > "$conf_race_d/50-keep.conf"
+			printf 'chmod 000 -- "%s"\n' "$conf_race_d" > "$conf_race_hook" ;;
 	esac
 	conf_race_runs=$((conf_race_runs + 1))
 	conf_race_fails=$((conf_race_fails + 1))
@@ -20311,6 +20355,7 @@ for conf_race_case in edit-conf replace-conf remove-conf add-dropin edit-dropin 
 		fail=1
 	fi
 done
+chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
 # Journal-attached stderr prefixes the mid-preparation config-change error with <3>.
 rm -rf "$conf_race_d" "$conf_race_done" "$cfg/conf-race.called"
 mkdir "$conf_race_d"
@@ -20374,7 +20419,122 @@ for conf_race_mode in --dry-run preview-1 preview-summary --print-removable0 --s
 	fi
 done
 set --
-rm -rf "$conf_race_root" "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_conf.tmp" \
+# Ignored *.conf subdirectories (and symlinks to directories) in $conf_d must
+# not abort real runs when their contents change during preparation, while
+# edits to real regular or symlinked *.conf drop-ins alongside them still refuse.
+conf_race_runs=$((conf_race_runs + 1))
+for conf_race_dir_mode in default env-d; do
+	chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
+	rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_ignored_target" "$conf_race_link_target" "$conf_race_done" "$cfg/conf-race.called"
+	if [ "$conf_race_dir_mode" = default ]; then
+		conf_race_cur_d=$conf_race_d
+		conf_race_env_d=''
+	else
+		conf_race_cur_d=$conf_race_alt_d
+		conf_race_env_d=$conf_race_alt_d
+	fi
+	mkdir -p "$conf_race_cur_d/ignored.conf" "$conf_race_ignored_target"
+	ln -s "$conf_race_ignored_target" "$conf_race_cur_d/ignored-link.conf"
+	printf 'd %s - - - amM:12h\n' "$conf_race_root" > "$conf_race_conf"
+	printf 'x %s/old\n' "$conf_race_root" > "$conf_race_cur_d/50-keep.conf"
+	printf 'x %s/kept-link\n' "$conf_race_root" > "$conf_race_link_target"
+	ln -s "$conf_race_link_target" "$conf_race_cur_d/60-link.conf"
+	printf 'ignored\n' > "$conf_race_cur_d/ignored.conf/before.conf"
+	printf 'ignored\n' > "$conf_race_ignored_target/before.conf"
+	printf 'keep-me\n' > "$conf_race_root/old"
+	printf 'keep-link\n' > "$conf_race_root/kept-link"
+	printf 'clean-me\n' > "$conf_race_root/other"
+	old "$conf_race_root/old" "$conf_race_root/kept-link" "$conf_race_root/other"
+	conf_race_other_bytes=$(wc -c < "$conf_race_root/other")
+	{
+		printf 'printf "ignored\\n" > "%s/ignored.conf/added.conf"\n' "$conf_race_cur_d"
+		printf 'rm -f -- "%s/ignored.conf/before.conf"\n' "$conf_race_cur_d"
+		printf 'printf "ignored\\n" > "%s/added.conf"\n' "$conf_race_ignored_target"
+		printf 'rm -f -- "%s/before.conf"\n' "$conf_race_ignored_target"
+	} > "$conf_race_hook"
+	conf_race_runs=$((conf_race_runs + 1))
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$conf_race_conf TMPCLEANER_CONF_D=$conf_race_env_d \
+		sh "$here/tmpcleaner" > "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+		[ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/kept-link" ] || [ -e "$conf_race_root/other" ] ||
+		grep -Fq 'configuration changed during preparation' "$cfg/summary.err" ||
+		! summary_ok 0 null 1 0 "$conf_race_other_bytes" true ||
+		! summary_metrics_ok 1 0 "$conf_race_other_bytes" 1 ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+		echo "FAIL: real run must ignore changes inside *.conf subdirectories during preparation ($conf_race_dir_mode)"
+		fail=1
+	fi
+done
+# A drop-in directory holding only an ignored *.conf subdirectory also proceeds cleanly.
+rm -rf "$conf_race_d" "$conf_race_alt_d" "$conf_race_done"
+rm -f "$conf_race_root/old" "$conf_race_root/kept-link"
+mkdir -p "$conf_race_d/ignored.conf"
+printf 'ignored\n' > "$conf_race_d/ignored.conf/before.conf"
+printf 'clean-only-subdir\n' > "$conf_race_root/other"
+old "$conf_race_root/other"
+conf_race_other_bytes=$(wc -c < "$conf_race_root/other")
+printf 'printf "ignored\\n" > "%s/ignored.conf/added.conf"\n' "$conf_race_d" > "$conf_race_hook"
+conf_race_runs=$((conf_race_runs + 1))
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+	FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+	TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+	> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+	[ -e "$conf_race_root/other" ] ||
+	grep -Fq 'configuration changed during preparation' "$cfg/summary.err" ||
+	! summary_ok 0 null 1 0 "$conf_race_other_bytes" true ||
+	! summary_metrics_ok 1 0 "$conf_race_other_bytes" 1 ||
+	! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+	echo 'FAIL: real run must ignore changes inside *.conf subdirectories when no regular drop-ins exist'
+	fail=1
+fi
+# Editing a real regular or symlinked drop-in while ignored.conf/ exists still refuses cleanup.
+for conf_race_real_kind in regular symlink; do
+	rm -rf "$conf_race_done" "$cfg/conf-race.called" "$conf_race_d/50-keep.conf" "$conf_race_d/60-link.conf"
+	printf '# initial\n' > "$conf_race_d/50-keep.conf"
+	printf '# initial link\n' > "$conf_race_link_target"
+	ln -s "$conf_race_link_target" "$conf_race_d/60-link.conf"
+	printf 'keep-me\n' > "$conf_race_root/old"
+	printf 'clean-me\n' > "$conf_race_root/other"
+	old "$conf_race_root/old" "$conf_race_root/other"
+	case "$conf_race_real_kind" in
+		regular) printf 'printf "x %s/old\\n" >> "%s/50-keep.conf"\n' "$conf_race_root" "$conf_race_d" > "$conf_race_hook" ;;
+		symlink) printf 'printf "x %s/old\\n" >> "%s"\n' "$conf_race_root" "$conf_race_link_target" > "$conf_race_hook" ;;
+	esac
+	conf_race_runs=$((conf_race_runs + 1))
+	conf_race_fails=$((conf_race_fails + 1))
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		FIND_SHIM_BEFORE_HOOK=$conf_race_hook FIND_SHIM_BEFORE_HOOK_DONE=$conf_race_done \
+		CLEAN_SHIM_MARKER=$cfg/conf-race.called \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+		> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done" ] ||
+		[ -e "$cfg/conf-race.called" ] || [ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+		! grep -Fxq 'tmpcleaner: configuration changed during preparation; nothing was removed' "$cfg/summary.err" ||
+		! summary_ok 1 '"config"' 0 0 0 false ||
+		! summary_metrics_ok 0 0 0 0 ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+		echo "FAIL: real run with ignored.conf/ present must still refuse cleanup on $conf_race_real_kind drop-in edit"
+		fail=1
+	fi
+done
+chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
+rm -rf "$conf_race_root" "$conf_race_d" "$conf_race_alt_d" "$conf_race_ignored_target" \
+	"$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_link_target" "$conf_race_link_target.tmp" \
 	"$conf_race_hook" "$conf_race_done" "$cfg/conf-race.called" "$cfg/conf-race.out" "$cfg/conf-race.err" \
 	"$cfg/summary.err" "$cfg/summary.prom"
 
