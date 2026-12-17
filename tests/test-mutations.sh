@@ -234,6 +234,13 @@ link-walk-denial-eof	return close(file) == 0 && got == 0 && denied	return close(
 link-walk-denial-nonempty	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && got == 0	FAIL: empty WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
 status-path-mismatch-warning	if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes and exit 1 after a failed run
 status-path-same-file	if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then	if [ -n "$path_copy" ]; then	FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0
+tmp-mount-superblock-opts	print $5, $6, $NF	print $5, $6, "rw"	FAIL: superblock ro /tmp mount must satisfy A:12h without invoking unshare
+tmp-mount-ro-per-mount	case ",$tmp_mnt_opts,$tmp_sb_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac	case ",$tmp_sb_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac	FAIL: --status must warn on read-only /tmp mount (per-mount)
+tmp-mount-ro-superblock	case ",$tmp_mnt_opts,$tmp_sb_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac	case ",$tmp_mnt_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac	FAIL: --status must warn on read-only /tmp mount (superblock)
+tmp-mount-ro-comma-delim	case ",$tmp_mnt_opts,$tmp_sb_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac	case ",$tmp_mnt_opts,$tmp_sb_opts," in *ro*) return 0 ;; *) return 1 ;; esac	FAIL: --status must not warn on writable /tmp with errors=remount-ro
+atime-superblock-ro	case ",$mnt_opts,$sb_opts," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac	case ",$mnt_opts," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac	FAIL: superblock ro /tmp mount must satisfy A:12h without invoking unshare
+status-ro-tmp-warning	status_line warning '/tmp is mounted read-only; cleanup cannot remove entries'	:	FAIL: --status must warn on read-only /tmp mount (per-mount)
+real-ro-tmp-refusal	if [ "$previewing" = 0 ] && tmp_mount_ro; then	if false; then	FAIL: real cleanup on read-only /tmp must fail fast before scanning (per-mount)
 EOF
 }
 

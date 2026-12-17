@@ -259,8 +259,11 @@ time. The shipped `abcmBCM:12h` rule checks birth, status-change and modificatio
 times for directories. See the [tmpfiles.d age selectors](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#Age).
 
 When a policy uses directory access time, tmpcleaner preserves it during
-protection scans, previews and cleanup. A read-only, `noatime` or `nodiratime`
-mount already preserves it. Otherwise tmpcleaner uses `unshare` and `mount`
+protection scans, previews and cleanup. A read-only (per-mount or superblock
+`ro`, such as after `errors=remount-ro`), `noatime` or `nodiratime` mount
+already preserves it (real cleanup runs still refuse a read-only `/tmp` before
+scanning, while read-only modes such as `--dry-run` and `--check` skip
+`unshare`). Otherwise tmpcleaner uses `unshare` and `mount`
 from util-linux to set `nodiratime` on the mount containing `/tmp` in a private
 mount namespace. If it cannot establish that view, it reports
 `cannot preserve directory access time` before the protection walk and exits

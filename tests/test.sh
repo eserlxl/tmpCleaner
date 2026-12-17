@@ -2094,6 +2094,9 @@ if [ -z "$atime_mnt_id" ]; then
 fi
 printf '%s 1 0:1 / /tmp rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/atime.relatime"
 printf '%s 1 0:1 / /tmp rw,nodiratime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/atime.nodiratime"
+printf '%s 1 0:1 / /tmp ro,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/atime.ro-mnt"
+printf '%s 1 0:1 / /tmp rw,relatime shared:1 - ext4 /dev/sda1 ro,errors=remount-ro\n' "$atime_mnt_id" > "$cfg/atime.ro-sb"
+printf '%s 1 0:1 / /tmp rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\n' "$atime_mnt_id" > "$cfg/atime.rw-remount-ro"
 for atime_age in abcmBCM:12h '~mM:12h' B:12h C:12h; do
 	printf 'd %s - - - %s\n' "$atime_root" "$atime_age" > "$cfg/atime.conf"
 	for atime_mode in rules dry check check0 real; do
@@ -2176,6 +2179,35 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
 	! grep -Fq "d $atime_root - - - A:12h" "$cfg/atime.out" ||
 	grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
 	echo 'FAIL: nodiratime mount must satisfy A:12h without invoking unshare'
+	fail=1
+fi
+# Both per-mount ro and superblock ro (such as errors=remount-ro) preserve directory atime without unshare,
+# while a writable superblock with errors=remount-ro must still invoke unshare.
+for atime_ro_kind in per-mount superblock; do
+	atime_ro_file=$cfg/atime.ro-mnt
+	[ "$atime_ro_kind" != superblock ] || atime_ro_file=$cfg/atime.ro-sb
+	rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+	status=0
+	PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+		MOUNTINFO_SHIM_FILE=$atime_ro_file TMPFILES_SHIM_VERSION='systemd 261' \
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+		! grep -Fq "d $atime_root - - - A:12h" "$cfg/atime.out" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+		echo "FAIL: $atime_ro_kind ro /tmp mount must satisfy A:12h without invoking unshare"
+		fail=1
+	fi
+done
+rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
+status=0
+PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+	MOUNTINFO_SHIM_FILE=$cfg/atime.rw-remount-ro TMPFILES_SHIM_VERSION='systemd 261' \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+	! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+	echo 'FAIL: writable errors=remount-ro /tmp mount must still invoke unshare for A:12h'
 	fail=1
 fi
 # Unaged X under d ... abcmBCM:12h inherits default directory atime on systemd < 262
@@ -2542,7 +2574,8 @@ if [ "$status" -ne 1 ] || [ ! -e "$cfg/atime-state/inner-started" ] ||
 	fail=1
 fi
 rm -rf "$atime_root" "$cfg/atime-bin" "$cfg/atime-nested-bin" "$cfg/atime-state" \
-	"$cfg/atime.relatime" "$cfg/atime.nodiratime" "$cfg/atime.conf" "$cfg/atime.cat" \
+	"$cfg/atime.relatime" "$cfg/atime.nodiratime" "$cfg/atime.ro-mnt" "$cfg/atime.ro-sb" "$cfg/atime.rw-remount-ro" \
+	"$cfg/atime.conf" "$cfg/atime.cat" \
 	"$cfg/atime.out" "$cfg/atime.err" "$cfg/atime.unshare" "$cfg/atime.mount" \
 	"$cfg/atime.ready-count" "$cfg/atime.proc" "$cfg/atime.clean"
 # With TMPDIR elsewhere (as the service sets it) a full /tmp still gets cleaned.
@@ -11555,7 +11588,8 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		"service: tmpcleaner.service from $cfg/st-units/tmpcleaner.service" \
 		"service command: $cfg/st-bin/tmpcleaner" 'rehearsal: off' 'last run: none recorded' ||
 	grep -Fq -e 'tmpcleaner on PATH is' -e 'missing or not executable' -e 'PrivateTmp=' \
-		-e 'service drop-ins:' -e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' "$cfg/st.out"; then
+		-e 'service drop-ins:' -e 'config drop-ins:' -e 'is ignored;' -e 'merge new defaults' \
+		-e 'mounted read-only' "$cfg/st.out"; then
 	echo 'FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -12435,6 +12469,174 @@ for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "-
 		fail=1
 	fi
 done
+# Read-only /tmp mounts (per-mount ro or superblock ro such as after errors=remount-ro)
+# warn in --status without failing, fail fast in real cleanup runs before scanning with
+# failure=error in JSON and Prometheus metrics, and leave all read-only modes working.
+st_ro_mnt_id=$(LC_ALL=C gawk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
+printf '%s 1 0:1 / /tmp ro,nosuid,nodev,relatime - tmpfs tmpfs rw,inode64\n' "$st_ro_mnt_id" > "$cfg/st-ro-mnt.mountinfo"
+printf '%s 1 0:1 / /tmp rw,relatime shared:1 - ext4 /dev/sda1 ro,errors=remount-ro\n' "$st_ro_mnt_id" > "$cfg/st-ro-sb.mountinfo"
+printf '%s 1 0:1 / /tmp rw,relatime shared:1 - ext4 /dev/sda1 rw,errors=remount-ro\n' "$st_ro_mnt_id" > "$cfg/st-rw-err.mountinfo"
+st_units "$cfg/st-bin/tmpcleaner"
+for st_ro_kind in per-mount superblock; do
+	st_ro_file=$cfg/st-ro-mnt.mountinfo
+	[ "$st_ro_kind" != superblock ] || st_ro_file=$cfg/st-ro-sb.mountinfo
+	st_env="MOUNTINFO_SHIM_FILE=$st_ro_file"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "config: $cfg/st.conf: valid" \
+			'warning: /tmp is mounted read-only; cleanup cannot remove entries' ||
+		[ "$(grep -Fc 'mounted read-only' "$cfg/st.out")" -ne 1 ]; then
+		echo "FAIL: --status must warn on read-only /tmp mount ($st_ro_kind)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_env="MOUNTINFO_SHIM_FILE=$st_ro_file" st_env2=SYSTEMCTL_SHIM_FAIL=1
+	st_run
+	st_env='' st_env2=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'warning: /tmp is mounted read-only; cleanup cannot remove entries' \
+			'systemd: unavailable'; then
+		echo "FAIL: --status must warn on read-only /tmp mount without systemd ($st_ro_kind)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_env="MOUNTINFO_SHIM_FILE=$st_ro_file" st_env2=DF_SHIM_STATUS=1
+	st_run
+	st_env='' st_env2=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has '/tmp usage: unavailable' \
+			'warning: /tmp is mounted read-only; cleanup cannot remove entries'; then
+		echo "FAIL: --status must warn on read-only /tmp mount without df ($st_ro_kind)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env="MOUNTINFO_SHIM_FILE=$cfg/st-rw-err.mountinfo"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'mounted read-only' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn on writable /tmp with errors=remount-ro'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+ro_root=$(mktemp -d "$dir/ro-tmp.XXXXXX")
+touch "$ro_root/fresh.txt" "$ro_root/old.txt"
+old "$ro_root/old.txt"
+printf 'd %s - - - amM:12h\n' "$ro_root" > "$cfg/ro.conf"
+for st_ro_kind in per-mount superblock; do
+	st_ro_file=$cfg/st-ro-mnt.mountinfo
+	[ "$st_ro_kind" != superblock ] || st_ro_file=$cfg/st-ro-sb.mountinfo
+	rm -f "$cfg/ro.out" "$cfg/ro.err" "$cfg/ro.proc" "$cfg/ro.clean" "$cfg/failure.prom"
+	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
+	status=0
+	MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/failure.prom \
+		FIND_SHIM_PROC_LOG=$cfg/ro.proc CLEAN_SHIM_MARKER=$cfg/ro.clean \
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+		sh "$here/tmpcleaner" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/ro.out" ] || [ -e "$cfg/ro.proc" ] || [ -e "$cfg/ro.clean" ] ||
+		[ ! -f "$ro_root/old.txt" ] ||
+		! grep -Fxq 'tmpcleaner: /tmp is mounted read-only; nothing was removed' "$cfg/ro.err" ||
+		! grep -Fxq '{"tmpcleaner":"run","exit_status":1,"failure":"error","removed_files":0,"removed_directories":0,"removed_bytes":0,"counts_available":false,"pressure_active":false,"partial_protection_walk":null}' "$cfg/ro.err" ||
+		! failure_metrics_ok ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="error"} 1' "$cfg/failure.prom" ||
+		! grep -Fxq 'tmpcleaner_failures_total{category="error"} 1' "$cfg/failure.prom"; then
+		echo "FAIL: real cleanup on read-only /tmp must fail fast before scanning ($st_ro_kind)"
+		sed 's/^/  /' "$cfg/ro.out" "$cfg/ro.err"
+		fail=1
+	fi
+	for ro_mode in dry preview-1 preview-summary check-old check-fresh check0 rules in-use0 holders0 markers0 expired0 removable0 suggest check-config; do
+		rm -f "$cfg/ro.out" "$cfg/ro.err"
+		status=0
+		ro_expect=0
+		case "$ro_mode" in
+			dry)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --dry-run > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			preview-1)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf TMPCLEANER_PREVIEW=1 \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			preview-summary)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf TMPCLEANER_PREVIEW=summary \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			check-old)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --check "$ro_root/old.txt" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			check-fresh)
+				ro_expect=1
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --check "$ro_root/fresh.txt" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			check0)
+				printf '%s\0' "$ro_root/old.txt" |
+					MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --check0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			rules)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-rules > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			in-use0)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-in-use0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			holders0)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-holders0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			markers0)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-markers0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			expired0)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			removable0)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --print-removable0 > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			suggest)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --suggest-exclusions > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+			check-config)
+				MOUNTINFO_SHIM_FILE=$st_ro_file TMPCLEANER_CONF=$cfg/ro.conf \
+					CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+					sh "$here/tmpcleaner" --check-config > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$? ;;
+		esac
+		if [ "$status" -ne "$ro_expect" ] || grep -Fq 'mounted read-only' "$cfg/ro.err" || [ ! -f "$ro_root/old.txt" ] ||
+			{ [ "$ro_mode" = check-old ] && [ "$(cat "$cfg/ro.out")" != "would be removed: $ro_root/old.txt" ]; } ||
+			{ [ "$ro_mode" = check-fresh ] && [ "$(cat "$cfg/ro.out")" != "kept: $ro_root/fresh.txt" ]; } ||
+			{ [ "$ro_mode" = check0 ] && ! printf 'removed\0%s\0' "$ro_root/old.txt" | cmp -s - "$cfg/ro.out"; } ||
+			{ [ "$ro_mode" = dry ] && ! grep -Fq 'tmpcleaner: would remove 1 files and 0 directories' "$cfg/ro.err"; } ||
+			{ [ "$ro_mode" = check-config ] && [ -s "$cfg/ro.out" ]; }; then
+			echo "FAIL: read-only mode $ro_mode must still work on read-only /tmp ($st_ro_kind)"
+			sed 's/^/  /' "$cfg/ro.out" "$cfg/ro.err"
+			fail=1
+		fi
+	done
+done
+# A writable /tmp with errors=remount-ro must run real cleanup normally.
+rm -f "$cfg/ro.out" "$cfg/ro.err"
+status=0
+MOUNTINFO_SHIM_FILE=$cfg/st-rw-err.mountinfo TMPCLEANER_CONF=$cfg/ro.conf \
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$ro_root \
+	sh "$here/tmpcleaner" > "$cfg/ro.out" 2> "$cfg/ro.err" || status=$?
+if [ "$status" -ne 0 ] || grep -Fq 'mounted read-only' "$cfg/ro.err" ||
+	[ -e "$ro_root/old.txt" ] || [ ! -f "$ro_root/fresh.txt" ]; then
+	echo 'FAIL: writable /tmp with errors=remount-ro must run cleanup normally'
+	sed 's/^/  /' "$cfg/ro.out" "$cfg/ro.err"
+	fail=1
+fi
+rm -rf "$ro_root" "$cfg/ro.conf" "$cfg/ro.out" "$cfg/ro.err" "$cfg/ro.proc" "$cfg/ro.clean" \
+	"$cfg/st-ro-mnt.mountinfo" "$cfg/st-ro-sb.mountinfo" "$cfg/st-rw-err.mountinfo"
 rm -rf "$st_root" "$st_qdir" "$st_dec" "$cfg/st-bin" "$cfg/st-units" "$cfg/st-shadow" "$cfg/st.conf" "$cfg/st.cat" \
 	"$cfg/st.df" "$cfg/st.env" "$cfg/st-other.env" "$cfg/st-link.env" "$cfg/st-override.env" \
 	"$cfg/st.out" "$cfg/st.err" "$cfg/st.log" "$cfg/st.proc" "$cfg/st.clean" "$cfg/st.prom"

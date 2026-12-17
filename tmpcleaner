@@ -1606,6 +1606,32 @@ read_mounts() {
 		}' > "$scratch/nested-mounts"
 }
 
+# Read the visible mount point, per-mount options and superblock options for /tmp
+# without enumerating it. Stacked mounts can have identical mountpoints with
+# different options, and errors=remount-ro flips only the superblock field.
+tmp_mount_info_awk='
+	BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2; close("/proc/self/fdinfo/0") }
+	id != "" && $1 == id && ($5 == "/" || $5 == "/tmp") {
+		sep = 0
+		for (i = 7; i <= NF; i++) if ($i == "-") { sep = i; break }
+		if (index($0, "\t") || sep < 7 || (NF != sep + 2 && NF != sep + 3) || $0 !~ / - [^ ]+ [^ ]* [^ ]+$/) exit 1
+		print $5, $6, $NF
+		found = 1
+		exit
+	}
+	END { if (!found) exit 1 }
+'
+tmp_mount_info() {
+	LC_ALL=C gawk "$tmp_mount_info_awk" /proc/self/mountinfo < /tmp
+}
+tmp_mount_ro() {
+	tmp_mnt=$(tmp_mount_info 2>/dev/null) || return 1
+	tmp_mnt_opts=${tmp_mnt#* }
+	tmp_sb_opts=${tmp_mnt_opts#* }
+	tmp_mnt_opts=${tmp_mnt_opts%% *}
+	case ",$tmp_mnt_opts,$tmp_sb_opts," in *,ro,*) return 0 ;; *) return 1 ;; esac
+}
+
 # find -regex matches the whole path. Quote every ERE metacharacter and close
 # each alternative with ')' so command substitution preserves trailing newlines.
 mount_pattern() {
@@ -2587,20 +2613,20 @@ prepare_walk() {
 		return 0
 	fi
 	atime_walk=$scratch/atime-walk
-	cat > "$atime_walk" <<'EOF' || return 1
-mount_info() {
-	# Read the visible mount ID without enumerating /tmp. Stacked mounts can
-	# have identical mountpoints and different atime settings.
-	LC_ALL=C gawk '
-		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
-		$1 == id && ($5 == "/" || $5 == "/tmp") { print $5, $6; found = 1; exit }
-		END { if (!found) exit 1 }
-	' /proc/self/mountinfo < /tmp
-}
+	{
+		printf 'tmp_mount_info() {\n\tLC_ALL=C gawk '\''%s'\'' /proc/self/mountinfo < /tmp\n}\n' "$tmp_mount_info_awk"
+		cat <<'EOF'
 preserves_atime() {
-	case ",${info#* }," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac
+	case ",$mnt_opts,$sb_opts," in *,noatime,*|*,nodiratime,*|*,ro,*) return 0 ;; *) return 1 ;; esac
 }
-info=$(mount_info) || exit 125
+load_mount_info() {
+	info=$(tmp_mount_info) || return 1
+	mnt_point=${info%% *}
+	mnt_rest=${info#* }
+	mnt_opts=${mnt_rest%% *}
+	sb_opts=${mnt_rest#* }
+}
+load_mount_info || exit 125
 if ! preserves_atime; then
 	if [ "$1" != --private ]; then
 		# Distinguish namespace setup failures from find's partial-walk status 1.
@@ -2615,8 +2641,8 @@ if ! preserves_atime; then
 		exit "$status"
 	fi
 	# A bind remount preserves submounts and changes only this private mount.
-	mount -in -o "remount,bind,${info#* },nodiratime" -- "${info%% *}" "${info%% *}" || exit 125
-	info=$(mount_info) && preserves_atime || exit 125
+	mount -in -o "remount,bind,$mnt_opts,nodiratime" -- "$mnt_point" "$mnt_point" || exit 125
+	load_mount_info && preserves_atime || exit 125
 fi
 if [ "$1" = --private ]; then
 	[ "$#" -ge 2 ] && [ -n "$2" ] || exit 125
@@ -2626,6 +2652,7 @@ if [ "$1" = --private ]; then
 fi
 exec "$@"
 EOF
+	} > "$atime_walk" || return 1
 	walk_command true 2>/dev/null
 }
 
@@ -3485,6 +3512,9 @@ EOF
 		status_line '/tmp usage' "$usage% (blocks $block_use%, inodes $inode_use%)"
 	else
 		status_line '/tmp usage' unavailable
+	fi
+	if tmp_mount_ro; then
+		status_line warning '/tmp is mounted read-only; cleanup cannot remove entries'
 	fi
 	if parsed_tmpfiles --cat-config > "$scratch/cat" 2>/dev/null &&
 		tmp_age_rule "$scratch/cat" report > "$scratch/tmp-age" 2>/dev/null; then
@@ -5373,6 +5403,11 @@ count_nul_records() {
 	END { if (failed) exit 1; print NR + 0; if (fflush() != 0) exit 1 }
 	' "$1" 2>/dev/null
 }
+if [ "$previewing" = 0 ] && tmp_mount_ro; then
+	failure=error
+	echo "${err_tag}tmpcleaner: /tmp is mounted read-only; nothing was removed" >&2
+	exit 1
+fi
 generate_rules "$scratch/walk-roots"
 # Protection was applied once the rules exist, so a count that fails from
 # here on is unknown, not zero: publish NaN and say why.
