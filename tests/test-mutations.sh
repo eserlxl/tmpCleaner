@@ -214,6 +214,26 @@ standalone-extra-arg-refusal	[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcle
 exclude-from0-stdin-repeat	if [ "$from0_stdin" -gt 1 ]; then	if false; then	FAIL: TMPCLEANER_PREVIEW=1 with invalid CLI argument dup-from0 must exit 2 without notice, JSON, metrics, or cleanup
 metrics-path-newline-guard	/.prom|*/.prom|*"$nl"*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	metrics-path-disabled) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	FAIL: an invalid metrics path must leave existing metrics untouched
 env-value-nul-newline	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then	if printf '%s\n' "$2" | LC_ALL=C grep -Eq "$3"; then	FAIL: invalid scan age must stop before cleaning with the usual error status
+stat-error-prefixed-prog	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^stat: cannot statx? /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
+stat-error-non-statx	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^([^:]+\/)?stat: cannot statx /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
+stat-error-double-quote	if (substr(line, 1, 1) == "\"") {	if (0) {	tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-colon-break	if (c == ":") break	if (0) break	tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-single-quote	if (c == "\047") {	if (0) {	tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-escaped-squote	} else if (substr(line, i, 2) == "\\\047") {	} else if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (escaped-squote)
+stat-error-ansi-c-quote	} else if (substr(line, i, 2) == "$\047") {	} else if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
+stat-error-octal-decode	if (match(substr(line, i, 3), /^[0-3][0-7]{2}/)) {	if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
+stat-error-octal-range	if (match(substr(line, i, 3), /^[0-3][0-7]{2}/)) {	if (match(substr(line, i, 3), /^[0-1][0-7]{2}/)) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-bytes)
+stat-error-octal-base	path = path sprintf("%c", strtonum("0" oct))	path = path sprintf("%c", strtonum(oct))	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
+stat-error-ctrl-escapes	} else if ((idx = index("abfnrtv\\\"\047", esc))) {	} else if ((idx = index("XXXXXXX\\\"\047", esc))) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
+stat-error-quote-escapes	} else if ((idx = index("abfnrtv\\\"\047", esc))) {	} else if ((idx = index("abfnrtv", esc))) {	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
+stat-error-colon-space	if (path == "" || substr(line, i, 2) != ": ") return 0	if (path == "" || substr(line, i, 1) != ":") return 0	FAIL: malformed or unexpected verify() diagnostic must fail closed (no-colon-space)
+stat-error-empty-reason	return out["reason"] != ""	return 1	FAIL: malformed or unexpected verify() diagnostic must fail closed (empty-reason)
+link-walk-denial-literal-tmp	line !~ /^\/tmp(\/[^\\\047[:cntrl:]]+)?$/) break	0) break	FAIL: quoted-esc WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
+link-walk-denial-record	printf "!%s%c", line, 0 > link_file	printf "" > link_file	FAIL: denied-parent WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
+link-walk-denial-eof	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && denied	FAIL: unexpected WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
+link-walk-denial-nonempty	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && got == 0	FAIL: empty WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
+status-path-mismatch-warning	if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes and exit 1 after a failed run
+status-path-same-file	if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then	if [ -n "$path_copy" ]; then	FAIL: --status must report a valid configuration and a freshly installed disabled timer with exit 0
 EOF
 }
 
