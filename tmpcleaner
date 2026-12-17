@@ -268,6 +268,11 @@ Environment variables:
                             walk took longer than this many seconds (positive
                             integer, at most six digits; unset or empty: no
                             limit; previews unaffected)
+  TMPCLEANER_CLEANUP_TIMEOUT
+                            Stop real cleanup if systemd-tmpfiles --clean runs
+                            longer than this many seconds (positive integer,
+                            at most six digits; unset or empty: no timeout;
+                            previews unaffected)
   TMPCLEANER_FULL_PERCENT   Threshold percentage of /tmp usage (1-100); the
                             larger of block and inode usage counts ('-' = 0).
                             If df fails or prints unexpected output, the run
@@ -519,9 +524,9 @@ fi
 # service's Environment=, in documentation order. Names only, so loops may eval them.
 env_allowlist='TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE
 TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN
-TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE
-TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP
-TMPCLEANER_SUMMARY TMPCLEANER_METRICS'
+TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT
+TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP
+TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS'
 # Join the words of the list with single spaces for awk and allowlist lookups.
 join_words() { printf '%s' "$*"; }
 # shellcheck disable=SC2086 # word-split the fixed name list
@@ -969,6 +974,8 @@ env_choice TMPCLEANER_PROTECT_TMPDIR 'expected 1 or empty' "${TMPCLEANER_PROTECT
 env_choice TMPCLEANER_REQUIRE_COMPLETE_SCAN 'expected 1 or empty' "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" '' 1
 [ -z "${TMPCLEANER_MAX_SCAN_AGE:-}" ] ||
 	env_value_ok TMPCLEANER_MAX_SCAN_AGE "$TMPCLEANER_MAX_SCAN_AGE" '^[0-9]{1,6}$' '^0+$'
+[ -z "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] ||
+	env_value_ok TMPCLEANER_CLEANUP_TIMEOUT "$TMPCLEANER_CLEANUP_TIMEOUT" '^[0-9]{1,6}$' '^0+$'
 
 # A full /tmp may still hold a new directory but no data: when the default
 # location cannot store a byte, retry once in /dev/shm before aborting.
@@ -3310,7 +3317,7 @@ EOF
 		esac
 	}
 	# Parse TMPCLEANER_* assignments from systemd's C-quoted Environment= string,
-	# filtering through the 17-variable allowlist, and fill only variables unset
+	# filtering through the 18-variable allowlist, and fill only variables unset
 	# in the caller environment and --env-file.
 	status_unit_preview=
 	status_fill_unit_env() {
@@ -5490,10 +5497,18 @@ if [ -n "${TMPCLEANER_MAX_SCAN_AGE:-}" ] || [ -n "${TMPCLEANER_METRICS:-}" ]; th
 		exit "$errstatus"
 	fi
 fi
-if [ "${TMPCLEANER_LIST:-}" = nul ]; then
-	walk_command env LC_ALL=C systemd-tmpfiles --clean "$@" - < "$scratch/rules" >&2 || backend_status=$?
+if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ]; then
+	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -
 else
-	walk_command env LC_ALL=C systemd-tmpfiles --clean "$@" - < "$scratch/rules" || backend_status=$?
+	set -- env LC_ALL=C systemd-tmpfiles --clean "$@" -
+fi
+if [ "${TMPCLEANER_LIST:-}" = nul ]; then
+	walk_command "$@" < "$scratch/rules" >&2 || backend_status=$?
+else
+	walk_command "$@" < "$scratch/rules" || backend_status=$?
+fi
+if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then
+	printf '%s\n' "${err_tag}tmpcleaner: systemd-tmpfiles --clean timed out after ${TMPCLEANER_CLEANUP_TIMEOUT}s" >&2
 fi
 [ "$backend_status" -eq 0 ] || failure=backend
 

@@ -244,6 +244,12 @@ real-ro-tmp-refusal	if [ "$previewing" = 0 ] && tmp_mount_ro; then	if false; the
 status-metrics-dir-warning	if [ ! -d "$status_mdir" ]; then	if false; then	FAIL: --status must warn when the metrics collector directory is missing or not a directory
 status-metrics-target-warning	if [ -d "$status_metrics" ]; then	if false; then	FAIL: --status must warn when the metrics .prom target is a directory or symlink to a directory
 status-metrics-lock-warning	if [ -L "$status_mlock" ] || { [ -e "$status_mlock" ] && [ ! -d "$status_mlock" ]; }; then	if false; then	FAIL: --status must warn when the metrics .lck path is a symlink or not a directory
+cleanup-timeout-validation	env_value_ok TMPCLEANER_CLEANUP_TIMEOUT "$TMPCLEANER_CLEANUP_TIMEOUT" '^[0-9]{1,6}$' '^0+$'	:	FAIL: invalid cleanup timeout must stop before cleaning with the usual error status
+cleanup-timeout-wrap	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C systemd-tmpfiles --clean "$@" -	FAIL: hung cleanup exceeding TMPCLEANER_CLEANUP_TIMEOUT must exit 124, log timeout, report backend failure, run accounting, and remove scratch
+cleanup-timeout-kill-after	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C timeout "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation
+cleanup-timeout-log-gate	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then	if [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; then	FAIL: unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic
+cleanup-timeout-log-124	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && [ "$backend_status" -eq 137 ]; then	FAIL: hung cleanup exceeding TMPCLEANER_CLEANUP_TIMEOUT must exit 124, log timeout, report backend failure, run accounting, and remove scratch
+cleanup-timeout-log-137	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && [ "$backend_status" -eq 124 ]; then	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation
 EOF
 }
 

@@ -112,7 +112,9 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   configured seconds (or uptime cannot be read). Unset or empty keeps today's
   behavior; previews do not refuse. A small limit can prevent cleanup on busy
   hosts, and the bound does not close the race for files opened after the scan
-  or limit how long cleanup itself takes.
+  or limit how long cleanup itself takes (use opt-in
+  [`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
+  to bound `systemd-tmpfiles --clean` runtime).
 - Memory-mapped files are matched by the `/tmp` device that `stat` reports or
   the one its mount lists. On filesystems where `/proc/PID/maps` shows a
   backing file's device instead, such as older overlayfs, a file that is only

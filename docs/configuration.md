@@ -149,7 +149,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 ```
 
-`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 17 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
+`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 18 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
 
 ## Environment variables
 
@@ -162,6 +162,7 @@ tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN` accepts `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
 - `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs (`--check-config` skips `df`; `--status` reports `unavailable` instead).
 - `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
@@ -416,6 +417,37 @@ can observe normal scan latency and alert before it reaches
 large tree can otherwise prevent cleanup on every run. This bounds snapshot age
 at cleanup start; it does not protect files opened after the scan. See
 [protection limits](what-gets-deleted.md#limits).
+
+## Bound how long cleanup runs
+
+Set `TMPCLEANER_CLEANUP_TIMEOUT` to a positive integer number of seconds of at
+most six digits, for example `300`. Unset or empty leaves cleanup unbounded;
+zero, longer numbers and other values stop the run before cleaning with
+`invalid TMPCLEANER_CLEANUP_TIMEOUT: <value>`, where control characters in the
+value show as `?`.
+
+For real cleanup, tmpcleaner wraps `systemd-tmpfiles --clean` with
+`timeout -k 10` inside any private `nodiratime` mount namespace. If the backend
+does not finish within the limit, `timeout` sends `SIGTERM` (exit `124`) and
+escalates to `SIGKILL` after 10 seconds if it still does not exit (exit `137`).
+tmpcleaner logs
+`tmpcleaner: systemd-tmpfiles --clean timed out after <n>s`, classifies the run
+as `failure="backend"`, and still runs post-cleanup snapshot accounting, emits
+any `TMPCLEANER_SUMMARY=json` completion record, publishes Prometheus metrics,
+and removes its scratch directory. All preview, check, export and status modes
+validate the setting without applying it.
+
+For the service, run `sudo systemctl edit tmpcleaner.service` and add:
+
+```ini
+[Service]
+Environment=TMPCLEANER_CLEANUP_TIMEOUT=300
+```
+
+Choose a value below `tmpcleaner.service`'s `TimeoutStartSec=10min` so a hung
+backend is stopped cleanly with post-cleanup accounting, JSON summary, and
+metrics rather than triggering systemd's cgroup `SIGTERM`/`SIGKILL` teardown;
+see [status and logs](status-and-logs.md).
 
 ## Use a different age when /tmp is nearly full
 

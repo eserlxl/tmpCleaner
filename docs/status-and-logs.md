@@ -114,7 +114,7 @@ fixed strings on a non-zero exit:
 | `config` | Failure before option and `TMPCLEANER_*` validation completes, including an unreadable, non-regular, or malformed `--env-file` (or an unknown key or control byte inside it), a missing, unreadable, or non-regular `--drop-in` file (in `--dry-run` previews), a scratch directory that cannot be created, an unreadable configuration file or drop-in, a missing, non-directory, or unreadable `TMPCLEANER_CONF_D`, an `--exclude-prefix` or `--exclude-from0` path outside `/tmp`, and an `--exclude-from0` file that is not a readable regular file. |
 | `protection` | Rule generation failed, including unreadable or malformed mount information, a `cannot preserve directory access time` refusal, an in-use scan failure, an incomplete strict protection walk, or a rejected configuration rule (an unparsable exclusion, or a cleanup root outside `/tmp` or across a nested `/tmp` mount). |
 | `stale-snapshot` | `TMPCLEANER_MAX_SCAN_AGE` refused cleanup because the snapshot was too old or its age could not be determined. |
-| `backend` | `systemd-tmpfiles --clean` returned non-zero. |
+| `backend` | `systemd-tmpfiles --clean` returned non-zero, including timing out under `TMPCLEANER_CLEANUP_TIMEOUT` (exit `124`, or `137` after `SIGKILL` escalation). |
 | `signal` | The run received `SIGHUP`, `SIGINT` or `SIGTERM`. |
 | `error` | Any other non-zero exit, including a `/tmp` mounted read-only (per-mount or superblock `ro`), an unreadable `/tmp` usage in pressure mode, and a missing `/proc`. |
 
@@ -154,7 +154,12 @@ prefix. Warnings, errors and backend logs may still appear on stderr; collectors
 can select the JSON record by its `tmpcleaner` field. `SIGHUP`, `SIGINT` and
 `SIGTERM` produce exit statuses `129`, `130` and `143`; once the exit handler has
 started, further signals are ignored so the record's status stands. `SIGKILL`
-cannot emit a completion record. Preview, check and status modes emit no completion record,
+cannot emit a completion record. Setting opt-in
+[`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
+below `tmpcleaner.service`'s `TimeoutStartSec` stops a hung
+`systemd-tmpfiles --clean` cleanly with exit `124` (or `137` on `SIGKILL`
+escalation) and `failure="backend"` while still running post-cleanup
+accounting and emitting the completion record and Prometheus metrics. Preview, check and status modes emit no completion record,
 including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
 `TMPCLEANER_PREVIEW=summary` runs emit a
 [preview record](#preview-records) instead; `--check`, `--check0`,
@@ -495,7 +500,12 @@ OnUnitActiveSec=1h
 ```
 
 A run that takes longer than ten minutes is stopped and logged as failed; the
-next timer run starts normally.
+next timer run starts normally. To stop a hung `systemd-tmpfiles --clean`
+before `TimeoutStartSec=10min` terminates the whole cgroup, set opt-in
+[`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
+below ten minutes so tmpcleaner logs the timeout, classifies `failure="backend"`,
+and still completes post-cleanup accounting, JSON reporting, and metrics
+publication.
 
 ## Preview records
 

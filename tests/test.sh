@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 dir=
 cfg=
@@ -12836,9 +12836,9 @@ printf 'd %s - - - amM:24h\n' "$ef_root" > "$cfg/ef=main 1.conf"
 printf 'x %s/keep\n' "$ef_root" > "$cfg/ef conf.d/10-keep.conf"
 printf 'x %s/job\n' "$ef_root" > "$cfg/ef-dropin.tmp"
 printf '%s\0' "$ef_root/job" > "$cfg/ef.in"
-# All 17 documented TMPCLEANER_* variables, comments (# and ;), blank lines, CRLF,
+# All 18 documented TMPCLEANER_* variables, comments (# and ;), blank lines, CRLF,
 # simple single/double quotes (with spaces and =), empty value, and duplicate key (last wins).
-printf '# header comment\r\n  ; semicolon comment\n\n\tTMPCLEANER_CONF="%s/ef=main 1.conf"\r\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=99h\nTMPCLEANER_AGE=6h\nTMPCLEANER_MARKER_AGE="1h"\nTMPCLEANER_MARKER_DEPTH=3\nTMPCLEANER_PROTECT_TMPDIR=1\nTMPCLEANER_REQUIRE_COMPLETE_SCAN=1\nTMPCLEANER_PREVIEW=1\nTMPCLEANER_MAX_SCAN_AGE=30\nTMPCLEANER_FULL_PERCENT=95\nTMPCLEANER_FULL_AGE=30m\nTMPCLEANER_LIST=\nTMPCLEANER_TOP=bytes\nTMPCLEANER_TOP_DEPTH=2\nTMPCLEANER_TOP_GROUP=path\nTMPCLEANER_SUMMARY=json\nTMPCLEANER_METRICS="%s/ef.prom"\n' \
+printf '# header comment\r\n  ; semicolon comment\n\n\tTMPCLEANER_CONF="%s/ef=main 1.conf"\r\nTMPCLEANER_CONF_D=\047%s/ef conf.d\047\nTMPCLEANER_AGE=99h\nTMPCLEANER_AGE=6h\nTMPCLEANER_MARKER_AGE="1h"\nTMPCLEANER_MARKER_DEPTH=3\nTMPCLEANER_PROTECT_TMPDIR=1\nTMPCLEANER_REQUIRE_COMPLETE_SCAN=1\nTMPCLEANER_PREVIEW=1\nTMPCLEANER_MAX_SCAN_AGE=30\nTMPCLEANER_CLEANUP_TIMEOUT=300\nTMPCLEANER_FULL_PERCENT=95\nTMPCLEANER_FULL_AGE=30m\nTMPCLEANER_LIST=\nTMPCLEANER_TOP=bytes\nTMPCLEANER_TOP_DEPTH=2\nTMPCLEANER_TOP_GROUP=path\nTMPCLEANER_SUMMARY=json\nTMPCLEANER_METRICS="%s/ef.prom"\n' \
 	"$cfg" "$cfg" "$cfg" > "$cfg/ef-all.env"
 rm -f "$cfg/ef.proc" "$cfg/ef.clean" "$cfg/ef.prom"
 ef_status=0
@@ -12849,7 +12849,7 @@ FIND_SHIM_PROC_LOG="$cfg/ef.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_S
 	< "$cfg/ef.in" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
 if [ "$ef_status" -ne 0 ] || [ -s "$cfg/ef.out" ] || [ -e "$cfg/ef.proc" ] ||
 	[ -e "$cfg/ef.clean" ] || [ -e "$cfg/ef.prom" ] || grep -q '^[{]' "$cfg/ef.err"; then
-	echo 'FAIL: --check-config --env-file must accept all 17 valid TMPCLEANER_* settings alongside --drop-in and stdin filters'
+	echo 'FAIL: --check-config --env-file must accept all 18 valid TMPCLEANER_* settings alongside --drop-in and stdin filters'
 	sed 's/^/  /' "$cfg/ef.err"
 	fail=1
 fi
@@ -12867,7 +12867,7 @@ for ef_noop in "$cfg/ef-empty.env" "$cfg/ef-comments.env"; do
 done
 # Invalid TMPCLEANER_* values loaded via --env-file fail through the existing validators.
 for ef_badval in 'TMPCLEANER_AGE="6 hours"' 'TMPCLEANER_AGE=' 'TMPCLEANER_MARKER_DEPTH=9' \
-	'TMPCLEANER_METRICS=relative.prom' 'TMPCLEANER_PREVIEW=bogus' 'TMPCLEANER_SUMMARY=yaml'; do
+	'TMPCLEANER_CLEANUP_TIMEOUT=0' 'TMPCLEANER_METRICS=relative.prom' 'TMPCLEANER_PREVIEW=bogus' 'TMPCLEANER_SUMMARY=yaml'; do
 	printf 'TMPCLEANER_CONF="%s/ef=main 1.conf"\n%s\n' "$cfg" "$ef_badval" > "$cfg/ef-badval.env"
 	ef_status=0
 	sh "$here/tmpcleaner" --check-config "--env-file=$cfg/ef-badval.env" > "$cfg/ef.out" 2> "$cfg/ef.err" || ef_status=$?
@@ -16084,10 +16084,10 @@ for earlyfail in "TMPCLEANER_CONF=$cfg/missing.conf" TMPCLEANER_AGE=bogus TMPCLE
 		fail=1
 	fi
 done
-for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_MAX_SCAN_AGE; do
+for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT; do
 	expected_error="tmpcleaner: invalid $invalid_setting"
 	case "$invalid_setting" in
-		TMPCLEANER_MAX_SCAN_AGE) expected_error="$expected_error: bogus" ;;
+		TMPCLEANER_MAX_SCAN_AGE|TMPCLEANER_CLEANUP_TIMEOUT) expected_error="$expected_error: bogus" ;;
 		TMPCLEANER_SUMMARY) expected_error="$expected_error (expected json or empty)" ;;
 		*) expected_error="$expected_error (expected 1 or empty)" ;;
 	esac
@@ -16110,7 +16110,7 @@ for mode in --print-rules --print-in-use0 --dry-run --check preview; do
 	[ "$mode" != --check ] || set -- --check "$dir/old.txt"
 	[ "$mode" != preview ] || { set --; preview_env=1; }
 	for previewfail in '' CAT_SHIM_FAIL=1 TMPCLEANER_SUMMARY=bogus TMPCLEANER_PROTECT_TMPDIR=bogus \
-		TMPCLEANER_REQUIRE_COMPLETE_SCAN=bogus TMPCLEANER_MAX_SCAN_AGE=bogus; do
+		TMPCLEANER_REQUIRE_COMPLETE_SCAN=bogus TMPCLEANER_MAX_SCAN_AGE=bogus TMPCLEANER_CLEANUP_TIMEOUT=bogus; do
 		cp "$cfg/metrics.expected" "$cfg/metrics.prom"
 		rm -f "$cfg/duration.called"
 		status=0
@@ -16652,6 +16652,225 @@ if [ "$status" -ne 42 ] || ! summary_ok 42 '"backend"' 0 0 0 false ||
 	fail=1
 fi
 rm -rf "$dir/duration" "$term_tmp" "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
+# Opt-in TMPCLEANER_CLEANUP_TIMEOUT bounds hung systemd-tmpfiles --clean runs,
+# preserves post-cleanup accounting, JSON, metrics, and scratch cleanup, and
+# validates without applying in preview, check, check-config, and status modes.
+timeout_root=$(mktemp -d "$dir/timeout.XXXXXX")
+timeout_tmp=$(mktemp -d "$cfg/timeout-tmp.XXXXXX")
+timeout_bin=$(mktemp -d "$cfg/timeout-bin.XXXXXX")
+printf 'd %s - - - amM:12h\nx %s/kept-rule\n' "$timeout_root" "$timeout_root" > "$cfg/timeout.conf"
+cat > "$timeout_bin/timeout" <<SHIM
+#!/bin/sh
+[ -z "\${TIMEOUT_SHIM_LOG:-}" ] || printf '%s\n' "\$*" >> "\$TIMEOUT_SHIM_LOG"
+exec "$(command -v timeout)" "\$@"
+SHIM
+cat > "$timeout_bin/systemctl" <<'SHIM'
+#!/bin/sh
+exit 1
+SHIM
+chmod +x "$timeout_bin/timeout" "$timeout_bin/systemctl"
+printf 'kept-open-bytes\n' > "$timeout_root/kept-open"
+printf 'kept-rule-bytes\n' > "$timeout_root/kept-rule"
+old "$timeout_root/kept-open" "$timeout_root/kept-rule"
+exec 9< "$timeout_root/kept-open"
+for timeout_mode in json nul prose; do
+	printf 'timeout-old-bytes\n' > "$timeout_root/old"
+	old "$timeout_root/old"
+	rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log"
+	timeout_list='' timeout_summary=''
+	case "$timeout_mode" in
+		json) timeout_summary=json ;;
+		nul) timeout_list=nul timeout_summary=json ;;
+		prose) ;;
+	esac
+	status=0
+	PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log \
+		FIND_SHIM_ROOT="$dir" TMPDIR="$timeout_tmp" CLEAN_SHIM_DELAY=5 \
+		TMPCLEANER_CLEANUP_TIMEOUT=1 TMPCLEANER_LIST=$timeout_list \
+		TMPCLEANER_SUMMARY=$timeout_summary TMPCLEANER_METRICS=$cfg/timeout.prom \
+		TMPCLEANER_CONF=$cfg/timeout.conf \
+		sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+	timeout_ok=1
+	if [ "$status" -ne 124 ] || [ -s "$cfg/timeout.out" ] ||
+		[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+		[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+		! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 1s' "$cfg/summary.err" ||
+		! grep -Fq -- '-k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 124' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_failures_total{category="backend"} 1' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/timeout.prom"; then
+		timeout_ok=0
+	fi
+	if [ "$timeout_mode" = prose ]; then
+		grep -Fxq 'tmpcleaner: 0 files and 0 directories disappeared during the run' "$cfg/summary.err" || timeout_ok=0
+	else
+		summary_ok 124 '"backend"' 0 0 0 false || timeout_ok=0
+	fi
+	if [ "$timeout_ok" -ne 1 ]; then
+		echo "FAIL: hung cleanup exceeding TMPCLEANER_CLEANUP_TIMEOUT must exit 124, log timeout, report backend failure, run accounting, and remove scratch ($timeout_mode)"
+		fail=1
+	fi
+done
+# SIGKILL escalation (exit 137) after partial removal still runs post-cleanup accounting,
+# reports observed removal gauges with counts_available 0, logs timeout, and keeps protected entries.
+printf 'timeout-137-bytes\n' > "$timeout_root/old"
+timeout_137_bytes=$(wc -c < "$timeout_root/old")
+old "$timeout_root/old"
+rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log"
+status=0
+PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log \
+	FIND_SHIM_ROOT="$dir" TMPDIR="$timeout_tmp" CLEAN_SHIM_POST_STATUS=137 \
+	TMPCLEANER_CLEANUP_TIMEOUT=30 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/timeout.prom \
+	TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 137 ] || [ -s "$cfg/timeout.out" ] || [ -e "$timeout_root/old" ] ||
+	[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+	[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err" ||
+	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	! summary_ok 137 '"backend"' 0 0 0 false ||
+	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/timeout.prom" ||
+	! grep -Fxq "tmpcleaner_removed_bytes $timeout_137_bytes" "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_removed_files_total 0' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_last_exit_status 137' "$cfg/timeout.prom" ||
+	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom"; then
+	echo 'FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation'
+	fail=1
+fi
+# Journal-attached stderr prefixes the timeout error with <3>.
+: > "$cfg/summary.err"
+timeout_journal=$(stat -L -c '%d:%i' "$cfg/summary.err")
+status=0
+JOURNAL_STREAM=$timeout_journal FIND_SHIM_ROOT="$dir" CLEAN_SHIM_STATUS=124 \
+	TMPCLEANER_CLEANUP_TIMEOUT=30 TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" >/dev/null 2>> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 124 ] ||
+	! grep -Fxq '<3>tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err"; then
+	echo 'FAIL: JOURNAL_STREAM matching stderr must prefix cleanup timeout diagnostic with <3>'
+	fail=1
+fi
+# Unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic on 124/137.
+for timeout_unset_status in 124 137; do
+	rm -f "$cfg/timeout.log" "$cfg/summary.err"
+	status=0
+	PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log FIND_SHIM_ROOT="$dir" \
+		CLEAN_SHIM_STATUS=$timeout_unset_status TMPCLEANER_CONF=$cfg/timeout.conf \
+		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne "$timeout_unset_status" ] || [ -e "$cfg/timeout.log" ] ||
+		grep -Fq 'timed out after' "$cfg/summary.err"; then
+		echo "FAIL: unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic ($timeout_unset_status)"
+		fail=1
+	fi
+done
+# Fast runs under the limit (and unset/empty) complete cleanly and still protect held/excluded entries.
+for timeout_setting in unset empty bounded; do
+	printf 'fast-old-bytes\n' > "$timeout_root/old"
+	old "$timeout_root/old"
+	rm -f "$cfg/timeout.log" "$cfg/summary.err"
+	set --
+	case "$timeout_setting" in
+		empty) set -- TMPCLEANER_CLEANUP_TIMEOUT='' ;;
+		bounded) set -- TMPCLEANER_CLEANUP_TIMEOUT=30 ;;
+	esac
+	status=0
+	PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log FIND_SHIM_ROOT="$dir" \
+		env "$@" CLEAN_SHIM_DELAY=0.1 TMPCLEANER_CONF=$cfg/timeout.conf \
+		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$timeout_root/old" ] ||
+		[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+		grep -Fq 'timed out after' "$cfg/summary.err" ||
+		{ [ "$timeout_setting" = bounded ] && ! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log"; } ||
+		{ [ "$timeout_setting" != bounded ] && [ -e "$cfg/timeout.log" ]; }; then
+		echo "FAIL: fast cleanup must succeed under unset, empty, or bounded TMPCLEANER_CLEANUP_TIMEOUT ($timeout_setting)"
+		fail=1
+	fi
+done
+# --env-file loading applies TMPCLEANER_CLEANUP_TIMEOUT on real runs and respects caller-env precedence.
+printf 'TMPCLEANER_CLEANUP_TIMEOUT=1\n' > "$cfg/timeout.env"
+printf 'env-old-bytes\n' > "$timeout_root/old"
+old "$timeout_root/old"
+rm -f "$cfg/summary.err" "$cfg/timeout.log"
+status=0
+PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log FIND_SHIM_ROOT="$dir" \
+	CLEAN_SHIM_DELAY=5 TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" "--env-file=$cfg/timeout.env" >/dev/null 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 124 ] || [ ! -e "$timeout_root/kept-open" ] ||
+	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 1s' "$cfg/summary.err"; then
+	echo 'FAIL: --env-file must load TMPCLEANER_CLEANUP_TIMEOUT for real cleanup runs'
+	fail=1
+fi
+rm -f "$cfg/summary.err" "$cfg/timeout.log"
+status=0
+PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log FIND_SHIM_ROOT="$dir" \
+	TMPCLEANER_CLEANUP_TIMEOUT='' CLEAN_SHIM_DELAY=0.1 TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" "--env-file=$cfg/timeout.env" >/dev/null 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -e "$timeout_root/old" ] || [ -e "$cfg/timeout.log" ]; then
+	echo 'FAIL: explicit empty TMPCLEANER_CLEANUP_TIMEOUT must override --env-file'
+	fail=1
+fi
+# Invalid TMPCLEANER_CLEANUP_TIMEOUT values fail before cleanup with exit 1 (2 for --check/--check0).
+printf 'invalid-old-bytes\n' > "$timeout_root/old"
+old "$timeout_root/old"
+for timeout_bad in 0 000000 -1 +1 1.5 1s 1000000 ' 1' "1${nl}" bogus; do
+	for timeout_bad_mode in real --check --check0 --check-config; do
+		set --
+		expected_status=1
+		case "$timeout_bad_mode" in
+			--check) set -- --check "$timeout_root/old"; expected_status=2 ;;
+			--check0) set -- --check0; expected_status=2 ;;
+			--check-config) set -- --check-config ;;
+		esac
+		rm -f "$cfg/timeout.called" "$cfg/summary.err"
+		status=0
+		printf '%s\0' "$timeout_root/old" | TMPCLEANER_CLEANUP_TIMEOUT=$timeout_bad \
+			CLEAN_SHIM_MARKER=$cfg/timeout.called TMPCLEANER_CONF=$cfg/timeout.conf \
+			sh "$here/tmpcleaner" "$@" >/dev/null 2> "$cfg/summary.err" || status=$?
+		if [ "$status" -ne "$expected_status" ] || [ ! -e "$timeout_root/old" ] || [ -e "$cfg/timeout.called" ] ||
+			[ "$(cat "$cfg/summary.err")" != "tmpcleaner: invalid TMPCLEANER_CLEANUP_TIMEOUT: $(printf '%s' "$timeout_bad" | tr '\n' '?')" ]; then
+			echo "FAIL: invalid cleanup timeout must stop before cleaning with the usual error status ($timeout_bad_mode)"
+			fail=1
+		fi
+	done
+done
+# Previews, checks, exports, --check-config, and --status validate TMPCLEANER_CLEANUP_TIMEOUT without applying it.
+for timeout_ro_mode in --dry-run preview preview-summary --print-rules --print-in-use0 --print-holders0 \
+	--print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check --check0 --check-config --status; do
+	set -- "$timeout_ro_mode"
+	timeout_preview='' timeout_delay=''
+	case "$timeout_ro_mode" in
+		--dry-run) timeout_delay=2 ;;
+		preview) set --; timeout_preview=1 ;;
+		preview-summary) set --; timeout_preview=summary ;;
+		--check) set -- --check "$timeout_root/old" ;;
+	esac
+	rm -f "$cfg/timeout.log" "$cfg/summary.err"
+	status=0
+	printf '%s\0' "$timeout_root/old" | PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log \
+		FIND_SHIM_ROOT="$dir" CLEAN_SHIM_DELAY=$timeout_delay \
+		TMPCLEANER_CLEANUP_TIMEOUT=1 TMPCLEANER_PREVIEW=$timeout_preview \
+		TMPCLEANER_CONF=$cfg/timeout.conf sh "$here/tmpcleaner" "$@" >/dev/null 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 0 ] || [ ! -e "$timeout_root/old" ] || [ -e "$cfg/timeout.log" ] ||
+		grep -Fq 'timed out after' "$cfg/summary.err"; then
+		echo "FAIL: TMPCLEANER_CLEANUP_TIMEOUT must not apply to non-cleanup modes ($timeout_ro_mode)"
+		fail=1
+	fi
+done
+set --
+rm -f "$cfg/summary.err"
+status=0
+PATH="$timeout_bin:$PATH" TMPCLEANER_CLEANUP_TIMEOUT=bogus TMPCLEANER_CONF=$cfg/timeout.conf \
+	sh "$here/tmpcleaner" --status >/dev/null 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 1 ] || ! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_CLEANUP_TIMEOUT: bogus' "$cfg/summary.err"; then
+	echo 'FAIL: --status must validate TMPCLEANER_CLEANUP_TIMEOUT through --check-config'
+	fail=1
+fi
+exec 9<&-
+rm -rf "$timeout_root" "$timeout_tmp" "$timeout_bin" "$cfg/timeout.conf" "$cfg/timeout.env" \
+	"$cfg/timeout.prom" "$cfg/timeout.lck" "$cfg/timeout.out" "$cfg/timeout.log" "$cfg/timeout.called" "$cfg/summary.err"
 size_root=$(mktemp -d "$dir/sizes.XXXXXX")
 mkdir "$size_root/olddir" "$size_root/keepdir"
 printf '1234567' > "$size_root/a"
@@ -17315,6 +17534,10 @@ printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_AGE' || {
 }
 printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_MAX_SCAN_AGE' || {
 	echo 'FAIL: help should mention TMPCLEANER_MAX_SCAN_AGE'
+	fail=1
+}
+printf '%s\n' "$help_out" | grep -Fq 'TMPCLEANER_CLEANUP_TIMEOUT' || {
+	echo 'FAIL: help should mention TMPCLEANER_CLEANUP_TIMEOUT'
 	fail=1
 }
 printf '%s\n' "$help_out" | grep -Fq 'Positive integer of at most six digits with m, min,' || {
