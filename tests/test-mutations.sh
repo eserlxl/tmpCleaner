@@ -415,6 +415,25 @@ snapshot-parent-empty	((s1 == "ok" || s2 == "ok") && (p1 == "" || p2 == ""))) {	
 snapshot-parent-trailing-record	if (!changed && (getline s2 < after) != 0) exit 2	if (0) exit 2	FAIL: final symlink standalone x target must remain harmless even when its target is inaccessible
 snapshot-outside-tmp-skip	case "$resolved" in	case /tmp in	FAIL: redirecting a parent symlink outside /tmp (status 0) must skip walking outside and withhold counts
 preview-snapshot-removable0-complete	if [ "$1" = --print-removable0 ] && [ "$walk_state" != complete ]; then	if false; then	FAIL: --print-removable0 must withhold all records when the walk before the preview is incomplete
+parse-errors-priority-filter	if (substr($0, 2, RLENGTH - 2) % 8 > 3) next	if (0) next	FAIL: duplicate valid aged x rules must not be reported as parse failures alongside an invalid rule
+parse-errors-priority-modulo	if (substr($0, 2, RLENGTH - 2) % 8 > 3) next	if (substr($0, 2, RLENGTH - 2) + 0 > 3) next	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+parse-errors-priority-threshold	if (substr($0, 2, RLENGTH - 2) % 8 > 3) next	if (substr($0, 2, RLENGTH - 2) % 8 >= 3) next	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+parse-errors-stdin-map	if (n in lines) {	if (0) {	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+parse-errors-stdin-bounds	if (n in lines) {	if (1) {	FAIL: --check-config must mask control bytes in unmapped backend parse diagnostics
+parse-errors-reason-extract	reason = prefixed && reason != "" ? " (" masked(reason) ")" : ""	reason = ""	FAIL: --print-rules must reject malformed imported /tmp exclusion (
+parse-errors-reason-prefixed	reason = prefixed && reason != "" ? " (" masked(reason) ")" : ""	reason = reason != "" ? " (" masked(reason) ")" : ""	FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic (unprefixed)
+parse-errors-reason-mask	reason = prefixed && reason != "" ? " (" masked(reason) ")" : ""	reason = prefixed && reason != "" ? " (" reason ")" : ""	FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic (mixed)
+parse-errors-unmapped-mask	END { if (!mapped) for (i = 1; i <= count; i++) print masked(diagnostics[i]) }	END { if (!mapped) for (i = 1; i <= count; i++) print diagnostics[i] }	FAIL: unmapped exclusion parse diagnostics must mask control bytes as ?
+parse-errors-unmapped-fallback	END { if (!mapped) for (i = 1; i <= count; i++) print masked(diagnostics[i]) }	END { if (0) for (i = 1; i <= count; i++) print masked(diagnostics[i]) }	FAIL: JOURNAL_STREAM matching stderr must prefix rule probe signal diagnostic with <3>
+tmp-age-boot-only-skip	if (action !~ /^[dDevqQC][-!=~^+$?]*$/ || action ~ /!/) next	if (action !~ /^[dDevqQC][-!=~^+$?]*$/) next	FAIL: --suggest-exclusions should print exclusions and warn only for a winning aged C /tmp rule (boot-only)
+tmp-age-expand-tmp	path = expand_tmp(path)	path = path	FAIL: --suggest-exclusions must not print partial /tmp age warnings after a failed %T lookup
+tmp-age-expand-result	path = expand_tmp(path)	expand_tmp(path)	FAIL: --suggest-exclusions should warn for winning %T /tmp age rules
+tmp-age-e-separate	if (substr(action, 1, 1) == "e") {	if (0) {	FAIL: --suggest-exclusions should print exclusions and warn only for a winning aged C /tmp rule (winning)
+tmp-age-e-first-wins	if (!seen_e++) {	if (1) {	FAIL: --suggest-exclusions should not warn when an unaged e line precedes an aged e line
+tmp-age-own-first-wins	} else if (!seen_own++) {	} else if (1) {	FAIL: --suggest-exclusions should print exclusions and warn only for a winning aged C /tmp rule (shadowed)
+tmp-age-e-age-mask	e_age = masked(e_age)	e_age = e_age	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
+tmp-age-own-line-mask	own_line = masked(own_line)	own_line = own_line	FAIL: --suggest-exclusions should mask control bytes in the quoted aged /tmp rule
+tmp-age-e-line-mask	e_line = masked(e_line)	e_line = e_line	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
 EOF
 }
 
