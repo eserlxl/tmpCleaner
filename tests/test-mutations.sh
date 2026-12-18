@@ -434,6 +434,23 @@ tmp-age-own-first-wins	} else if (!seen_own++) {	} else if (1) {	FAIL: --suggest
 tmp-age-e-age-mask	e_age = masked(e_age)	e_age = e_age	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
 tmp-age-own-line-mask	own_line = masked(own_line)	own_line = own_line	FAIL: --suggest-exclusions should mask control bytes in the quoted aged /tmp rule
 tmp-age-e-line-mask	e_line = masked(e_line)	e_line = e_line	FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings
+removable0-fragments-cr-split	n = split(path, lines, /[\r\n]/)	n = split(path, lines, /\n/)	FAIL: --print-removable0 must skip CR and LF fragments and still export an unambiguous direct removal
+removable0-fragments-lf-split	n = split(path, lines, /[\r\n]/)	n = split(path, lines, /\r/)	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
+removable0-fragments-first-line	for (prefix in removal_type) forged[prefix lines[1]] = 1	for (prefix in removal_type) forged[lines[1]] = 1	FAIL: --print-removable0 must skip CR and LF fragments and still export an unambiguous direct removal
+removable0-fragments-quote-suffix	forged[lines[n] "\""] = 1	forged[lines[n]] = 1	FAIL: --print-removable0 must skip preview lines a name with a newline could forge
+removable0-fragments-dotted-suffix	forged[lines[n] "\"."] = 1	forged[lines[n] "."] = 1	FAIL: --print-removable0 must skip CR and LF fragments and still export an unambiguous direct removal
+suggest-unverified-path-filter	} else if (!(path in before)) {	} else if (0) {	FAIL: suggestions must warn about ambiguous and unverifiable preview lines and emit only the verified exclusion
+removable0-before-stable-parent-block	if ((path in files) || (path in dirs)) continue	continue	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
+removable0-before-stable-removable-file	if ((path in files) || (path in dirs)) continue	if ((path in dirs)) continue	FAIL: --print-removable0 must export sorted NUL records for removable paths without removing files or writing metrics
+load-owners-missing-path	if (RT != "\0" || (getline path < file) != 1 || RT != "\0") { failed = 1; exit 1 }	if (RT != "\0" || (getline path < file) < 0 || RT != "\0") { failed = 1; exit 1 }	FAIL: --dry-run must fail closed with one diagnostic and no summary on loader error (owners-trunc-owner, --dry-run)
+load-owners-unterminated-path	if (RT != "\0" || (getline path < file) != 1 || RT != "\0") { failed = 1; exit 1 }	if (RT != "\0" || (getline path < file) != 1 || 0) { failed = 1; exit 1 }	FAIL: --dry-run must fail closed with one diagnostic and no summary on loader error (owners-trunc-path, --dry-run)
+load-owners-stable-path	owners[stable_path(path)] = owner	0	FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must match aliased cleanup paths to their snapshot owners
+top-cap-eleven	for (i = 1; i <= 10; i++) {	for (i = 1; i <= 11; i++) {	FAIL: --dry-run breakdown should break ties by count then name and show at most 10 groups (TMPCLEANER_TOP=unset)
+top-cap-nine	for (i = 1; i <= 10; i++) {	for (i = 1; i < 10; i++) {	FAIL: --dry-run breakdown should break ties by count then name and show at most 10 groups (TMPCLEANER_TOP=unset)
+top-count-rank-order	} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g	} else if (group[g] < group[best] || (group[g] == group[best] && g < best)) best = g	FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes
+top-name-tie-break	} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g	} else if (group[g] > group[best] || (group[g] == group[best] && g > best)) best = g	FAIL: TMPCLEANER_TOP_DEPTH should form own groups for shallower paths and match TMPCLEANER_TOP_GROUP=path in --dry-run (TMPCLEANER_TOP=entries)
+top-path-control-mask	if (ENVIRON["GROUP"] != "owner") shown = "under " masked(best)	if (ENVIRON["GROUP"] != "owner") shown = "under " best	FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes
+top-owner-control-mask	else shown = "owned by " masked(substr(best, 2))	else shown = "owned by " substr(best, 2)	FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH
 EOF
 }
 
