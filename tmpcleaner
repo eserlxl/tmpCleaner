@@ -2641,11 +2641,15 @@ prepare_walk() {
 		END {
 			if (needs_atime) { print 1; exit }
 			# Older tmpfiles copies only the duration from an owning directory to X.
-			if (length(owner)) for (p in inherit) {
-				path = p
-				do {
-					if (path in owner || path ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }
-				} while (sub(/\/[^/]*$/, "", path))
+			if (length(owner) && length(inherit)) {
+				for (p in owner) if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }
+				for (p in inherit) {
+					if (p ~ /[%\\]|[[*?]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }
+					path = p
+					do {
+						if (path in owner) { print "inherit"; exit }
+					} while (sub(/\/[^/]*$/, "", path))
+				}
 			}
 		}
 	' "$1") || return 1

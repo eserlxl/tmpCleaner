@@ -2357,6 +2357,68 @@ for atime_ver in 261 262; do
 		fail=1
 	fi
 done
+# Globbed unaged X rules alongside an aged d rule follow the same 261 vs 262 gate,
+# including patterns matching deeper or same-depth owning directory rules.
+mkdir -p "$atime_root/owned/sub"
+for atime_glob_case in \
+	"deeper-star|x|$atime_root/*/sub/inner" \
+	"same-star|X|$atime_root/owned/s*" \
+	"same-qmark|X|$atime_root/owned/su?" \
+	"same-bracket|X|$atime_root/owned/[s]ub"; do
+	atime_glob_label=${atime_glob_case%%|*}
+	atime_glob_rest=${atime_glob_case#*|}
+	atime_glob_out_type=${atime_glob_rest%%|*}
+	atime_glob_path=${atime_glob_rest#*|}
+	printf 'd %s/owned/sub - - - abcmBCM:12h\nX %s\n' "$atime_root" "$atime_glob_path" > "$cfg/atime.conf"
+	for atime_ver in 261 262; do
+		rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
+		status=0
+		PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
+			FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=/dev/null \
+			FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		if [ "$atime_ver" = 261 ]; then
+			if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+				[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+				echo "FAIL: globbed unaged X ($atime_glob_label) must refuse before walking on systemd 261"
+				fail=1
+			fi
+		elif [ "$status" -ne 0 ] || [ -e "$cfg/atime.unshare" ] ||
+			! grep -Fq -- "$atime_glob_out_type $atime_glob_path" "$cfg/atime.out" ||
+			grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+			echo "FAIL: globbed unaged X ($atime_glob_label) must succeed without unshare on systemd 262"
+			fail=1
+		fi
+	done
+done
+# Noncanonical . and .. owner paths with a literal unaged X must also guard atime before walking on systemd 261.
+for atime_owner_case in "dot|$atime_root/./owned" "dotdot|$atime_root/other/../owned"; do
+	atime_owner_label=${atime_owner_case%%|*}
+	atime_owner_path=${atime_owner_case#*|}
+	printf 'd %s - - - abcmBCM:12h\nX %s/owned/keep\n' "$atime_owner_path" "$atime_root" > "$cfg/atime.conf"
+	for atime_ver in 261 262; do
+		rm -f "$cfg/atime.unshare" "$cfg/atime.proc" "$cfg/atime.out" "$cfg/atime.err"
+		status=0
+		PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+			MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION="systemd $atime_ver" \
+			FIND_SHIM_PROC_LOG=$cfg/atime.proc CAT_SHIM_OUT=/dev/null \
+			FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
+			sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+		if [ "$atime_ver" = 261 ]; then
+			if [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ ! -s "$cfg/atime.unshare" ] ||
+				[ -e "$cfg/atime.proc" ] || ! grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+				echo "FAIL: noncanonical owner ($atime_owner_label) with unaged X must refuse before walking on systemd 261"
+				fail=1
+			fi
+		elif [ "$status" -ne 1 ] || [ -s "$cfg/atime.out" ] || [ -e "$cfg/atime.unshare" ] ||
+			! grep -Fq 'cleanup root has a . or .. component' "$cfg/atime.err" ||
+			grep -Fq 'cannot preserve directory access time' "$cfg/atime.err"; then
+			echo "FAIL: noncanonical owner ($atime_owner_label) with unaged X must skip unshare on systemd 262"
+			fail=1
+		fi
+	done
+done
 # Unrelated unaged X outside the owning d and boot-only d! rules must not trigger inheritance or atime.
 printf 'd %s/owned - - - abcmBCM:12h\nX %s/other\nd! %s/other - - - 12h\n' "$atime_root" "$atime_root" "$atime_root" > "$cfg/atime.conf"
 rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
