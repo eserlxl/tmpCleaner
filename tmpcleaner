@@ -2479,57 +2479,61 @@ timespan_awk='
 		return 1
 	}'
 
-# Print one configuration file followed by a newline, applying the age
-# override and the source markers. dropins calls it for each drop-in.
+# Print one configuration file, terminating an unterminated final record
+# without turning an EOF bare CR into CRLF, and applying the age override and
+# source markers. dropins calls it for each drop-in.
 emit_config_file() {
-	if [ "${TMPCLEANER_AGE+x}" ] || [ -n "$with_sources" ]; then
-		# Keep quoted paths with spaces and partially quoted durations such as mM:"1h 30m"
-		# together in fields 2 and 6.
-		AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$1 WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
-			CLEAN_SOURCES=$clean_sources ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk$timespan_awk"'
-		function unclosed(field) {
-			return field != "" && field !~ word_re
-		}
-		function age_skipped() {
-			print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " masked($0) > "/dev/stderr"
-		}
-		BEGIN {
-			word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
-			word_re = "^" word "$"
-			FPAT = word "[^ \t]*|[^ \t]+"
-			source = masked(ENVIRON["CFG_SOURCE"])
-			keep_sources = ENVIRON["KEEP_SOURCES"]
-			clean_sources = ENVIRON["CLEAN_SOURCES"]
-			if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
-		}
-		{ action = decode_action($0) }
-		keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
-		# One line per rule that may clean, in rules-raw order, names the --check cleanup rule.
-		clean_sources != "" && action ~ /^[dDevqQCrRxX]/ { print source >> clean_sources }
-		ENVIRON["AGE"] == "" { printf "%s%s", $0, RT; next }
-		{
-			sub(/\015$/, "")
-		}
-		action !~ /^[dD][-!=~^+$?]*$/ { print; next }
-		unclosed($2) || unclosed($6) { age_skipped(); print; next }
-		{
-			age = rule_age($6)
-			if (age != "") {
-				# Keep "~" (spares the immediate entries of a directory) and age-by letters.
-				match(age, /^~?([abcmABCM]+:)?/)
-				prefix = substr(age, 1, RLENGTH)
-				if (finite_timespan(substr(age, RLENGTH + 1))) {
-					# A path with blanks outside one whole quoted field keeps its configured age.
-					if ($2 ~ /[ \t]/ && $2 !~ /^("[^"]*"|\047[^\047]*\047)$/) age_skipped()
-					else $6 = prefix ENVIRON["AGE"]
-				}
+	# Keep quoted paths with spaces and partially quoted durations such as mM:"1h 30m"
+	# together in fields 2 and 6.
+	AGE=${TMPCLEANER_AGE:-} CFG_SOURCE=$1 WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources \
+		CLEAN_SOURCES=$clean_sources ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk$timespan_awk"'
+	function unclosed(field) {
+		return field != "" && field !~ word_re
+	}
+	function age_skipped() {
+		print ENVIRON["WARN_TAG"] "tmpcleaner: age override skipped for: " masked($0) > "/dev/stderr"
+	}
+	function emit_record(text, rt) {
+		if (rt == "\n") printf "%s\n", text
+		else if (text ~ /\015$/) printf "%s\015\n", text
+		else printf "%s\n", text
+	}
+	BEGIN {
+		word = "([^ \t\"\047\\\\]|\\\\.|\"([^\"\\\\]|\\\\.)*\"|\047([^\047\\\\]|\\\\.)*\047)+"
+		word_re = "^" word "$"
+		FPAT = word "[^ \t]*|[^ \t]+"
+		source = masked(ENVIRON["CFG_SOURCE"])
+		keep_sources = ENVIRON["KEEP_SOURCES"]
+		clean_sources = ENVIRON["CLEAN_SOURCES"]
+		need_action = (keep_sources != "" || clean_sources != "" || ENVIRON["AGE"] != "")
+		if (ENVIRON["WITH_SOURCES"] != "" && keep_sources == "") print "# source: " source
+	}
+	{
+		raw = $0
+		if (RT == "\n") sub(/\015$/, "")
+		if (need_action) action = decode_action($0)
+	}
+	keep_sources != "" && action ~ /^[xX]/ { print source >> keep_sources }
+	# One line per rule that may clean, in rules-raw order, names the --check cleanup rule.
+	clean_sources != "" && action ~ /^[dDevqQCrRxX]/ { print source >> clean_sources }
+	ENVIRON["AGE"] == "" { emit_record(raw, RT); next }
+	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record(raw, RT); next }
+	unclosed($2) || unclosed($6) { age_skipped(); emit_record(raw, RT); next }
+	{
+		age = rule_age($6)
+		rewritten = 0
+		if (age != "") {
+			# Keep "~" (spares the immediate entries of a directory) and age-by letters.
+			match(age, /^~?([abcmABCM]+:)?/)
+			prefix = substr(age, 1, RLENGTH)
+			if (finite_timespan(substr(age, RLENGTH + 1))) {
+				# A path with blanks outside one whole quoted field keeps its configured age.
+				if ($2 ~ /[ \t]/ && $2 !~ /^("[^"]*"|\047[^\047]*\047)$/) age_skipped()
+				else { $6 = prefix ENVIRON["AGE"]; rewritten = 1 }
 			}
-			print
-		}' < "$1" || return 1
-	else
-		cat < "$1" || return 1
-	fi
-	echo
+		}
+		emit_record(rewritten ? $0 : raw, RT)
+	}' < "$1" || return 1
 }
 
 configured_rules() {

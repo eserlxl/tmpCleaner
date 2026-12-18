@@ -9920,6 +9920,89 @@ for control_override in age pressure age-quoted; do
 		fail=1
 	fi
 done
+# Raw CR before CRLF (\r\r\n) and unterminated EOF bare CR must be refused identically
+# with and without age overrides, pressure mode, or source attribution.
+for cr_case in x-double-cr d-double-cr d-space-double-cr eof-x-cr eof-d-cr eof-bare-cr; do
+	case "$cr_case" in
+		x-double-cr)
+			printf 'd %s - - - amM:12h\nx %s/bad\r\r\n' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown="x $filter_root/bad?" ;;
+		d-double-cr)
+			printf 'd %s - - - amM:12h\r\r\n' "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown="d $filter_root - - - amM:12h?" ;;
+		d-space-double-cr)
+			printf 'd %s - - - amM:12h \r\r\n' "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown="d $filter_root - - - amM:12h ?" ;;
+		eof-x-cr)
+			printf 'd %s - - - amM:12h\nx %s/eofcr\r' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown="x $filter_root/eofcr?" ;;
+		eof-d-cr)
+			printf 'd %s - - - amM:12h\r' "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown="d $filter_root - - - amM:12h?" ;;
+		eof-bare-cr)
+			printf 'd %s - - - amM:12h\n\r' "$filter_root" > "$cfg/root-filter.conf"
+			cr_shown='?' ;;
+	esac
+	for cr_override in plain age pressure sources check-config check-config-age; do
+		status=0
+		case "$cr_override" in
+			plain)
+				CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+			age)
+				TMPCLEANER_AGE=6h CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+			pressure)
+				TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=6h CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+			sources)
+				CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+			check-config)
+				CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --check-config > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+			check-config-age)
+				TMPCLEANER_AGE=6h CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/control.clean TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" --check-config > "$cfg/control.out" 2> "$cfg/control.err" || status=$? ;;
+		esac
+		if [ "$status" -ne 1 ] || [ -s "$cfg/control.out" ] || [ -e "$cfg/control.clean" ] ||
+			! grep -Fxq "tmpcleaner: cannot safely interpret rule with in-use protection: raw CR, FF or VT in rule: $cr_shown" "$cfg/control.err" ||
+			[ -n "$(tr -d '\n' < "$cfg/control.err" | LC_ALL=C tr -dc '\001-\037\177')" ] ||
+			[ ! -e "$filter_root/keep/old" ]; then
+			echo "FAIL: raw CR before CRLF or at EOF must stop $cr_override with masked refusal ($cr_case)"
+			fail=1
+		fi
+	done
+done
+# Valid LF and CRLF files (with or without a trailing newline) keep rules separated from drop-ins.
+mkdir -p "$cfg/root-filter.conf.d"
+printf 'x %s/keep' "$filter_root" > "$cfg/root-filter.conf.d/10-keep.conf"
+for eol_case in lf-no-nl crlf-nl crlf-then-lf-no-nl; do
+	case "$eol_case" in
+		lf-no-nl) printf 'd %s - - - amM:12h' "$filter_root" > "$cfg/root-filter.conf" ;;
+		crlf-nl) printf 'd %s - - - amM:12h\r\n' "$filter_root" > "$cfg/root-filter.conf" ;;
+		crlf-then-lf-no-nl) printf '# header\r\nd %s - - - amM:12h' "$filter_root" > "$cfg/root-filter.conf" ;;
+	esac
+	for eol_mode in plain age; do
+		status=0
+		if [ "$eol_mode" = age ]; then
+			want_d="d $filter_root - - - amM:6h"
+			TMPCLEANER_AGE=6h TMPCLEANER_CONF=$cfg/root-filter.conf \
+				sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$?
+		else
+			want_d="d $filter_root - - - amM:12h"
+			TMPCLEANER_CONF=$cfg/root-filter.conf \
+				sh "$here/tmpcleaner" --print-rules > "$cfg/control.out" 2> "$cfg/control.err" || status=$?
+		fi
+		if [ "$status" -ne 0 ] || [ -s "$cfg/control.err" ] ||
+			! grep -Fxq "$want_d" "$cfg/control.out" ||
+			! grep -Fxq "x $filter_root/keep" "$cfg/control.out"; then
+			echo "FAIL: valid LF/CRLF config without or with trailing newline must keep drop-in rules separated ($eol_case, $eol_mode)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$cfg/root-filter.conf.d"
 rm -rf "$filter_root"
 # Every rule that can clean a protected root is suppressed, including X.
 filter_root=$(mktemp -d "$dir/root-filter.XXXXXX")
@@ -11234,7 +11317,7 @@ done
 printf 'x %s/dup - - - abcmBCM:1h\nx %s/dup - - - abcmBCM:2h\n' \
 	"$field_root" "$field_root" > "$cfg/field.conf.d/50-bad.conf"
 for field_pri in 28 29; do
-	field_notice=$(printf '<%s><stdin>:4: Duplicate line for path "%s/dup", ignoring.\n<27>Failed to open directory "%s/secret": Permission denied' \
+	field_notice=$(printf '<%s><stdin>:3: Duplicate line for path "%s/dup", ignoring.\n<27>Failed to open directory "%s/secret": Permission denied' \
 		"$field_pri" "$field_root" "$field_root")
 	status=0
 	TMPFILES_SHIM_255_PROBE=$cfg/field.probe KEEP_SHIM_STATUS=73 KEEP_SHIM_ERR=$field_notice \
@@ -11246,14 +11329,14 @@ for field_pri in 28 29; do
 		fail=1
 	fi
 done
-field_mixed_err=$(printf '<29><stdin>:4: Duplicate line for path "%s/dup", ignoring.\n<27><stdin>:3: Invalid\033[2J rule' "$field_root")
+field_mixed_err=$(printf '<29><stdin>:3: Duplicate line for path "%s/dup", ignoring.\n<27><stdin>:2: Invalid\033[2J rule' "$field_root")
 for field_err_name in prefixed unprefixed mixed; do
 	case "$field_err_name" in
 		prefixed)
-			field_err='<27><stdin>:3: Invalid rule'
+			field_err='<27><stdin>:2: Invalid rule'
 			field_want_msg="tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:1h (Invalid rule)" ;;
 		unprefixed)
-			field_err='<stdin>:3: Invalid rule'
+			field_err='<stdin>:2: Invalid rule'
 			field_want_msg="tmpcleaner: cannot parse exclusion rule: x $field_root/dup - - - abcmBCM:1h" ;;
 		mixed)
 			field_err=$field_mixed_err

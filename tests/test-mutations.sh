@@ -452,6 +452,11 @@ top-name-tie-break	} else if (group[g] > group[best] || (group[g] == group[best]
 top-path-control-mask	if (ENVIRON["GROUP"] != "owner") shown = "under " masked(best)	if (ENVIRON["GROUP"] != "owner") shown = "under " best	FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes
 top-owner-control-mask	else shown = "owned by " masked(substr(best, 2))	else shown = "owned by " substr(best, 2)	FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH
 dot-root-prefix-precedence	parent = canonical_parent = resolved_leaf = ""	parent = canonical_parent = resolved_leaf = ""; if (path ~ /(^|\/)\.\.?($|\/)/) for (prefix in prefixes) if (under(lexical, prefix) || under(canonical, prefix)) return 0	FAIL: --check-config must refuse excluded dot-component roots before cleanup
+emit-config-eof-bare-cr	else if (text ~ /\015$/) printf "%s\015\n", text	else if (0) printf "%s\015\n", text	FAIL: raw CR before CRLF or at EOF must stop plain with masked refusal (eof-x-cr)
+emit-config-eof-newline	else printf "%s\n", text	else printf "%s", text	tmpcleaner: an exclusion rule failed to parse; nothing was removed
+emit-config-crlf-rt-guard	if (RT == "\n") sub(/\015$/, "")	sub(/\015$/, "")	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (eof-d-cr)
+emit-config-raw-passthrough	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record(raw, RT); next }	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record($0, RT); next }	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (x-double-cr)
+emit-config-embedded-cr-skip	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record(raw, RT); next }	action !~ /^[dD][-!=~^+$?]*$/ { emit_record(raw, RT); next }	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (d-space-double-cr)
 EOF
 }
 
