@@ -213,7 +213,7 @@ prefix-dot-component-refusal	case "$arg" in */./*|*/.|*/../*|*/..) ;; *) flag=--
 drop-in-name-refusal	.*|*/*|*"$nl"*) ;;	dropin-name-disabled) ;;	FAIL: --check-config must reject invalid --drop-in argument with exit 2 (--drop-in=.hidden.conf=/tmp/x)
 standalone-extra-arg-refusal	[ "$#" -eq 1 ] || { printf '%s\n' "${err_tag}tmpcleaner: $arg accepts no other arguments" >&2; exit 2; }	:	rc 1, want 2 and 'tmpcleaner: --print-expired-markers0 accepts no other arguments'
 exclude-from0-stdin-repeat	if [ "$from0_stdin" -gt 1 ]; then	if false; then	FAIL: TMPCLEANER_PREVIEW=1 with invalid CLI argument dup-from0 must exit 2 without notice, JSON, metrics, or cleanup
-metrics-path-newline-guard	/.prom|*/.prom|*"$nl"*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	metrics-path-disabled) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;	FAIL: an invalid metrics path must leave existing metrics untouched
+metrics-path-newline-guard	/.prom|*/.prom|*"$nl"*) return 1 ;;	metrics-path-disabled) return 1 ;;	FAIL: an invalid metrics path must leave existing metrics untouched
 env-value-nul-newline	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then	if printf '%s\n' "$2" | LC_ALL=C grep -Eq "$3"; then	FAIL: invalid scan age must stop before cleaning with the usual error status
 stat-error-prefixed-prog	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^stat: cannot statx? /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
 stat-error-non-statx	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^([^:]+\/)?stat: cannot statx /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
@@ -316,6 +316,7 @@ keep-rule-glob-escape-bs	if (c == "" || !index("[]*?\\", c)) break	if (c == "" |
 keep-rule-glob-unescaped-meta	} else if (index("[*?", c)) break	} else if (0) break	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
 keep-rule-escaped-literal	escaped = 1	escaped = 0	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
 cleanup-timeout-atime-walk	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -; atime_walk=	FAIL: TMPCLEANER_CLEANUP_TIMEOUT inside atime-walk must preserve exit 124 and readiness cleanup (timeout)
+status-metrics-syntax-guard	if metrics_path_ok "$status_metrics"; then	if [ -n "$status_metrics" ]; then	FAIL: --status must skip destination warnings for invalid TMPCLEANER_METRICS syntax
 EOF
 }
 

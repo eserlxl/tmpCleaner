@@ -701,15 +701,19 @@ if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
 	esac
 fi
 
-case "${TMPCLEANER_METRICS:-}" in
-	'') ;;
-	/?*.prom)
-		case "$TMPCLEANER_METRICS" in
-			/.prom|*/.prom|*"$nl"*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;
-		esac
-		;;
-	*) echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2; exit "$errstatus" ;;
-esac
+# metrics_path_ok PATH: return 0 when PATH is a non-empty absolute *.prom path
+# with a non-empty stem and no newlines.
+metrics_path_ok() {
+	case "$1" in
+		/.prom|*/.prom|*"$nl"*) return 1 ;;
+		/?*.prom) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+if [ -n "${TMPCLEANER_METRICS:-}" ] && ! metrics_path_ok "$TMPCLEANER_METRICS"; then
+	echo "${err_tag}tmpcleaner: invalid TMPCLEANER_METRICS (expected absolute *.prom path)" >&2
+	exit "$errstatus"
+fi
 # env_choice NAME EXPECTED VALUE CHOICE...: exit with "invalid NAME (EXPECTED)"
 # unless VALUE equals one of the CHOICEs, where '' stands for unset or empty.
 env_choice() {
@@ -3557,15 +3561,7 @@ EOF
 		fi
 	done
 	status_metrics=${status_val_TMPCLEANER_METRICS:-}
-	case "$status_metrics" in
-		/?*.prom)
-			case "$status_metrics" in
-				/.prom|*/.prom|*"$nl"*) status_metrics='' ;;
-			esac
-			;;
-		*) status_metrics='' ;;
-	esac
-	if [ -n "$status_metrics" ]; then
+	if metrics_path_ok "$status_metrics"; then
 		status_mdir=${status_metrics%/*}
 		status_mdir=${status_mdir:-/}
 		status_mlock=${status_metrics%.prom}.lck
