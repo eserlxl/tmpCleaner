@@ -1423,6 +1423,11 @@ tmp_age_rule() {
 	' "$1"
 }
 
+# Save LC_ALL (distinguishing unset from empty) and switch to C-locale byte order.
+set_c_locale() { saved_lc_all=${LC_ALL+x}:${LC_ALL-}; LC_ALL=C; }
+# Restore the LC_ALL state saved by set_c_locale().
+restore_locale() { case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac; }
+
 # Validate the $conf_d/*.conf drop-ins in byte order. With an argument, also
 # call "$1" "$dropin" for each accepted regular file, so the files that are
 # read are the files that were validated; a callback failure returns 1.
@@ -1437,16 +1442,12 @@ dropins() {
 			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf_d")" >&2
 			exit "$errstatus"
 		}
-		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
-		LC_ALL=C
+		set_c_locale
 		for dropin in "${conf_d%/}"/*.conf; do
 			[ -e "$dropin" ] || [ -L "$dropin" ] || continue
 			[ -d "$dropin" ] && continue
 			if [ -n "$dropins_named$dropins_append" ]; then
-				printf '%s\0%s\0' "${dropin##*/}" "$dropin" >> "$scratch/dropins-dir" || {
-					case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
-					exit "$errstatus"
-				}
+				printf '%s\0%s\0' "${dropin##*/}" "$dropin" >> "$scratch/dropins-dir" || exit "$errstatus"
 				continue
 			fi
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
@@ -1454,11 +1455,11 @@ dropins() {
 				exit "$errstatus"
 			}
 			[ $# -eq 0 ] || "$1" "$dropin" || {
-				case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+				restore_locale
 				return 1
 			}
 		done
-		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+		restore_locale
 	fi
 	[ -n "$dropins_named$dropins_append" ] || return 0
 	DROPINS_DIR=$scratch/dropins-dir DROPINS_NAMED=$dropins_named DROPINS_APPEND=$dropins_append LC_ALL=C gawk '
@@ -1510,12 +1511,11 @@ config_fingerprint() {
 	set -- "$conf"
 	if [ -d "$conf_d" ]; then
 		set -- "$@" "$conf_d"
-		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
-		LC_ALL=C
+		set_c_locale
 		for dropin in "${conf_d%/}"/*.conf; do
 			[ ! -d "$dropin" ] && [ -e "$dropin" ] && set -- "$@" "$dropin"
 		done
-		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+		restore_locale
 	fi
 	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null
 }
@@ -3536,8 +3536,7 @@ EOF
 		*) status_line config "$status_conf: not checked (--check-config needs systemd-tmpfiles 256 or newer)" ;;
 	esac
 	if [ -d "$status_conf_d" ] && [ -r "$status_conf_d" ] && [ -x "$status_conf_d" ]; then
-		saved_lc_all=${LC_ALL+x}:${LC_ALL-}
-		LC_ALL=C
+		set_c_locale
 		status_dropins=
 		for status_entry in "${status_conf_d%/}"/*.conf; do
 			[ -f "$status_entry" ] || continue
@@ -3553,7 +3552,7 @@ EOF
 				status_line warning "$status_entry is ignored; only *.conf drop-ins are read"
 			fi
 		done
-		case "$saved_lc_all" in :*) unset LC_ALL ;; *) LC_ALL=${saved_lc_all#*:} ;; esac
+		restore_locale
 	fi
 	for status_pending in "$status_conf.new" "$status_conf.pacnew"; do
 		if [ -f "$status_pending" ] || [ -L "$status_pending" ]; then
