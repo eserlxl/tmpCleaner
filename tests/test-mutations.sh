@@ -383,6 +383,20 @@ config-checksum-cksum	config_fingerprint > "$scratch/config-inventory" && LC_ALL
 config-checksum-fingerprint	config_fingerprint > "$scratch/config-inventory" && LC_ALL=C cksum < "$scratch/config-inventory"	config_fingerprint > "$scratch/config-inventory"; LC_ALL=C cksum < "$scratch/config-inventory"	FAIL: real run must refuse cleanup when config_fingerprint fails in config_checksum()
 config-before-check	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum) && false; then	FAIL: real run must refuse cleanup with failure="config" when config_before fails before rules() reads configuration
 config-before-preview-skip	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if ! config_before=$(config_checksum); then	FAIL: read-only mode must ignore cksum failures during preparation
+check-denials-nested-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "contains-mount") next	FAIL: --check must judge only paths unaffected by a partial preview (mounted)
+check-denials-contains-mount-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "nested") next	FAIL: --check must judge only paths unaffected by a partial preview (mount-parent)
+check-denials-sev6-filter	if (priority[1] % 8 == 6) next	if (priority[1] == 6) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-info)
+check-denials-sev6-warn-skip	if (priority[1] % 8 == 6) next	if (priority[1] % 8 > 3) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-unsafe)
+check-denials-noncanon-dotdot	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.($|\/)|\/\/|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-dotdot)
+check-denials-noncanon-dot	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.\.($|\/)|\/\/|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-dot)
+check-denials-noncanon-dot-end	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.\.?\/|\/\/|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-dotdot)
+check-denials-noncanon-dot-mid	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.\.?$|\/\/|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-dot)
+check-denials-noncanon-slash	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.\.?($|\/)|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-slash)
+check-denials-noncanon-trailing	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.\.?($|\/)|\/\//	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-trailing)
+check-denials-mounted-realpath	if (mount == "" || path !~ mount) denied[path] = 1	denied[path] = 1	FAIL: --check must judge only paths unaffected by a partial preview (mount-unrelated)
+check-denials-unexplained-73	if (uncertain || (length(targets) && !explained)) exit 1	if (uncertain) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (unexplained)
+check-denials-uncertain-exit	if (uncertain || (length(targets) && !explained)) exit 1	if (length(targets) && !explained) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (unsafe)
+check-denials-empty-targets	if (uncertain || (length(targets) && !explained)) exit 1	if (uncertain || !explained) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (mounted)
 EOF
 }
 
