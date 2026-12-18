@@ -451,6 +451,7 @@ top-count-rank-order	} else if (group[g] > group[best] || (group[g] == group[bes
 top-name-tie-break	} else if (group[g] > group[best] || (group[g] == group[best] && g < best)) best = g	} else if (group[g] > group[best] || (group[g] == group[best] && g > best)) best = g	FAIL: TMPCLEANER_TOP_DEPTH should form own groups for shallower paths and match TMPCLEANER_TOP_GROUP=path in --dry-run (TMPCLEANER_TOP=entries)
 top-path-control-mask	if (ENVIRON["GROUP"] != "owner") shown = "under " masked(best)	if (ENVIRON["GROUP"] != "owner") shown = "under " best	FAIL: preview should list top-level /tmp entries in descending count order and mask control bytes
 top-owner-control-mask	else shown = "owned by " masked(substr(best, 2))	else shown = "owned by " substr(best, 2)	FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH
+dot-root-prefix-precedence	parent = canonical_parent = resolved_leaf = ""	parent = canonical_parent = resolved_leaf = ""; if (path ~ /(^|\/)\.\.?($|\/)/) for (prefix in prefixes) if (under(lexical, prefix) || under(canonical, prefix)) return 0	FAIL: --check-config must refuse excluded dot-component roots before cleanup
 EOF
 }
 

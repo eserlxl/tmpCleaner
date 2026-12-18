@@ -7071,7 +7071,7 @@ for alias_root in "$check_root/keep/." "$check_root/fake/../keep" "$check_root//
 		fail=1
 	fi
 	if [ "$alias_error" = 'cleanup root has a . or .. component' ]; then
-		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check0 preview; do
+		for alias_mode in real --dry-run --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check-config --check0 preview; do
 			expected_status=1
 			alias_preview=
 			case "$alias_mode" in
@@ -7112,6 +7112,109 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $check_root/keep/old" ] ||
 	echo 'FAIL: an excluded alias root must retain a meaningful check verdict'
 	fail=1
 fi
+# Excluded symlink-alias roots stay accepted in --check-config and --print-rules,
+# while excluded or protected . and .. cleanup roots must still be refused before cleanup.
+for alias_type in d X; do
+	printf '%s %s/alias - - - amM:12h\n' "$alias_type" "$check_root" > "$cfg/check-roots.conf"
+	status=0
+	TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check-config "--exclude-prefix=$check_root/keep" \
+		> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/check-roots.out" ] || [ -s "$cfg/check-roots.err" ]; then
+		echo "FAIL: --check-config must continue to accept an excluded $alias_type symlink-alias root"
+		fail=1
+	fi
+	status=0
+	check_rules=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$check_root/keep" \
+		2> "$cfg/check-roots.err") || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/check-roots.err" ] ||
+		printf '%s\n' "$check_rules" | grep -Fq "$alias_type $check_root/alias" ||
+		! printf '%s\n' "$check_rules" | grep -Fq "x \"$check_root/keep\"" ||
+		{ [ "$alias_type" = X ] && ! printf '%s\n' "$check_rules" | grep -Fxq "x $check_root/alias"; }; then
+		echo "FAIL: --print-rules must continue to suppress an excluded $alias_type symlink-alias root"
+		fail=1
+	fi
+done
+mkdir "$check_root/dot-keep"
+printf 'retained\n' > "$check_root/dot-keep/old"
+old "$check_root/dot-keep/old" "$check_root/dot-keep"
+printf '%s\0' "$check_root/dot-keep" > "$cfg/check-roots.from0"
+for dot_rule in \
+	"d $check_root/dot-keep/. - - - amM:12h" \
+	"d $check_root/fake/../dot-keep - - - amM:12h" \
+	"X $check_root/dot-keep/. - - - amM:12h" \
+	"X $check_root/fake/../dot-keep - - - amM:12h" \
+	"X $check_root/dot-keep/." \
+	"X $check_root/fake/../dot-keep"; do
+	printf '%s\n' "$dot_rule" > "$cfg/check-roots.conf"
+	for dot_mode in --check-config --print-rules; do
+		rm -f "$cfg/check-roots.clean"
+		status=0
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean TMPCLEANER_CONF=$cfg/check-roots.conf \
+			sh "$here/tmpcleaner" "$dot_mode" "--exclude-prefix=$check_root/dot-keep" \
+			> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+		if [ "$status" -ne 1 ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+			! grep -Fq 'cleanup root has a . or .. component' "$cfg/check-roots.err" ||
+			[ ! -e "$check_root/dot-keep/old" ]; then
+			echo "FAIL: $dot_mode must refuse excluded dot-component roots before cleanup ($dot_rule, exclude-prefix)"
+			fail=1
+		fi
+	done
+done
+for dot_prot in exclude-prefix exclude-from0 marker in-use; do
+	dot_pid=
+	dot_arg=
+	dot_modes='--check-config --print-rules real --check'
+	case "$dot_prot" in
+		exclude-prefix)
+			dot_arg="--exclude-prefix=$check_root/dot-keep"
+			dot_modes='--dry-run real --check --check0 --check-config-unselected' ;;
+		exclude-from0)
+			dot_arg="--exclude-from0=$cfg/check-roots.from0" ;;
+		marker)
+			: > "$check_root/dot-keep/.tmpcleaner-keep"
+			dot_modes='--print-rules real --check' ;;
+		in-use)
+			dot_modes='--print-rules real --check'
+			(cd "$check_root/dot-keep" && exec sleep infinity) & dot_pid=$!
+			pids="$pids $dot_pid"
+			waited=0
+			while [ "$(readlink "/proc/$dot_pid/cwd" 2>/dev/null || :)" != "$check_root/dot-keep" ] && [ "$waited" -lt 100 ]; do
+				waited=$((waited + 1)); sleep 0.1
+			done ;;
+	esac
+	for dot_rule in \
+		"d $check_root/fake/../dot-keep - - - amM:12h" \
+		"X $check_root/dot-keep/. - - - amM:12h" \
+		"X $check_root/fake/../dot-keep"; do
+		printf '%s\n' "$dot_rule" > "$cfg/check-roots.conf"
+		for dot_mode in $dot_modes; do
+			expected_status=1
+			case "$dot_mode" in
+				real) set -- ;;
+				--check) set -- --check "$check_root/dot-keep/old"; expected_status=2 ;;
+				--check0) set -- --check0; expected_status=2 ;;
+				--check-config-unselected) set -- --check-config "--prefix=$check_root/keep" ;;
+				*) set -- "$dot_mode" ;;
+			esac
+			[ -z "$dot_arg" ] || set -- "$@" "$dot_arg"
+			rm -f "$cfg/check-roots.clean"
+			status=0
+			printf '%s\0' "$check_root/dot-keep/old" |
+				FIND_SHIM_ROOT=$check_root CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
+				TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" "$@" \
+				> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
+			if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
+				! grep -Fq 'cleanup root has a . or .. component' "$cfg/check-roots.err" ||
+				[ ! -e "$check_root/dot-keep/old" ]; then
+				echo "FAIL: $dot_mode must refuse excluded dot-component roots before cleanup ($dot_rule, $dot_prot)"
+				fail=1
+			fi
+		done
+	done
+	rm -f "$check_root/dot-keep/.tmpcleaner-keep"
+	[ -z "$dot_pid" ] || { kill "$dot_pid"; wait "$dot_pid" 2>/dev/null || :; forget_pid "$dot_pid"; }
+done
+rm -rf "$check_root/dot-keep" "$cfg/check-roots.from0" "$cfg/check-roots.clean"
 printf 'd %s/keep - - - amM:12h\n' "$check_root" > "$cfg/check-roots.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" --check "$check_root/keep/old" \

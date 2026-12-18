@@ -2900,9 +2900,9 @@ filter_rules() {
 					if (under(canonical_parent, mount)) refuse("cleanup root crosses a nested /tmp mount")
 				resolved_leaf = canonical_parent substr(lexical, length(parent) + 1)
 			}
+			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			for (prefix in prefixes)
 				if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0
-			if (path ~ /(^|\/)\.\.?($|\/)/) refuse("cleanup root has a . or .. component")
 			state = ""
 			if (leaf_mode == "x-link") state = "symlink"
 			else if (must_exist || (leaf_mode == "x-final" && lexical != canonical)) state = path_kind(path, 0)
