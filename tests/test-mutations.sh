@@ -406,6 +406,15 @@ check-missing-unsearchable	if [ -d "$1" ] && [ ! -x "$1" ]; then	if false; then	
 check-missing-dir-only	if [ -d "$1" ] && [ ! -x "$1" ]; then	if [ ! -x "$1" ]; then	FAIL: --check through a regular file should report the path as missing
 check-nested-mount-ancestors	while (cur != "" && cur != "/tmp") {	if (cur != "" && cur != "/tmp") {	FAIL: --check must treat nested mount target as kept without foreign walk
 check-nested-mount-outermost	if (cur in is_mount) best = cur	if (cur in is_mount) return cur	FAIL: --check must treat nested mount target as kept without foreign walk
+snapshot-root-missing-eacces	1:*': No such file or directory'|1:*': Not a directory') return 0 ;;	1:*) return 0 ;;	FAIL: losing search permission above a d snapshot root must withhold removals and preserve status 0
+snapshot-root-missing-enoent	1:*': No such file or directory'|1:*': Not a directory') return 0 ;;	1:*': Not a directory') return 0 ;;	FAIL: repeated prefixes must walk and account for only the selected roots when a sibling file disappears
+snapshot-parent-root-mismatch	if (r1 != r2) exit 2	if (0) exit 2	FAIL: malformed root-map comparison (root-mismatch, status 0) must report snapshot comparison failure and preserve backend status
+snapshot-parent-before-outside	if (p1 != p2 || s1 == "outside" || s2 == "outside" ||	if (p1 != p2 || s2 == "outside" ||	FAIL: parent_mappings_unchanged() must reject before-outside even when resolved parents match
+snapshot-parent-after-outside	if (p1 != p2 || s1 == "outside" || s2 == "outside" ||	if (p1 != p2 || s1 == "outside" ||	FAIL: parent_mappings_unchanged() must reject after-outside even when resolved parents match
+snapshot-parent-empty	((s1 == "ok" || s2 == "ok") && (p1 == "" || p2 == ""))) {	0) {	FAIL: parent_mappings_unchanged() must reject empty-parent even when resolved parents match
+snapshot-parent-trailing-record	if (!changed && (getline s2 < after) != 0) exit 2	if (0) exit 2	FAIL: final symlink standalone x target must remain harmless even when its target is inaccessible
+snapshot-outside-tmp-skip	case "$resolved" in	case /tmp in	FAIL: redirecting a parent symlink outside /tmp (status 0) must skip walking outside and withhold counts
+preview-snapshot-removable0-complete	if [ "$1" = --print-removable0 ] && [ "$walk_state" != complete ]; then	if false; then	FAIL: --print-removable0 must withhold all records when the walk before the preview is incomplete
 EOF
 }
 
