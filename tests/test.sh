@@ -3480,29 +3480,98 @@ printf '%s\n' "$rules" | grep -Fxq "x \"$dir/quoted dir\"" || {
 }
 # Use separate old files so each spelling has to protect its own directory.
 import_root=$dir/import
-mkdir -p "$import_root/escaped dir" "$import_root/project"
-old "$import_root/escaped dir/file" "$import_root/project/file" "$import_root/stale"
+import_rel=${import_root#/tmp}
+mkdir -p "$import_root/escaped dir" "$import_root/project" \
+	"$import_root/octal dir" "$import_root/u4 dir" "$import_root/u8 dir" \
+	"$import_root/space dir" "$import_root/sq dir" "$import_root/qmix dir" \
+	"$import_root/sqmix dir" "$import_root/indented dir"
+old "$import_root/escaped dir/file" "$import_root/project/file" \
+	"$import_root/octal dir/file" "$import_root/u4 dir/file" "$import_root/u8 dir/file" \
+	"$import_root/space dir/file" "$import_root/sq dir/file" "$import_root/qmix dir/file" \
+	"$import_root/sqmix dir/file" "$import_root/indented dir/file" \
+	"$import_root/stale" "$import_root/not-imported"
 printf 'd %s - - - amM:12h\n' "$import_root" > "$cfg/import.conf"
-escaped_rule=$(printf 'x "/tm\\x70%s/escaped dir" - - - -' "${import_root#/tmp}")
-escaped_rules=$(printf '%s\n' 'x "/tm\x70/project"' "$escaped_rule")
+escaped_rules=$(printf '%s\n' \
+	'x "/tm\x70/project"' \
+	"x \"/tm\\x70$import_rel/escaped dir\" - - - -" \
+	"x \"/tm\\160$import_rel/octal dir\" - - - -" \
+	"x \"/tm\\u0070$import_rel/u4 dir\" - - - -" \
+	"x \"/tm\\U00000070$import_rel/u8 dir\" - - - -" \
+	"x /tm\\x70$import_rel/space\\sdir - - - -" \
+	"x '/tm\\160$import_rel/sq dir' - - - -" \
+	"x \"/tm\"'p'\"$import_rel/qmix dir\" - - - -" \
+	"x '/tm'\"p\"'$import_rel/sqmix dir' - - - -" \
+	"  x \"/tm\\x70$import_rel/indented dir\" - - - -" \
+	'x "/tmp/\u012f"')
 import_expected=$(printf '%s\n' "$escaped_rules" 'x %T/project')
-printf '%s\n' "$import_expected" 'x /tmp' 'x "/tmp/\x2f"' 'x "/tm\x70/\056./other"' 'x /var/tmp/other' > "$cfg/import.cat"
-import_rules=$(TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" --print-rules)
-if [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$import_expected" ]; then
+printf '%s\n' \
+	"$import_expected" \
+	'x /tmp' \
+	'x "/tmp/\x2f"' \
+	'x "/tmp/\057"' \
+	'x "/tmp/\u002f"' \
+	'x "/tmp/\U0000002f"' \
+	'x "/tm\x70/\056./other"' \
+	"x '/tm\\160/\\056./sq-other'" \
+	'x /tmp/\056. - - - -' \
+	"x '/tm\\160/../../..$import_root/not-imported'" \
+	'x "/tmp/a\" /../.."' \
+	"x '/tmp/a\\' /../..'" \
+	'x /tmp\s/space-prefix' \
+	'x "/tm\x00p/nul-hex"' \
+	'x "/tm\000p/nul-oct"' \
+	'x "/tm\u0000p/nul-u4"' \
+	'x "/tm\U00000000p/nul-u8"' \
+	'x "/tm\u0170/nonascii-p"' \
+	'x "/\U00000174mp/nonascii-t"' \
+	'x "/tm\u0080p/nonascii-drop"' \
+	'x "/tm\x80p/nonascii-hex"' \
+	'x "/tm\200p/nonascii-oct"' \
+	'x "/tm\p/unk-p"' \
+	'x "/tmp\z/unk-z"' \
+	'x /tmp\' \
+	'x "/tmp - - - -' \
+	"x '/tmp - - - -" \
+	'x /var/tmp/other' > "$cfg/import.cat"
+status=0
+import_rules=$(TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" --print-rules) || status=$?
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$import_expected" ]; then
 	echo 'FAIL: --print-rules should import escaped and %T exclusions verbatim only below /tmp'
 	fail=1
 fi
-import_rules=$(env -u TMPDIR -u TMP TEMP=/ CAT_SHIM_OUT="$cfg/import.cat" TMPCLEANER_CONF="$cfg/import.conf" sh "$here/tmpcleaner" --print-rules)
-if [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$escaped_rules" ]; then
+status=0
+import_rules=$(env -u TMPDIR -u TMP TEMP=/ CAT_SHIM_OUT="$cfg/import.cat" TMPCLEANER_CONF="$cfg/import.conf" sh "$here/tmpcleaner" --print-rules) || status=$?
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$import_rules" | grep -Fxf "$cfg/import.cat")" != "$escaped_rules" ]; then
 	echo 'FAIL: --print-rules should skip %T/project when the temporary directory is outside /tmp'
 	fail=1
 fi
 if ! TMPDIR=$import_root CAT_SHIM_OUT=$cfg/import.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" ||
-	[ ! -f "$import_root/escaped dir/file" ] || [ ! -f "$import_root/project/file" ] || [ -e "$import_root/stale" ]; then
+	[ -e "$import_root/stale" ] || [ -e "$import_root/not-imported" ] ||
+	[ ! -f "$import_root/escaped dir/file" ] || [ ! -f "$import_root/project/file" ] ||
+	[ ! -f "$import_root/octal dir/file" ] || [ ! -f "$import_root/u4 dir/file" ] ||
+	[ ! -f "$import_root/u8 dir/file" ] || [ ! -f "$import_root/space dir/file" ] ||
+	[ ! -f "$import_root/sq dir/file" ] || [ ! -f "$import_root/qmix dir/file" ] ||
+	[ ! -f "$import_root/sqmix dir/file" ] || [ ! -f "$import_root/indented dir/file" ]; then
 	echo 'FAIL: imported escaped and %T exclusions should keep their files while a stale sibling is cleaned'
 	fail=1
 fi
-rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat"
+for import_bad in \
+	'x "/tmp/unclosed' \
+	"x '/tmp/unclosed" \
+	'x /tmp/\z' \
+	'x /tmp/trail\' \
+	'x "/tmp/\x00"' \
+	'x "/tmp/\000"'; do
+	printf '%s\n' "$import_bad" > "$cfg/import-bad.cat"
+	status=0
+	CAT_SHIM_OUT=$cfg/import-bad.cat TMPCLEANER_CONF=$cfg/import.conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/import-bad.err" || status=$?
+	if [ "$status" -ne 1 ] || ! grep -Fq "tmpcleaner: cannot parse exclusion rule: $import_bad (" "$cfg/import-bad.err" ||
+		! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/import-bad.err"; then
+		echo "FAIL: --print-rules must reject malformed imported /tmp exclusion ($import_bad)"
+		fail=1
+	fi
+done
+rm -rf "$import_root" "$cfg/import.conf" "$cfg/import.cat" "$cfg/import-bad.cat" "$cfg/import-bad.err"
 # A failed %T lookup names its cause once, and filter_rules adds no END diagnostics
 # computed from the rules it had not read yet.
 spec_fail_bin=$cfg/spec-fail-bin
@@ -3734,7 +3803,8 @@ act_import_root=$dir/import-actions
 act_pkg_root=$cfg/import-actions-root
 act_pkg1=$act_pkg_root/usr/lib/tmpfiles.d/50-mod.conf
 act_pkg2=$act_pkg_root/usr/lib/tmpfiles.d/60-quoted.conf
-mkdir -p "$act_import_root/conf dir" "$act_import_root/quoted dir" "$cfg/import-actions.conf.d" "${act_pkg1%/*}"
+mkdir -p "$act_import_root/conf dir" "$act_import_root/quoted dir" "$act_import_root/sq dir" \
+	"$cfg/import-actions.conf.d" "${act_pkg1%/*}"
 printf 'd %s - - - amM:12h\n"x" "%s/conf dir"\n' "$act_import_root" "$act_import_root" > "$cfg/import-actions.conf"
 printf "'x=' %s/dropin\\n" "$act_import_root" > "$cfg/import-actions.conf.d/50-dropin.conf"
 printf '%s\n' \
@@ -3746,18 +3816,45 @@ printf '%s\n' \
 	"x=- $act_import_root/combo" \
 	"x\$ $act_import_root/bad-dollar" \
 	"x-- $act_import_root/bad-dup" \
-	"\"x $act_import_root/bad-unclosed" > "$act_pkg1"
+	"\"x $act_import_root/bad-unclosed" \
+	"'x $act_import_root/bad-squoted-unclosed" \
+	"x\\s $act_import_root/bad-space" \
+	"x\\z $act_import_root/bad-unk" \
+	"\\zx $act_import_root/bad-unk-lead" \
+	"x\\x00 $act_import_root/bad-nul-hex" \
+	"\\x00x $act_import_root/bad-nul-hex-lead" \
+	"x\\000 $act_import_root/bad-nul-oct" \
+	"\\000x $act_import_root/bad-nul-oct-lead" \
+	"\\u0000x $act_import_root/bad-nul-u4" \
+	"\\U00000000x $act_import_root/bad-nul-u8" \
+	"\\u0178 $act_import_root/bad-u178" \
+	"\\U00000178 $act_import_root/bad-U178" \
+	"\\u0080x $act_import_root/bad-u80x" \
+	"\\x80x $act_import_root/bad-x80x" \
+	"\\200x $act_import_root/bad-o200x" \
+	"x\\400 $act_import_root/bad-oct-over" \
+	"x\\401 $act_import_root/bad-oct-over-nz" \
+	'x\' > "$act_pkg1"
 printf '%s\n' \
 	"\"x\" $act_import_root/dquoted" \
 	"'x' $act_import_root/squoted" \
 	"\"x=\" \"$act_import_root/quoted dir\"" \
 	"\\x78 $act_import_root/hex" \
+	"\\170 $act_import_root/octal" \
+	"\\u0078 $act_import_root/u4" \
+	"\\U00000078 $act_import_root/u8" \
+	"x '$act_import_root/sq dir'" \
+	"  \\170 $act_import_root/indented" \
 	"\"X\" $act_import_root/cap-x - - - amM:12h" > "$act_pkg2"
-for act_name in plain eq minus plus tilde combo dquoted squoted hex cap-x dropin stale bad-dollar bad-dup bad-unclosed 'conf dir/f' 'quoted dir/f'; do
+for act_name in plain eq minus plus tilde combo dquoted squoted hex octal u4 u8 indented cap-x dropin stale \
+	bad-dollar bad-dup bad-unclosed bad-squoted-unclosed bad-space bad-unk bad-unk-lead \
+	bad-nul-hex bad-nul-hex-lead bad-nul-oct bad-nul-oct-lead bad-nul-u4 bad-nul-u8 \
+	bad-u178 bad-U178 bad-u80x bad-x80x bad-o200x bad-oct-over bad-oct-over-nz \
+	'conf dir/f' 'quoted dir/f' 'sq dir/f'; do
 	printf 'aged\n' > "$act_import_root/$act_name"
 	old "$act_import_root/$act_name"
 done
-old "$act_import_root/conf dir" "$act_import_root/quoted dir"
+old "$act_import_root/conf dir" "$act_import_root/quoted dir" "$act_import_root/sq dir"
 status=0
 act_rules=$(CAT_SHIM_ROOT=$act_pkg_root TMPCLEANER_CONF=$cfg/import-actions.conf sh "$here/tmpcleaner" --print-rules --with-sources) || status=$?
 if [ "$status" -ne 0 ] ||
@@ -3767,7 +3864,13 @@ if [ "$status" -ne 0 ] ||
 	! printf '%s\n' "$act_rules" | grep -Fxq "\"x\" $act_import_root/dquoted" ||
 	! printf '%s\n' "$act_rules" | grep -Fxq "\"x=\" \"$act_import_root/quoted dir\"" ||
 	! printf '%s\n' "$act_rules" | grep -Fxq "\\x78 $act_import_root/hex" ||
-	printf '%s\n' "$act_rules" | grep -Eq 'bad-dollar|bad-dup|bad-unclosed'; then
+	! printf '%s\n' "$act_rules" | grep -Fxq "\\170 $act_import_root/octal" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "\\u0078 $act_import_root/u4" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "\\U00000078 $act_import_root/u8" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "x '$act_import_root/sq dir'" ||
+	! printf '%s\n' "$act_rules" | grep -Fxq "  \\170 $act_import_root/indented" ||
+	printf '%s\n' "$act_rules" | grep -Fq "$act_import_root/bad-" ||
+	printf '%s\n' "$act_rules" | grep -Fxq 'x\'; then
 	echo 'FAIL: --print-rules --with-sources should import valid modified and quoted distribution exclusions verbatim with sources and skip invalid ones'
 	fail=1
 fi
@@ -3784,6 +3887,11 @@ for act_case in \
 	"squoted|'x' $act_import_root/squoted|$act_pkg2" \
 	"quoted dir/f|\"x=\" \"$act_import_root/quoted dir\"|$act_pkg2" \
 	"hex|\\x78 $act_import_root/hex|$act_pkg2" \
+	"octal|\\170 $act_import_root/octal|$act_pkg2" \
+	"u4|\\u0078 $act_import_root/u4|$act_pkg2" \
+	"u8|\\U00000078 $act_import_root/u8|$act_pkg2" \
+	"sq dir/f|x '$act_import_root/sq dir'|$act_pkg2" \
+	"indented|  \\170 $act_import_root/indented|$act_pkg2" \
 	"cap-x|\"X\" $act_import_root/cap-x - - - amM:12h|$act_pkg2"; do
 	act_rel=${act_case%%|*}
 	act_rest=${act_case#*|}
@@ -3801,12 +3909,20 @@ done
 status=0
 CAT_SHIM_ROOT=$act_pkg_root TMPCLEANER_CONF=$cfg/import-actions.conf sh "$here/tmpcleaner" \
 	> "$cfg/import-actions.out" 2> "$cfg/import-actions.err" || status=$?
-if [ "$status" -ne 0 ] || [ -e "$act_import_root/stale" ] ||
-	[ -e "$act_import_root/bad-dollar" ] || [ -e "$act_import_root/bad-dup" ] || [ -e "$act_import_root/bad-unclosed" ]; then
+if [ "$status" -ne 0 ] || [ -e "$act_import_root/stale" ]; then
 	echo 'FAIL: cleanup with valid modified and quoted distribution exclusions must remove unexcluded aged files'
 	fail=1
 fi
-for act_kept in plain eq minus plus tilde combo dquoted squoted hex cap-x dropin 'conf dir/f' 'quoted dir/f'; do
+for act_bad in bad-dollar bad-dup bad-unclosed bad-squoted-unclosed bad-space bad-unk bad-unk-lead \
+	bad-nul-hex bad-nul-hex-lead bad-nul-oct bad-nul-oct-lead bad-nul-u4 bad-nul-u8 \
+	bad-u178 bad-U178 bad-u80x bad-x80x bad-o200x bad-oct-over bad-oct-over-nz; do
+	if [ -e "$act_import_root/$act_bad" ]; then
+		echo "FAIL: cleanup with valid modified and quoted distribution exclusions must remove unexcluded aged files ($act_bad)"
+		fail=1
+	fi
+done
+for act_kept in plain eq minus plus tilde combo dquoted squoted hex octal u4 u8 indented cap-x dropin \
+	'conf dir/f' 'quoted dir/f' 'sq dir/f'; do
 	if [ ! -f "$act_import_root/$act_kept" ]; then
 		echo "FAIL: valid modified or quoted distribution exclusion must protect $act_kept"
 		fail=1
@@ -21675,13 +21791,16 @@ rm -rf "$list_root"
 # Equivalent quoted, C-escaped and modified directory actions must produce
 # identical removal lists, counts, bytes, suggestions and age overrides as plain d.
 act_dir_root=$(mktemp -d "$dir/action-dir.XXXXXX")
-for act_variant in plain dquoted squoted hex dmod; do
+for act_variant in plain dquoted squoted hex octal u4 u8 dmod; do
 	act_sub=$act_dir_root/$act_variant
 	case "$act_variant" in
 		plain) act_tok='d' ;;
 		dquoted) act_tok='"d"' ;;
 		squoted) act_tok="'d'" ;;
 		hex) act_tok='\x64' ;;
+		octal) act_tok='\144' ;;
+		u4) act_tok='\u0064' ;;
+		u8) act_tok='\U00000064' ;;
 		dmod) act_tok='"d-"' ;;
 	esac
 	mkdir -p "$act_sub/gone-dir" "$act_sub/kept-dir"
@@ -21758,6 +21877,60 @@ for act_variant in plain dquoted squoted hex dmod; do
 	fi
 done
 rm -rf "$act_dir_root" "$cfg"/act-*
+# Malformed, zero-value, non-ASCII, and escaped-modifier action spellings must
+# follow decode_action() acceptance and rejection boundaries before exclusion probing.
+printf 'x\\\n' > "$cfg/act-bad.conf"
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/act-bad.conf sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/act-bad.err" || status=$?
+if [ "$status" -ne 1 ] || ! grep -Fq 'tmpcleaner: cannot safely interpret rule with in-use protection: x\' "$cfg/act-bad.err" ||
+	grep -Fq 'an exclusion rule failed to parse' "$cfg/act-bad.err"; then
+	echo 'FAIL: --dry-run must reject trailing backslash in action before exclusion probing'
+	fail=1
+fi
+for act_bad_rule in \
+	"x\\x00 $dir/act-bad" \
+	"x\\000 $dir/act-bad" \
+	"x\\u0000 $dir/act-bad" \
+	"x\\U00000000 $dir/act-bad" \
+	"x\\z $dir/act-bad" \
+	"\"x $dir/act-bad" \
+	"'x $dir/act-bad" \
+	"x\\400 $dir/act-bad" \
+	"x\\401 $dir/act-bad"; do
+	printf '%s\n' "$act_bad_rule" > "$cfg/act-bad.conf"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/act-bad.conf sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/act-bad.err" || status=$?
+	if [ "$status" -eq 0 ] || grep -Fq 'an exclusion rule failed to parse' "$cfg/act-bad.err"; then
+		echo "FAIL: --dry-run must reject malformed action spelling before exclusion probing ($act_bad_rule)"
+		fail=1
+	fi
+done
+printf 'x\\s %s/act-bad\n' "$dir" > "$cfg/act-bad.conf"
+status=0
+CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/act-bad.conf sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/act-bad.err" || status=$?
+if [ "$status" -ne 1 ] ||
+	! grep -Fq "tmpcleaner: cannot parse exclusion rule: x\\s $dir/act-bad (Unknown modifiers in command: x )" "$cfg/act-bad.err" ||
+	! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/act-bad.err"; then
+	echo 'FAIL: --dry-run must pass escaped-space action spelling to exclusion probing'
+	fail=1
+fi
+for act_esc_mod in "x\\t $dir/act-bad" "x\\\" $dir/act-bad" "x\\' $dir/act-bad" "x\\\\ $dir/act-bad"; do
+	printf '%s\n' "$act_esc_mod" > "$cfg/act-bad.conf"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/act-bad.conf sh "$here/tmpcleaner" --dry-run > /dev/null 2> "$cfg/act-bad.err" || status=$?
+	if [ "$status" -ne 1 ] || ! grep -Fxq 'tmpcleaner: an exclusion rule failed to parse; nothing was removed' "$cfg/act-bad.err"; then
+		echo "FAIL: --dry-run must pass C-escaped action spelling to exclusion probing ($act_esc_mod)"
+		fail=1
+	fi
+done
+printf '\\u0164 %s/act-nonascii - - - amM:12h\n' "$dir" > "$cfg/act-bad.conf"
+status=0
+act_nonascii_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_AGE=2h TMPCLEANER_CONF=$cfg/act-bad.conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/act-bad.err") || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$act_nonascii_out" | grep -Fxq "\\u0164 $dir/act-nonascii - - - amM:12h"; then
+	echo 'FAIL: TMPCLEANER_AGE must not decode non-ASCII action escapes by low byte'
+	fail=1
+fi
+rm -f "$cfg/act-bad.conf" "$cfg/act-bad.err"
 
 # A representable file keeps its own rule, even one byte past the former cutoff.
 deep_root=$dir/deep-cwd
