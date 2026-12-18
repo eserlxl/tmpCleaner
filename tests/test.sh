@@ -17232,6 +17232,8 @@ printf 'd %s - - - amM:12h\nx %s/kept-rule\n' "$timeout_root" "$timeout_root" > 
 cat > "$timeout_bin/timeout" <<SHIM
 #!/bin/sh
 [ -z "\${TIMEOUT_SHIM_LOG:-}" ] || printf '%s\n' "\$*" >> "\$TIMEOUT_SHIM_LOG"
+[ -z "\${TIMEOUT_SHIM_MOUNTINFO_LOG:-}" ] || [ -z "\${MOUNTINFO_SHIM_FILE:-}" ] ||
+	cat -- "\$MOUNTINFO_SHIM_FILE" >> "\$TIMEOUT_SHIM_MOUNTINFO_LOG"
 exec "$(command -v timeout)" "\$@"
 SHIM
 cat > "$timeout_bin/systemctl" <<'SHIM'
@@ -17370,6 +17372,126 @@ for timeout_setting in unset empty bounded; do
 		fail=1
 	fi
 done
+# TMPCLEANER_CLEANUP_TIMEOUT also wraps systemd-tmpfiles --clean inside prepare_walk()'s
+# private nodiratime mount namespace on directory-atime rules, preserving exit 124
+# and timeout logging while reporting exit 125 without a timeout diagnostic on setup failure.
+timeout_atime_bin=$(mktemp -d "$cfg/timeout-atime-bin.XXXXXX")
+timeout_atime_state=$(mktemp -d "$cfg/timeout-atime-state.XXXXXX")
+printf '%s 1 0:1 / /tmp rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/timeout-atime.relatime"
+printf '%s 1 0:1 / /tmp rw,nodiratime - tmpfs tmpfs rw\n' "$atime_mnt_id" > "$cfg/timeout-atime.nodiratime"
+printf 'd %s - - - A:12h\nx %s/kept-rule\n' "$timeout_root" "$timeout_root" > "$cfg/timeout-atime.conf"
+cat > "$timeout_atime_bin/mount" <<'SHIM'
+#!/bin/sh
+[ -z "${MOUNT_SHIM_LOG:-}" ] || printf '%s\n' "$*" >> "$MOUNT_SHIM_LOG"
+case "${MOUNT_SHIM_FAIL:-}" in
+	1) exit 1 ;;
+	noop) exit 0 ;;
+esac
+case "$*" in
+	*-in*"remount,bind,"*",nodiratime"*)
+		[ -n "${MOUNTINFO_SHIM_FILE:-}" ] && [ -n "${MOUNTINFO_NODIRATIME:-}" ] &&
+			cp -- "$MOUNTINFO_NODIRATIME" "$MOUNTINFO_SHIM_FILE" || exit 1
+		exit 0 ;;
+esac
+exit 1
+SHIM
+cat > "$timeout_atime_bin/unshare" <<'SHIM'
+#!/bin/sh
+[ "$1" = --mount ] && [ "$2" = --propagation ] && [ "$3" = private ] || exit 1
+shift 3
+[ -z "${UNSHARE_SHIM_LOG:-}" ] || printf '%s\n' "$*" >> "$UNSHARE_SHIM_LOG"
+if [ -n "${ATIME_READY_LOG:-}" ]; then
+	script_dir=${2%/*}
+	ready_count=0
+	for marker in "$script_dir"/atime-ready*; do
+		[ -e "$marker" ] || continue
+		ready_count=$((ready_count + 1))
+	done
+	printf '%s\n' "$ready_count" >> "$ATIME_READY_LOG"
+fi
+ns_mountinfo=$UNSHARE_SHIM_STATE/mountinfo.$$
+cp -- "$MOUNTINFO_SHIM_FILE" "$ns_mountinfo" || exit 1
+trap 'rm -f -- "$ns_mountinfo"' EXIT
+case " $* " in
+	*" systemd-tmpfiles --clean "*)
+		case "${UNSHARE_SHIM_CLEAN_MODE:-}" in
+			unshare-fail) exit 1 ;;
+			unshare-noop) exit 0 ;;
+			mount-fail)
+				rc=0
+				MOUNT_SHIM_FAIL=1 MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
+				exit "$rc" ;;
+			mount-noop)
+				rc=0
+				MOUNT_SHIM_FAIL=noop MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
+				exit "$rc" ;;
+		esac ;;
+esac
+rc=0
+MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
+exit "$rc"
+SHIM
+chmod +x "$timeout_atime_bin/mount" "$timeout_atime_bin/unshare"
+printf 'atime-timeout-old-bytes\n' > "$timeout_root/old"
+old "$timeout_root/old"
+for timeout_atime_case in timeout unshare-fail unshare-noop mount-fail mount-noop; do
+	rm -f "$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log" \
+		"$cfg/timeout-atime.unshare" "$cfg/timeout-atime.mount" "$cfg/timeout-atime.ready" \
+		"$cfg/timeout-atime.timeout-mountinfo"
+	if [ "$timeout_atime_case" = timeout ]; then
+		timeout_atime_mode=''
+		expected_status=124
+	else
+		timeout_atime_mode=$timeout_atime_case
+		expected_status=125
+	fi
+	status=0
+	PATH="$timeout_bin:$timeout_atime_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log \
+		TIMEOUT_SHIM_MOUNTINFO_LOG=$cfg/timeout-atime.timeout-mountinfo \
+		MOUNTINFO_SHIM_FILE=$cfg/timeout-atime.relatime MOUNTINFO_NODIRATIME=$cfg/timeout-atime.nodiratime \
+		UNSHARE_SHIM_STATE=$timeout_atime_state UNSHARE_SHIM_LOG=$cfg/timeout-atime.unshare \
+		UNSHARE_SHIM_CLEAN_MODE=$timeout_atime_mode \
+		MOUNT_SHIM_LOG=$cfg/timeout-atime.mount ATIME_READY_LOG=$cfg/timeout-atime.ready \
+		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$timeout_tmp" CLEAN_SHIM_DELAY=5 \
+		TMPCLEANER_CLEANUP_TIMEOUT=1 TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/timeout.prom \
+		TMPCLEANER_CONF=$cfg/timeout-atime.conf \
+		sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
+	timeout_atime_ok=1
+	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/timeout.out" ] || [ ! -e "$timeout_root/old" ] ||
+		[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
+		[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
+		grep -Fq 'terminated by signal' "$cfg/summary.err" ||
+		grep -Fq 'cannot preserve directory access time' "$cfg/summary.err" ||
+		! grep -Fq -- 'env LC_ALL=C timeout -k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout-atime.unshare" ||
+		! tail -n 1 "$cfg/timeout-atime.unshare" | grep -Fq ' env LC_ALL=C find ' ||
+		[ ! -s "$cfg/timeout-atime.ready" ] || grep -Fxvq 1 "$cfg/timeout-atime.ready" ||
+		! summary_ok "$expected_status" '"backend"' 0 0 0 false ||
+		! grep -Fxq "tmpcleaner_last_exit_status $expected_status" "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_counts_available 0' "$cfg/timeout.prom" ||
+		! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/timeout.prom"; then
+		timeout_atime_ok=0
+	fi
+	if [ "$timeout_atime_case" = timeout ]; then
+		if ! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 1s' "$cfg/summary.err" ||
+			! grep -Fxq -- '-k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+			! grep -Fq -- 'remount,bind,rw,relatime,nodiratime' "$cfg/timeout-atime.mount" ||
+			! grep -Fq ',nodiratime ' "$cfg/timeout-atime.timeout-mountinfo"; then
+			timeout_atime_ok=0
+		fi
+	elif grep -Fq 'timed out after' "$cfg/summary.err" || [ -e "$cfg/timeout.log" ] ||
+		[ -e "$cfg/timeout-atime.timeout-mountinfo" ]; then
+		timeout_atime_ok=0
+	fi
+	if [ "$timeout_atime_ok" -ne 1 ]; then
+		echo "FAIL: TMPCLEANER_CLEANUP_TIMEOUT inside atime-walk must preserve exit $expected_status and readiness cleanup ($timeout_atime_case)"
+		fail=1
+	fi
+done
+rm -rf "$timeout_atime_bin" "$timeout_atime_state" "$cfg/timeout-atime.relatime" \
+	"$cfg/timeout-atime.nodiratime" "$cfg/timeout-atime.conf" "$cfg/timeout-atime.unshare" \
+	"$cfg/timeout-atime.mount" "$cfg/timeout-atime.ready" "$cfg/timeout-atime.timeout-mountinfo" \
+	"$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log"
 # --env-file loading applies TMPCLEANER_CLEANUP_TIMEOUT on real runs and respects caller-env precedence.
 printf 'TMPCLEANER_CLEANUP_TIMEOUT=1\n' > "$cfg/timeout.env"
 printf 'env-old-bytes\n' > "$timeout_root/old"

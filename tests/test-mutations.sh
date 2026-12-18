@@ -315,6 +315,7 @@ keep-rule-glob-escape-qmark	if (c == "" || !index("[]*?\\", c)) break	if (c == "
 keep-rule-glob-escape-bs	if (c == "" || !index("[]*?\\", c)) break	if (c == "" || !index("[]*?", c)) break	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
 keep-rule-glob-unescaped-meta	} else if (index("[*?", c)) break	} else if (0) break	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
 keep-rule-escaped-literal	escaped = 1	escaped = 0	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
+cleanup-timeout-atime-walk	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -; atime_walk=	FAIL: TMPCLEANER_CLEANUP_TIMEOUT inside atime-walk must preserve exit 124 and readiness cleanup (timeout)
 EOF
 }
 
