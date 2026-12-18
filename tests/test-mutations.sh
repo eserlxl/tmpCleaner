@@ -397,6 +397,15 @@ check-denials-mounted-realpath	if (mount == "" || path !~ mount) denied[path] = 
 check-denials-unexplained-73	if (uncertain || (length(targets) && !explained)) exit 1	if (uncertain) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (unexplained)
 check-denials-uncertain-exit	if (uncertain || (length(targets) && !explained)) exit 1	if (length(targets) && !explained) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (unsafe)
 check-denials-empty-targets	if (uncertain || (length(targets) && !explained)) exit 1	if (uncertain || !explained) exit 1	FAIL: --check must judge only paths unaffected by a partial preview (mounted)
+check-requested-tmp-prefix	*) check_error "requires an absolute path under /tmp${check0:+: $shown}" ;;	*) return 0 ;;	FAIL: --check0 should exit 2 with empty stdout and name invalid path (relative)
+check-parent-split	''|.|..) parent=$requested base= ;;	*) parent=${requested%/*} ;;	FAIL: --check should reject file-slash before printing a verdict, naming its mode
+check-dangling-symlink	[ -L "$check" ] || [ -e "$check" ] || check_path_missing "${check%/*}"	[ -e "$check" ] || check_path_missing "${check%/*}"	FAIL: --check should handle leaf symlink broken-old.lnk
+check-resolved-line-break	reject_check_line_breaks "$check"	:	FAIL: --check should reject resolved-lf before printing a verdict, naming its mode
+check-resolved-tmp-prefix	*) check_error "path must be under /tmp: $shown" ;;	*) ;;	FAIL: --check should reject outside-slash before printing a verdict, naming its mode
+check-missing-unsearchable	if [ -d "$1" ] && [ ! -x "$1" ]; then	if false; then	FAIL: --check under a non-searchable directory should report it as unreadable
+check-missing-dir-only	if [ -d "$1" ] && [ ! -x "$1" ]; then	if [ ! -x "$1" ]; then	FAIL: --check through a regular file should report the path as missing
+check-nested-mount-ancestors	while (cur != "" && cur != "/tmp") {	if (cur != "" && cur != "/tmp") {	FAIL: --check must treat nested mount target as kept without foreign walk
+check-nested-mount-outermost	if (cur in is_mount) best = cur	if (cur in is_mount) return cur	FAIL: --check must treat nested mount target as kept without foreign walk
 EOF
 }
 
