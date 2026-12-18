@@ -439,6 +439,13 @@ esac
 if [ -n "\${FIND_SHIM_CHECK_LOG:-}" ] && [ "\$1" != /tmp ] && [ "\$1" != /proc/self/ns/mnt ]; then
 	printf '%s\n' "\$1" >> "\$FIND_SHIM_CHECK_LOG"
 fi
+if [ -n "\${FIND_SHIM_SIZE:-}" ]; then
+	for arg do
+		[ "\$arg" != '%s %y %p\0' ] || arg="\$FIND_SHIM_SIZE %y %p\0"
+		shift
+		set -- "\$@" "\$arg"
+	done
+fi
 if [ -n "\${FIND_SHIM_RACE:-}" ]; then
 	"$(command -v find)" "\$@" || exit \$?
 	for arg do
@@ -16107,7 +16114,7 @@ rm -rf "$link_root" "$cfg/tmp-link.conf" "$cfg/tmp-link.called" "$cfg/tmp-link.o
 summary_ok() {
 	# Optional seventh and eighth arguments give pressure_active and
 	# partial_protection_walk, both false by default.
-	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%d,"removed_directories":%d,"removed_bytes":%d,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}' \
+	expected=$(printf '{"tmpcleaner":"run","exit_status":%d,"failure":%s,"removed_files":%s,"removed_directories":%s,"removed_bytes":%s,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}' \
 		"$1" "$2" "$3" "$4" "$5" "$6" "${7:-false}" "${8:-false}")
 	LC_ALL=C gawk -v expected="$expected" '
 		/^[{]/ { records++; if ($0 != expected) bad = 1 }
@@ -16985,6 +16992,113 @@ for summary_setting in unset empty; do
 	fi
 done
 rm -rf "$summary_root"
+# Apparent byte totals above INT64_MAX (9223372036854775807) must emit intact
+# in both JSON preview and run records without shell printf errors or clamping,
+# matching the prose summary and tmpcleaner_removed_bytes gauge.
+large_root=$(mktemp -d "$dir/large.XXXXXX")
+printf 'd %s - - - amM:12h\n' "$large_root" > "$cfg/large.conf"
+mkdir "$large_root/olddir"
+: > "$large_root/a"
+: > "$large_root/olddir/b"
+: > "$large_root/keep"
+old "$large_root/a" "$large_root/olddir/b" "$large_root/olddir"
+large_expected_bytes=11529215046068469760
+large_preview_json="{\"tmpcleaner\":\"preview\",\"exit_status\":0,\"failure\":null,\"would_remove_files\":2,\"would_remove_directories\":1,\"would_remove_bytes\":$large_expected_bytes,\"counts_available\":true,\"pressure_active\":false,\"partial_protection_walk\":false}"
+for large_preview_mode in --dry-run --dry-run-summary preview-1 preview-summary; do
+	set -- --dry-run
+	large_preview_env=
+	case "$large_preview_mode" in
+		--dry-run-summary) set -- --dry-run --summary-only ;;
+		preview-1) set --; large_preview_env=1 ;;
+		preview-summary) set --; large_preview_env=summary ;;
+	esac
+	rm -f "$cfg/summary.prom"
+	status=0
+	shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+		TMPCLEANER_PREVIEW="$large_preview_env" TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=bytes \
+		TMPCLEANER_METRICS="$cfg/summary.prom" TMPCLEANER_CONF="$cfg/large.conf" \
+		sh "$here/tmpcleaner" "$@" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+	large_preview_record=$(expected_preview_record "$cfg/summary.err" 0 null || :)
+	if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] || [ -e "$cfg/summary.prom" ] ||
+		[ ! -e "$large_root/a" ] || [ ! -e "$large_root/olddir/b" ] || [ ! -e "$large_root/keep" ] ||
+		! grep -Fxq "tmpcleaner: would remove 2 files and 1 directories (about $large_expected_bytes bytes)" "$cfg/summary.err" ||
+		! grep -Fxq "tmpcleaner:   3 ($large_expected_bytes bytes) under $dir" "$cfg/summary.err" ||
+		grep -Eq 'printf|out of range|9223372036854775807' "$cfg/summary.err" ||
+		[ "$large_preview_record" != "$large_preview_json" ] ||
+		[ "$(grep -c '^[{]' "$cfg/summary.err")" -ne 1 ] ||
+		[ "$(grep '^[{]' "$cfg/summary.err")" != "$large_preview_json" ]; then
+		echo "FAIL: JSON preview and run records must emit apparent byte totals above INT64_MAX without printf errors or clamping ($large_preview_mode)"
+		fail=1
+	fi
+done
+rm -rf "$cfg/summary.prom" "$cfg/summary.lck"
+status=0
+shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/summary.prom" TMPCLEANER_CONF="$cfg/large.conf" \
+	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
+	[ -e "$large_root/a" ] || [ -e "$large_root/olddir" ] || [ ! -e "$large_root/keep" ] ||
+	[ "$(wc -l < "$cfg/summary.err")" -ne 1 ] ||
+	grep -Eq 'printf|out of range|9223372036854775807' "$cfg/summary.err" ||
+	! summary_ok 0 null 2 1 "$large_expected_bytes" true ||
+	! summary_metrics_ok 2 1 "$large_expected_bytes" 1 ||
+	! grep -Fxq "tmpcleaner_removed_bytes_total $large_expected_bytes" "$cfg/summary.prom"; then
+	echo 'FAIL: JSON preview and run records must emit apparent byte totals above INT64_MAX without printf errors or clamping (real)'
+	fail=1
+fi
+mkdir "$large_root/olddir"
+: > "$large_root/a"
+: > "$large_root/olddir/b"
+old "$large_root/a" "$large_root/olddir/b" "$large_root/olddir"
+status=0
+shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+	TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/summary.prom" \
+	TMPCLEANER_CONF="$cfg/large.conf" sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
+	[ -e "$large_root/a" ] || [ -e "$large_root/olddir" ] || [ ! -e "$large_root/keep" ] ||
+	[ "$(wc -l < "$cfg/summary.err")" -ne 2 ] ||
+	! grep -Fxq "tmpcleaner:   3 ($large_expected_bytes bytes) under $dir" "$cfg/summary.err" ||
+	grep -Eq 'printf|out of range|9223372036854775807' "$cfg/summary.err" ||
+	! summary_ok 0 null 2 1 "$large_expected_bytes" true ||
+	! summary_metrics_ok 2 1 "$large_expected_bytes" 1 ||
+	! grep -Fxq 'tmpcleaner_removed_bytes_total 23058430092136939520' "$cfg/summary.prom"; then
+	echo 'FAIL: JSON run record with TMPCLEANER_LIST=top must emit apparent byte totals above INT64_MAX matching the breakdown and gauge'
+	fail=1
+fi
+if truncate -s 5E "$large_root/sparse1" "$large_root/sparse2" 2>/dev/null; then
+	old "$large_root/sparse1" "$large_root/sparse2"
+	status=0
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_CONF="$cfg/large.conf" \
+		sh "$here/tmpcleaner" --dry-run --summary-only > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+	large_sparse_preview_record=$(expected_preview_record "$cfg/summary.err" 0 null || :)
+	large_sparse_preview_json="{\"tmpcleaner\":\"preview\",\"exit_status\":0,\"failure\":null,\"would_remove_files\":2,\"would_remove_directories\":0,\"would_remove_bytes\":$large_expected_bytes,\"counts_available\":true,\"pressure_active\":false,\"partial_protection_walk\":false}"
+	if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
+		[ ! -e "$large_root/sparse1" ] || [ ! -e "$large_root/sparse2" ] ||
+		! grep -Fxq "tmpcleaner: would remove 2 files and 0 directories (about $large_expected_bytes bytes)" "$cfg/summary.err" ||
+		grep -Eq 'printf|out of range|9223372036854775807' "$cfg/summary.err" ||
+		[ "$large_sparse_preview_record" != "$large_sparse_preview_json" ] ||
+		[ "$(grep -c '^[{]' "$cfg/summary.err")" -ne 1 ] ||
+		[ "$(grep '^[{]' "$cfg/summary.err")" != "$large_sparse_preview_json" ]; then
+		echo 'FAIL: JSON preview record for 5 EiB sparse files must match prose summary without printf errors or clamping'
+		fail=1
+	fi
+	rm -rf "$cfg/summary.prom" "$cfg/summary.lck"
+	status=0
+	FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/summary.prom" \
+		TMPCLEANER_CONF="$cfg/large.conf" sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
+		[ -e "$large_root/sparse1" ] || [ -e "$large_root/sparse2" ] || [ ! -e "$large_root/keep" ] ||
+		[ "$(wc -l < "$cfg/summary.err")" -ne 1 ] ||
+		grep -Eq 'printf|out of range|9223372036854775807' "$cfg/summary.err" ||
+		! summary_ok 0 null 2 0 "$large_expected_bytes" true ||
+		! summary_metrics_ok 2 0 "$large_expected_bytes" 1; then
+		echo 'FAIL: JSON run record for 5 EiB sparse files must match tmpcleaner_removed_bytes without printf errors or clamping'
+		fail=1
+	fi
+else
+	rm -f "$large_root/sparse1" "$large_root/sparse2"
+fi
+rm -rf "$large_root" "$cfg/large.conf" "$cfg/summary.prom" "$cfg/summary.lck"
 for bad_metrics in relative.prom ./metrics.prom "$cfg/metrics.txt" /.prom "/tmp/bad${nl}.prom"; do
 	status=0
 	TMPCLEANER_METRICS="$bad_metrics" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>&1 || status=$?

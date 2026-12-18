@@ -98,7 +98,7 @@ finish() {
 			failure_category
 			failure_json=null
 			[ -z "$failure_class" ] || failure_json=\"$failure_class\"
-			printf '{"tmpcleaner":"%s","exit_status":%d,"failure":%s,"%s_files":%d,"%s_directories":%d,"%s_bytes":%d,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}\n' \
+			printf '{"tmpcleaner":"%s","exit_status":%d,"failure":%s,"%s_files":%s,"%s_directories":%s,"%s_bytes":%s,"counts_available":%s,"pressure_active":%s,"partial_protection_walk":%s}\n' \
 				"$json_kind" "$exit_status" "$failure_json" "$json_prefix" "$json_files" "$json_prefix" "$json_directories" "$json_prefix" "$json_bytes" "$json_counts" "$pressure_json" "$partial_walk_json" >&2 || :
 		fi
 	fi
