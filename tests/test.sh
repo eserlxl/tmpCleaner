@@ -13014,8 +13014,90 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Subsecond units (us, usec, Greek mu, micro sign, ms, msec, leading dot) bound 1s from both sides.
+st_to_mu=$(printf '\316\274s')
+st_to_micro=$(printf '\302\265s')
+for st_to_sub in \
+	"us|1000000us|1000001us" \
+	"usec|1000000usec|1000001usec" \
+	"greek-mu|1000000${st_to_mu}|1000001${st_to_mu}" \
+	"micro-sign|1000000${st_to_micro}|1000001${st_to_micro}" \
+	"ms|1000ms|1001ms" \
+	"msec|1000msec|1001msec" \
+	"dot-sec|.5s|1.5s"; do
+	st_to_label=${st_to_sub%%|*}
+	st_to_rest=${st_to_sub#*|}
+	st_to_le=${st_to_rest%|*}
+	st_to_gt=${st_to_rest#*|}
+	st_units "$cfg/st-bin/tmpcleaner" "TimeoutStartUSec=$st_to_le"
+	st_env='TMPCLEANER_CLEANUP_TIMEOUT=1'
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: TMPCLEANER_CLEANUP_TIMEOUT=1s is not shorter than tmpcleaner.service TimeoutStartSec=$st_to_le; systemd may stop the service before cleanup times out"; then
+		echo "FAIL: --status must warn at 1s for subsecond TimeoutStartUSec ($st_to_label: $st_to_le)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_units "$cfg/st-bin/tmpcleaner" "TimeoutStartUSec=$st_to_gt"
+	st_env='TMPCLEANER_CLEANUP_TIMEOUT=1'
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn at 1s above 1s TimeoutStartUSec ($st_to_label: $st_to_gt)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# Boundary checks for every systemd timespan scale, unit spelling, bare seconds, and whitespace.
+for st_to_case in \
+	'2s|2|1' \
+	'2sec|2|1' \
+	'1m|60|59' \
+	'1h|3600|3599' \
+	'1hr|3600|3599' \
+	'1d|86400|86399' \
+	'1w|604800|604799' \
+	'1.5weeks|907200|907199' \
+	'0.1month|262980|262979' \
+	'0.1M|262980|262979' \
+	'0.01y|315576|315575' \
+	'600|600|599' \
+	'10 5s|15|14' \
+	'10 5|15|14' \
+	'+10s|10|9' \
+	'10 s|10|9' \
+	' 10s |10|9' \
+	'1second 2seconds 1minute 2minutes 1hour 2hours 1day 2days|270183|270182' \
+	'1week 0.1months|867780|867779' \
+	'0.01year 0.02years|946728|946727'; do
+	st_to_span=${st_to_case%%|*}
+	st_to_rest=${st_to_case#*|}
+	st_to_eq=${st_to_rest%|*}
+	st_to_lt=${st_to_rest#*|}
+	st_units "$cfg/st-bin/tmpcleaner" "TimeoutStartUSec=$st_to_span"
+	st_env="TMPCLEANER_CLEANUP_TIMEOUT=$st_to_eq"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: TMPCLEANER_CLEANUP_TIMEOUT=${st_to_eq}s is not shorter than tmpcleaner.service TimeoutStartSec=$st_to_span; systemd may stop the service before cleanup times out"; then
+		echo "FAIL: --status must honor TimeoutStartUSec boundary ($st_to_span at ${st_to_eq}s)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_env="TMPCLEANER_CLEANUP_TIMEOUT=$st_to_lt"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'TimeoutStartSec=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn below TimeoutStartUSec boundary ($st_to_span at ${st_to_lt}s)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 # Unset, infinity, zero, and unparseable TimeoutStartUSec values emit no timeout warning.
-for st_to_ign in '' 'infinity' 'n/a' '0' '0s' 'bogus'; do
+for st_to_ign in '' 'infinity' 'n/a' '0' '0s' 'bogus' '10minx' '10x' '10+5' '1.5.5' '10s bogus' '10..5' '.' '+' 'min'; do
 	st_units "$cfg/st-bin/tmpcleaner" "TimeoutStartUSec=$st_to_ign"
 	st_env='TMPCLEANER_CLEANUP_TIMEOUT=900'
 	st_run

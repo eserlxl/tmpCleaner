@@ -350,6 +350,35 @@ path-field-nonascii-keep	c = value > 0 && value < 128 ? sprintf("%c", value) : "
 path-field-unknown-escape-bs	} else c = (esc in escapes) ? escapes[esc] : "\\" esc	} else c = (esc in escapes) ? escapes[esc] : esc	FAIL: --print-rules should import escaped and %T exclusions verbatim only below /tmp
 path-field-unknown-escape-drop	} else c = (esc in escapes) ? escapes[esc] : "\\" esc	} else c = (esc in escapes) ? escapes[esc] : ""	FAIL: --print-rules should import escaped and %T exclusions verbatim only below /tmp
 path-field-ws-break	} else if (c ~ /[[:space:]]/) break	} else if (0) break	FAIL: --print-rules should import escaped and %T exclusions verbatim only below /tmp
+timespan-scale-us	if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1	if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1e3	FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages
+timespan-unit-usec	if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1	if (unit ~ /^(us|\316\274s|\302\265s)$/) scale = 1	FAIL: --status must warn at 1s for subsecond TimeoutStartUSec (usec: 1000000usec)
+timespan-unit-greek-mu	if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1	if (unit ~ /^(usec|us|\302\265s)$/) scale = 1	FAIL: --status must warn at 1s for subsecond TimeoutStartUSec (greek-mu:
+timespan-unit-micro-sign	if (unit ~ /^(usec|us|\316\274s|\302\265s)$/) scale = 1	if (unit ~ /^(usec|us|\316\274s)$/) scale = 1	FAIL: --status must warn at 1s for subsecond TimeoutStartUSec (micro-sign:
+timespan-scale-ms-down	else if (unit ~ /^ms/) scale = 1e3	else if (unit ~ /^ms/) scale = 1	FAIL: --status must not warn at 1s above 1s TimeoutStartUSec (ms: 1001ms)
+timespan-scale-ms-up	else if (unit ~ /^ms/) scale = 1e3	else if (unit ~ /^ms/) scale = 1e6	FAIL: --status must warn when TMPCLEANER_CLEANUP_TIMEOUT exceeds subsecond TimeoutStartUSec (500ms)
+timespan-scale-s-down	else if (unit ~ /^s/) scale = 1e6	else if (unit ~ /^s/) scale = 1e3	FAIL: --status must not warn when TMPCLEANER_CLEANUP_TIMEOUT is below compound TimeoutStartUSec (89s < 1min 30s)
+timespan-scale-s-up	else if (unit ~ /^s/) scale = 1e6	else if (unit ~ /^s/) scale = 6e7	FAIL: --status must parse compound TimeoutStartUSec timespans (1min 30s at 90s)
+timespan-scale-month-down	else if (unit ~ /^mo/ || unit == "M") scale = 2.6298e12	else if (unit ~ /^mo/ || unit == "M") scale = 6e7	FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages
+timespan-scale-month-up	else if (unit ~ /^mo/ || unit == "M") scale = 2.6298e12	else if (unit ~ /^mo/ || unit == "M") scale = 3.15576e13	FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages
+timespan-unit-month-word	else if (unit ~ /^mo/ || unit == "M") scale = 2.6298e12	else if (unit == "M") scale = 2.6298e12	FAIL: --status must not warn below TimeoutStartUSec boundary (0.1month at 262979s)
+timespan-unit-month-M	else if (unit ~ /^mo/ || unit == "M") scale = 2.6298e12	else if (unit ~ /^mo/) scale = 2.6298e12	FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages
+timespan-scale-m-down	else if (unit ~ /^m/) scale = 6e7	else if (unit ~ /^m/) scale = 1e6	FAIL: --status must not warn when TMPCLEANER_CLEANUP_TIMEOUT is shorter than TimeoutStartUSec
+timespan-scale-m-up	else if (unit ~ /^m/) scale = 6e7	else if (unit ~ /^m/) scale = 3.6e9	FAIL: --status must warn with exit 0 when TMPCLEANER_CLEANUP_TIMEOUT equals TimeoutStartUSec (600)
+timespan-scale-h-down	else if (unit ~ /^h/) scale = 3.6e9	else if (unit ~ /^h/) scale = 6e7	FAIL: --status must not warn below TimeoutStartUSec boundary (1h at 3599s)
+timespan-scale-h-up	else if (unit ~ /^h/) scale = 3.6e9	else if (unit ~ /^h/) scale = 8.64e10	FAIL: --status must honor TimeoutStartUSec boundary (1h at 3600s)
+timespan-scale-d-down	else if (unit ~ /^d/) scale = 8.64e10	else if (unit ~ /^d/) scale = 3.6e9	FAIL: --status must not warn below TimeoutStartUSec boundary (1d at 86399s)
+timespan-scale-d-up	else if (unit ~ /^d/) scale = 8.64e10	else if (unit ~ /^d/) scale = 6.048e11	FAIL: --status must honor TimeoutStartUSec boundary (1d at 86400s)
+timespan-scale-w-down	else if (unit ~ /^w/) scale = 6.048e11	else if (unit ~ /^w/) scale = 8.64e10	FAIL: --status must not warn below TimeoutStartUSec boundary (1w at 604799s)
+timespan-scale-w-up	else if (unit ~ /^w/) scale = 6.048e11	else if (unit ~ /^w/) scale = 2.6298e12	FAIL: --status must honor TimeoutStartUSec boundary (1w at 604800s)
+timespan-scale-y-down	else scale = 3.15576e13	else scale = 2.6298e12	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+timespan-scale-y-up	else scale = 3.15576e13	else scale = 4e13	FAIL: pressure mode must leave overflowing d/D ages untouched while overriding valid finite ages
+timespan-suffix-unseparated	} else if (span != "" && !ws) return 0	} else if (0) return 0	FAIL: --status must ignore unset, infinity, zero, and unparseable TimeoutStartUSec (10+5)
+timespan-suffix-whitespace	} else if (span != "" && !ws) return 0	} else if (span != "") return 0	FAIL: --status must honor TimeoutStartUSec boundary (10 5s at 15s)
+timespan-suffix-bare-eof	} else if (span != "" && !ws) return 0	} else if (!ws) return 0	FAIL: age override should set field 6 of: d
+timespan-ws-assign	ws = sub(/^[ \t]+/, "", span)	ws = 0; sub(/^[ \t]+/, "", span)	FAIL: --status must honor TimeoutStartUSec boundary (10 5s at 15s)
+timespan-scale-bare-down	else scale = 1e6	else scale = 1e3	FAIL: --status must not warn below TimeoutStartUSec boundary (600 at 599s)
+timespan-scale-bare-up	else scale = 1e6	else scale = 6e7	FAIL: --status must honor TimeoutStartUSec boundary (600 at 600s)
+timespan-compound-add	total += value * scale	total = value * scale	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
 EOF
 }
 
