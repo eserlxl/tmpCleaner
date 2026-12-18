@@ -21519,6 +21519,95 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] || [ ! -e "$conf_race_done
 	echo 'FAIL: real run without cmp on PATH must still refuse mid-preparation configuration changes'
 	fail=1
 fi
+# Real cleanup runs must abort with failure="config" before rules() reads
+# configuration or runs the backend when cksum or config_fingerprint fails
+# in config_checksum(), while preview and read-only modes skip config_checksum().
+conf_race_cksum_bin=$cfg/conf-race-cksum-bin
+conf_race_stat_bin=$cfg/conf-race-stat-bin
+mkdir "$conf_race_cksum_bin" "$conf_race_stat_bin"
+cat > "$conf_race_cksum_bin/cksum" <<'SHIM'
+#!/bin/sh
+exit 1
+SHIM
+cat > "$conf_race_stat_bin/stat" <<'SHIM'
+#!/bin/sh
+if [ "${1:-}" = -L ] && [ "${2:-}" = --printf ] && [ "${3:-}" = '%d:%i:%s:%y:%z:%n\0' ]; then
+	if [ -z "${CONF_RACE_STAT_ONCE:-}" ]; then
+		exit 1
+	elif [ ! -e "$CONF_RACE_STAT_ONCE" ]; then
+		: > "$CONF_RACE_STAT_ONCE"
+		exit 1
+	fi
+fi
+SHIM
+printf 'exec "%s/stat" "$@"\n' "$shimdir" >> "$conf_race_stat_bin/stat"
+chmod +x "$conf_race_cksum_bin/cksum" "$conf_race_stat_bin/stat"
+rm -rf "$conf_race_d" "$conf_race_done"
+printf 'd %s - - - amM:12h\n' "$conf_race_root" > "$conf_race_conf"
+for conf_race_fail_case in cksum-exit config-fingerprint-stat config-before-early; do
+	rm -f "$cfg/conf-race.called" "$cfg/conf-race.proc" "$cfg/conf-race.stat-once"
+	printf 'keep-me\n' > "$conf_race_root/old"
+	printf 'clean-me\n' > "$conf_race_root/other"
+	old "$conf_race_root/old" "$conf_race_root/other"
+	conf_race_runs=$((conf_race_runs + 1))
+	conf_race_fails=$((conf_race_fails + 1))
+	conf_race_fail_once=''
+	case "$conf_race_fail_case" in
+		cksum-exit)
+			set -- "PATH=$conf_race_cksum_bin:$PATH" CAT_SHIM_OUT=/dev/null
+			conf_race_fail_msg='real run must refuse cleanup when cksum exits non-zero in config_checksum()' ;;
+		config-fingerprint-stat)
+			set -- "PATH=$conf_race_stat_bin:$PATH" CAT_SHIM_OUT=/dev/null
+			conf_race_fail_msg='real run must refuse cleanup when config_fingerprint fails in config_checksum()' ;;
+		config-before-early)
+			conf_race_fail_once=$cfg/conf-race.stat-once
+			set -- "PATH=$conf_race_stat_bin:$PATH" "CONF_RACE_STAT_ONCE=$conf_race_fail_once" CAT_SHIM_FAIL=1
+			conf_race_fail_msg='real run must refuse cleanup with failure="config" when config_before fails before rules() reads configuration' ;;
+	esac
+	status=0
+	env "$@" FIND_SHIM_ROOT="$dir" \
+		FIND_SHIM_PROC_LOG=$cfg/conf-race.proc CLEAN_SHIM_MARKER=$cfg/conf-race.called \
+		TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/summary.prom \
+		TMPCLEANER_CONF=$conf_race_conf sh "$here/tmpcleaner" \
+		> "$cfg/conf-race.out" 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/conf-race.out" ] ||
+		{ [ -n "$conf_race_fail_once" ] && [ ! -e "$conf_race_fail_once" ]; } ||
+		[ -e "$cfg/conf-race.called" ] || [ -e "$cfg/conf-race.proc" ] ||
+		[ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+		! grep -Fxq 'tmpcleaner: configuration changed during preparation; nothing was removed' "$cfg/summary.err" ||
+		[ "$(wc -l < "$cfg/summary.err")" -ne 2 ] ||
+		! summary_ok 1 '"config"' 0 0 0 false false null ||
+		! summary_metrics_ok 0 0 0 0 ||
+		! grep -Fxq 'tmpcleaner_last_exit_status 1' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_partial_protection_walk NaN' "$cfg/summary.prom" ||
+		! grep -Fxq 'tmpcleaner_scan_duration_seconds NaN' "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_failures_total{category=\"config\"} $conf_race_fails" "$cfg/summary.prom" ||
+		! grep -Fxq "tmpcleaner_runs_total $conf_race_runs" "$cfg/summary.prom"; then
+		echo "FAIL: $conf_race_fail_msg"
+		fail=1
+	fi
+done
+printf 'keep-me\n' > "$conf_race_root/old"
+printf 'clean-me\n' > "$conf_race_root/other"
+old "$conf_race_root/old" "$conf_race_root/other"
+for conf_race_ro_mode in --dry-run preview-1 --print-rules; do
+	conf_race_preview=''
+	case "$conf_race_ro_mode" in
+		preview-1) set --; conf_race_preview=1 ;;
+		*) set -- "$conf_race_ro_mode" ;;
+	esac
+	status=0
+	PATH="$conf_race_cksum_bin:$PATH" CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" \
+		TMPCLEANER_PREVIEW=$conf_race_preview TMPCLEANER_CONF=$conf_race_conf \
+		sh "$here/tmpcleaner" "$@" > "$cfg/conf-race.out" 2> "$cfg/conf-race.err" || status=$?
+	if [ "$status" -ne 0 ] || [ ! -f "$conf_race_root/old" ] || [ ! -f "$conf_race_root/other" ] ||
+		grep -Fq 'configuration changed during preparation' "$cfg/conf-race.err"; then
+		echo "FAIL: read-only mode must ignore cksum failures during preparation ($conf_race_ro_mode)"
+		fail=1
+	fi
+done
+set --
 # Read-only and preview modes ignore mid-preparation configuration changes.
 printf 'clean-me\n' > "$conf_race_root/other"
 old "$conf_race_root/other"
@@ -21661,8 +21750,9 @@ done
 chmod -R u+rwX -- "$conf_race_d" "$conf_race_alt_d" "$conf_race_conf" "$conf_race_link_target" 2>/dev/null || :
 rm -rf "$conf_race_root" "$conf_race_d" "$conf_race_alt_d" "$conf_race_ignored_target" \
 	"$conf_race_conf" "$conf_race_conf.tmp" "$conf_race_link_target" "$conf_race_link_target.tmp" \
-	"$conf_race_hook" "$conf_race_done" "$conf_race_nocmp_bin" "$cfg/conf-race.called" "$cfg/conf-race.out" "$cfg/conf-race.err" \
-	"$cfg/summary.err" "$cfg/summary.prom"
+	"$conf_race_hook" "$conf_race_done" "$conf_race_nocmp_bin" "$conf_race_cksum_bin" "$conf_race_stat_bin" \
+	"$cfg/conf-race.called" "$cfg/conf-race.proc" "$cfg/conf-race.stat-once" \
+	"$cfg/conf-race.out" "$cfg/conf-race.err" "$cfg/summary.err" "$cfg/summary.prom"
 
 # TMPDIR reaches scratch through a symlink. Its physical name can contain glob and control bytes.
 # The single-quoted root also exercises the removal-count parser.

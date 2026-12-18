@@ -379,6 +379,10 @@ timespan-ws-assign	ws = sub(/^[ \t]+/, "", span)	ws = 0; sub(/^[ \t]+/, "", span
 timespan-scale-bare-down	else scale = 1e6	else scale = 1e3	FAIL: --status must not warn below TimeoutStartUSec boundary (600 at 599s)
 timespan-scale-bare-up	else scale = 1e6	else scale = 6e7	FAIL: --status must honor TimeoutStartUSec boundary (600 at 600s)
 timespan-compound-add	total += value * scale	total = value * scale	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
+config-checksum-cksum	config_fingerprint > "$scratch/config-inventory" && LC_ALL=C cksum < "$scratch/config-inventory"	config_fingerprint > "$scratch/config-inventory" && { LC_ALL=C cksum < "$scratch/config-inventory" || :; }	FAIL: real run must refuse cleanup when cksum exits non-zero in config_checksum()
+config-checksum-fingerprint	config_fingerprint > "$scratch/config-inventory" && LC_ALL=C cksum < "$scratch/config-inventory"	config_fingerprint > "$scratch/config-inventory"; LC_ALL=C cksum < "$scratch/config-inventory"	FAIL: real run must refuse cleanup when config_fingerprint fails in config_checksum()
+config-before-check	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum) && false; then	FAIL: real run must refuse cleanup with failure="config" when config_before fails before rules() reads configuration
+config-before-preview-skip	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if ! config_before=$(config_checksum); then	FAIL: read-only mode must ignore cksum failures during preparation
 EOF
 }
 
