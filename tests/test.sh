@@ -6008,17 +6008,18 @@ sources_dropin=$(printf '50-keep\r.conf')
 mkdir "$sources_conf.d"
 printf 'd %s - - - amM:12h' "$dir" > "$sources_conf"
 printf 'x %s/source-dropin' "$dir" > "$sources_conf.d/$sources_dropin"
-printf '# /usr/lib/tmpfiles.d/ignored.conf\r\nx /tmp\r\nx /tmp/\r\nx "/tmp/"\r\nx /tmp/\r\r\nx /var/tmp/other\r\n# /usr/lib/tmpfiles.d/package\t.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-package\r\nX %s/source-second - - - amM:12h\n' \
+printf '# /usr/lib/tmpfiles.d/ignored.conf\r\nx /tmp\r\nx /tmp/\r\nx "/tmp/"\r\nx /tmp/\r\r\nx /tmp/.\r\nx /tmp/a/..\r\nx /tmp/../tmp/escape\r\nx /var/tmp/other\r\n# /usr/lib/tmpfiles.d/package\t.conf\r\n# /tmp/.X11-unix is shared\r\nx %s/source-package\r\nX %s/source-second - - - amM:12h\r\nx /./tmp/below-dot\n' \
 	"$dir" "$dir" > "$cfg/sources.cat"
 sources_expected=$(printf '%s\n' \
 	"# source: $cfg/sources???.conf" "d $dir - - - amM:12h" \
 	"# source: $cfg/sources???.conf.d/50-keep?.conf" "x $dir/source-dropin" \
 	'# source: /usr/lib/tmpfiles.d/package?.conf' "x $dir/source-package" "X $dir/source-second - - - amM:12h" \
+	'x /./tmp/below-dot' \
 	'# source: generated (in-use, markers, --exclude-prefix, --exclude-from0)')
 status=0
 sources_out=$(CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
 	--print-rules --with-sources "--exclude-prefix=$dir/source-explicit") || status=$?
-if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_out" | sed -n '1,8p')" != "$sources_expected" ] ||
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_out" | sed -n '1,9p')" != "$sources_expected" ] ||
 	[ "$(printf '%s\n' "$sources_out" | grep -c '^# source: ')" -ne 4 ] ||
 	! printf '%s\n' "$sources_out" | grep -Fxq "x \"$dir/source-explicit\""; then
 	echo 'FAIL: --print-rules --with-sources should label configured, package and generated blocks in order and escape control bytes'
@@ -6027,7 +6028,7 @@ fi
 status=0
 sources_color=$(SYSTEMD_COLORS=1 CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
 	--print-rules --with-sources "--exclude-prefix=$dir/source-explicit") || status=$?
-if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_color" | sed -n '1,8p')" != "$sources_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_color" | sed -n '1,9p')" != "$sources_expected" ]; then
 	echo 'FAIL: --print-rules --with-sources must label package blocks under SYSTEMD_COLORS=1'
 	fail=1
 fi
@@ -6035,7 +6036,7 @@ status=0
 sources_plain=$(CAT_SHIM_OUT=$cfg/sources.cat TMPCLEANER_CONF=$sources_conf sh "$here/tmpcleaner" \
 	--print-rules "--exclude-prefix=$dir/source-explicit") || status=$?
 sources_plain_expected=$(printf '%s\n' "$sources_expected" | sed '/^# source: /d')
-if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_plain" | sed -n '1,4p')" != "$sources_plain_expected" ] ||
+if [ "$status" -ne 0 ] || [ "$(printf '%s\n' "$sources_plain" | sed -n '1,5p')" != "$sources_plain_expected" ] ||
 	printf '%s\n' "$sources_plain" | grep -q '^# source: ' ||
 	! printf '%s\n' "$sources_plain" | grep -Fxq "x \"$dir/source-explicit\""; then
 	echo 'FAIL: plain --print-rules should preserve configured and package rule bytes without source comments'
@@ -19684,6 +19685,50 @@ if [ -z "$suggest_rule" ] || [ "$status" -ne 1 ] || [ "$check_out" != "kept: $su
 	echo 'FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions'
 	fail=1
 fi
+# keep_rule() decodes double-quoted C escapes (\\, \", \x01-\x1f, \x7f) and
+# glob escapes (\[, \], \*, \?, \\), while skipping non-double-quoted or
+# unparseable escaped rules so they stay on the generic fallback reason.
+esc_root=$dir/rulekeep/esc
+esc_dir=$esc_root/$(printf 'ctrl\t\001\177[a]?\\"*dir')
+esc_shown=$esc_root/'ctrl???[a]?\"*dir'
+mkdir -p "$esc_dir"
+touch "$esc_dir/old"
+old "$esc_dir/old" "$esc_dir"
+printf 'd %s - - - amM:12h\n' "$esc_root" > "$cfg/rulekeep-escaped.conf"
+suggest_ctrl_rule=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-escaped.conf sh "$here/tmpcleaner" --suggest-exclusions |
+	LC_ALL=C gawk '/^x / { print; exit }')
+printf '%s\n' "$suggest_ctrl_rule" >> "$cfg/rulekeep-escaped.conf"
+status=0
+check_out=$(CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/rulekeep-escaped.conf sh "$here/tmpcleaner" --check "$esc_dir/old" 2>"$cfg/check.err") || status=$?
+if [ -z "$suggest_ctrl_rule" ] || [ "$status" -ne 1 ] || [ "$check_out" != "kept: $esc_shown/old" ] ||
+	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: $suggest_ctrl_rule" ]; then
+	echo 'FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes'
+	fail=1
+fi
+esc_neg_tab=$tab
+touch "$esc_root/sq${esc_neg_tab}keep" "$esc_root/escx41" "$esc_root/esc" \
+	"$esc_root/trail" "$esc_root/bada" "$esc_root/glob${esc_neg_tab}[0-9]" "$esc_root/glob${esc_neg_tab}"
+old "$esc_root/sq${esc_neg_tab}keep" "$esc_root/bada"
+printf '%s\n' \
+	"x '$esc_root/sq\\x09keep'" \
+	"x \"$esc_root/esc\\x41\"" \
+	"x \"$esc_root/trail\\\\\"" \
+	"x \"$esc_root/bad\\\\a\"" \
+	"x \"$esc_root/glob\\x09[0-9]\"" >> "$cfg/rulekeep-escaped.conf"
+for esc_neg in "sq${esc_neg_tab}keep" escx41 esc trail bada "glob${esc_neg_tab}[0-9]" "glob${esc_neg_tab}"; do
+	esc_neg_shown=$(printf '%s' "$esc_neg" | tr '\t' '?')
+	: > "$cfg/rulekeep-escaped.calls"
+	status=0
+	check_out=$(CAT_SHIM_OUT=/dev/null CLEAN_SHIM_MARKER="$cfg/rulekeep-escaped.calls" \
+		TMPCLEANER_CONF=$cfg/rulekeep-escaped.conf sh "$here/tmpcleaner" --check "$esc_root/$esc_neg" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $esc_root/$esc_neg_shown" ] ||
+		[ "$(cat "$cfg/check.err")" != 'tmpcleaner: not old enough, or kept by a configuration rule' ] ||
+		[ "$(wc -l < "$cfg/rulekeep-escaped.calls")" -ne 1 ]; then
+		echo 'FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes'
+		fail=1
+	fi
+done
+rm -f "$cfg/rulekeep-escaped.conf" "$cfg/rulekeep-escaped.calls"
 # %T, %b, and literal ] exclusions (including --suggest-exclusions output and
 # package rules) must attribute both x and X rules and their sources, while
 # unsupported specifiers and age-kept paths stay on the generic reason.

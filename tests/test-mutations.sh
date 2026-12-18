@@ -294,6 +294,27 @@ check0-reasons-holds-inuse-precedence	else if (path in holds_inuse) reason = "ho
 check0-reasons-inside-inuse-precedence	else if (inside(path, inuse)) reason = "inside-in-use"	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"; else if (inside(path, inuse)) reason = "inside-in-use"	FAIL: --check0 --with-reasons must prefer in-use, holds-in-use, and inside-in-use over markers and exclusions
 check0-reasons-marker-precedence	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	else if ((reason = exclusion(path)) != "") ; else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory
 check0-reasons-exclusion-precedence	else if ((reason = exclusion(path)) != "") ;	else if (entries == "nested") reason = "nested-mount"; else if (entries == "contains-mount") reason = "holds-mount"; else if ((reason = exclusion(path)) != "") ;	FAIL: --check0 --with-reasons must prefer exclude-prefix over nested-mount and holds-mount
+import-modifier-allowlist	if (!index(allowed, c) || seen[c]++) return 0	if (seen[c]++) return 0	FAIL: --print-rules --with-sources should import valid modified and quoted distribution exclusions verbatim with sources and skip invalid ones
+import-modifier-duplicate	if (!index(allowed, c) || seen[c]++) return 0	if (!index(allowed, c)) return 0	FAIL: --print-rules --with-sources should import valid modified and quoted distribution exclusions verbatim with sources and skip invalid ones
+below-tmp-dot-prefix	if (!sub(/^\/+(\.\/+)*tmp\/+/, "", path)) return 0	if (!sub(/^\/+tmp\/+/, "", path)) return 0	FAIL: --print-rules --with-sources should label configured, package and generated blocks in order and escape control bytes
+below-tmp-prefix	if (!sub(/^\/+(\.\/+)*tmp\/+/, "", path)) return 0	if (!sub(/^\/+(\.\/+)*tmp\/+/, "", path) && path ~ /^\/+(\.\/+)*tmp$/) return 0	FAIL: generated rules must not exclude /tmp itself or non-/tmp paths
+below-tmp-dotdot-underflow	if (!depth) return 0	if (0) return 0	FAIL: --print-rules --with-sources should label configured, package and generated blocks in order and escape control bytes
+below-tmp-dotdot-depth	} else depth++	} else depth += 2	FAIL: --print-rules --with-sources should label configured, package and generated blocks in order and escape control bytes
+below-tmp-depth-positive	return depth > 0	return depth >= 0	FAIL: generated rules must not exclude /tmp itself or non-/tmp paths
+keep-rule-escaped-dispatch	if (index(rule, "\\")) {	if (0) {	FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions
+keep-rule-escaped-quoted	if (quoted == "") continue	if (0) continue	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
+keep-rule-c-escape-bs	if (c == "\\" || c == "\"") { decoded = decoded c; j++ }	if (c == "\"") { decoded = decoded c; j++ }	FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions
+keep-rule-c-escape-quote	if (c == "\\" || c == "\"") { decoded = decoded c; j++ }	if (c == "\\") { decoded = decoded c; j++ }	FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions
+keep-rule-c-escape-ctrl	else if (substr(rule, j + 1, 3) in ctrl) { decoded = decoded ctrl[substr(rule, j + 1, 3)]; j += 3 }	else if (0) { decoded = decoded ctrl[substr(rule, j + 1, 3)]; j += 3 }	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
+keep-rule-c-escape-unknown	else break	else continue	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
+keep-rule-glob-escape-eof	if (c == "" || !index("[]*?\\", c)) break	if (!index("[]*?\\", c)) break	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
+keep-rule-glob-escape-allow	if (c == "" || !index("[]*?\\", c)) break	if (c == "") break	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
+keep-rule-glob-escape-star	if (c == "" || !index("[]*?\\", c)) break	if (c == "" || !index("[]?\\", c)) break	FAIL: --check must name an escaped exclusion rule printed by --suggest-exclusions
+keep-rule-glob-escape-bracket	if (c == "" || !index("[]*?\\", c)) break	if (c == "" || !index("*?\\", c)) break	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
+keep-rule-glob-escape-qmark	if (c == "" || !index("[]*?\\", c)) break	if (c == "" || !index("[]*\\", c)) break	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
+keep-rule-glob-escape-bs	if (c == "" || !index("[]*?\\", c)) break	if (c == "" || !index("[]*?", c)) break	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
+keep-rule-glob-unescaped-meta	} else if (index("[*?", c)) break	} else if (0) break	FAIL: --check must skip escaped exclusion rules that are not double-quoted and reject invalid C/glob escapes
+keep-rule-escaped-literal	escaped = 1	escaped = 0	FAIL: --check must name an escaped exclusion rule with control bytes, brackets, question marks and backslashes
 EOF
 }
 
