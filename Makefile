@@ -181,8 +181,11 @@ preview:
 	printf '%s\n' "$$(grep '^tmpcleaner: would remove'); see preview.txt"
 
 # Warning level and above; notes and style hints stay advisory.
+# Dataflow analysis of the 24k-line suite peaks above 25 GB of memory, so the
+# suite alone is checked without it (about 600 MB); shipped code keeps it.
 lint:
-	shellcheck -s sh -S warning tmpcleaner tests/test.sh tests/check-package.sh tests/test-mutations.sh tests/qualify-container.sh tests/qualify-package.sh aur/linux-tmpcleaner.install
+	shellcheck -s sh -S warning tmpcleaner tests/check-package.sh tests/test-mutations.sh tests/qualify-container.sh tests/qualify-package.sh aur/linux-tmpcleaner.install
+	shellcheck -s sh -S warning --extended-analysis=false tests/test.sh
 
 mutate:
 	sh tests/test-mutations.sh
