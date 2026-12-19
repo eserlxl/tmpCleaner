@@ -14,6 +14,7 @@ cleanup() {
 	[ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || :
 }
 trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
@@ -138,9 +139,9 @@ pkg=/pkg/linux-tmpcleaner.pkg.tar
 
 # (1) pacman -U --noconfirm installs /usr/bin/tmpcleaner,
 # /usr/lib/systemd/system/tmpcleaner.service and .timer,
-# /etc/tmpcleaner/tmpcleaner.conf and the license, the service's ExecStart
-# names /usr/bin/tmpcleaner, tmpcleaner.timer is not enabled, .default is absent,
-# and live /usr/bin/tmpcleaner --status passes with no warnings.
+# /etc/tmpcleaner/tmpcleaner.conf, /etc/tmpcleaner/tmpcleaner.conf.d and the license,
+# the service's ExecStart names /usr/bin/tmpcleaner, tmpcleaner.timer is not enabled,
+# .default is absent, and live /usr/bin/tmpcleaner --status passes with no warnings.
 # A clean install prints no source-install warning.
 if ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then
 	fail_check "pacman -U install" "$out"
@@ -152,6 +153,8 @@ elif [ ! -f /usr/lib/systemd/system/tmpcleaner.service ] || [ ! -f /usr/lib/syst
 	fail_check "pacman -U install" "systemd units missing under /usr/lib/systemd/system"
 elif [ ! -f /etc/tmpcleaner/tmpcleaner.conf ]; then
 	fail_check "pacman -U install" "/etc/tmpcleaner/tmpcleaner.conf missing"
+elif [ ! -d /etc/tmpcleaner/tmpcleaner.conf.d ]; then
+	fail_check "pacman -U install" "/etc/tmpcleaner/tmpcleaner.conf.d missing"
 elif [ -e /etc/tmpcleaner/tmpcleaner.conf.default ] || pacman -Qlq linux-tmpcleaner 2>/dev/null | grep -Fxq '/etc/tmpcleaner/tmpcleaner.conf.default'; then
 	fail_check "pacman -U install" "/etc/tmpcleaner/tmpcleaner.conf.default is present or packaged"
 elif ! pacman -Qlq linux-tmpcleaner 2>/dev/null | grep -Eq '^/usr/share/licenses/linux-tmpcleaner/.+'; then
@@ -218,7 +221,7 @@ else
 fi
 
 # (5) A source install followed by default uninstall leaves an edited config
-# that pacman -U --noconfirm preserves without filesystem conflicts.
+# that pacman -U --noconfirm preserves without filesystem conflicts, writing .pacnew.
 cp -R /src /build
 cd /build
 if pacman -Q linux-tmpcleaner >/dev/null 2>&1; then
@@ -233,10 +236,15 @@ else
 		fail_check "source install then package" "$out"
 	elif ! grep -qx 'x /tmp/qualify-source-keep' /etc/tmpcleaner/tmpcleaner.conf; then
 		fail_check "source install then package" "package install overwrote source config's local rule"
+	elif [ ! -f /etc/tmpcleaner/tmpcleaner.conf.pacnew ]; then
+		fail_check "source install then package" "/etc/tmpcleaner/tmpcleaner.conf.pacnew was not written"
+	elif grep -qx 'x /tmp/qualify-source-keep' /etc/tmpcleaner/tmpcleaner.conf.pacnew; then
+		fail_check "source install then package" "/etc/tmpcleaner/tmpcleaner.conf.pacnew contains local rule"
 	else
 		pass "source install then package"
 	fi
 fi
+rm -f /etc/tmpcleaner/tmpcleaner.conf.pacnew
 
 # (6) Check migration advice on a fresh install and a same-version upgrade.
 source_bin=/usr/local/bin/tmpcleaner
@@ -270,10 +278,10 @@ check_shadowed_status() {
 # the PATH mismatch instead.
 check_migration_status() {
 	check_shadowed_status /usr/local/bin:/usr/bin:/bin \
-		'^(systemd|tmpcleaner):|tmpcleaner on PATH is' \
+		'^(systemd|tmpcleaner):|tmpcleaner on PATH is|\.pacnew' \
 		'warning: another tmpcleaner is installed at /usr/bin/tmpcleaner; the service runs /usr/local/bin/tmpcleaner' &&
 	check_shadowed_status /usr/bin:/bin \
-		'^(systemd|tmpcleaner):|another tmpcleaner is installed at' \
+		'^(systemd|tmpcleaner):|another tmpcleaner is installed at|\.pacnew' \
 		'warning: tmpcleaner on PATH is /usr/bin/tmpcleaner, but the service runs /usr/local/bin/tmpcleaner'
 }
 
