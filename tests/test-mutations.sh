@@ -460,6 +460,7 @@ emit-config-embedded-cr-skip	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit
 json-bytes-int64-overflow	"%s_files":%s,"%s_directories":%s,"%s_bytes":%s	"%s_files":%d,"%s_directories":%d,"%s_bytes":%d	FAIL: JSON preview and run records must emit apparent byte totals above INT64_MAX without printf errors or clamping
 dir-atime-inherit-x-glob	if (p ~ /[%\\]|[[*?]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	FAIL: globbed unaged X (deeper-star) must refuse before walking on systemd 261
 dir-atime-inherit-owner-dot	for (p in owner) if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	for (p in owner) if (0) { print "inherit"; exit }	FAIL: noncanonical owner (dot) with unaged X must refuse before walking on systemd 261
+nonzero-exit-counts-reset	if [ "$exit_status" -ne 0 ]; then	if false; then	FAIL: late signal after accounting on JSON metrics run must clear summary counts and publish counts_available 0
 EOF
 }
 

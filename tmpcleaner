@@ -76,12 +76,12 @@ finish() {
 		0) partial_walk_json=false ;;
 		*) partial_walk_json=null ;;
 	esac
+	if [ "$exit_status" -ne 0 ]; then
+		summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
+	fi
 	if [ "${TMPCLEANER_SUMMARY:-}" = json ]; then
 		json_kind=''
 		if [ "$previewing" = 0 ]; then
-			if [ "$exit_status" -ne 0 ]; then
-				summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
-			fi
 			json_kind=run json_prefix=removed
 			json_files=$summary_files json_directories=$summary_directories json_bytes=$summary_bytes json_counts=$counts_available
 		elif [ "$dry_run_mode" = --dry-run ]; then

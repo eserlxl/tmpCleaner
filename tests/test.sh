@@ -17782,6 +17782,94 @@ if [ "$status" -ne 42 ] || ! summary_ok 42 '"backend"' 0 0 0 false ||
 	fail=1
 fi
 rm -rf "$dir/duration" "$term_tmp" "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
+# A signal arriving after counts_available=true (before finish() disables traps)
+# must still clear summary counts and publish tmpcleaner_counts_available 0
+# while preserving cumulative removal counters regardless of TMPCLEANER_SUMMARY.
+late_sig_metrics_ok() {
+	grep -Fxq "tmpcleaner_removed_files $2" "$1" &&
+	grep -Fxq "tmpcleaner_removed_directories $3" "$1" &&
+	grep -Fxq "tmpcleaner_removed_bytes $4" "$1" &&
+	grep -Fxq 'tmpcleaner_counts_available 0' "$1" &&
+	grep -Fxq 'tmpcleaner_last_exit_status 143' "$1" &&
+	grep -Fxq 'tmpcleaner_last_failure{category="signal"} 1' "$1" &&
+	grep -Fxq "tmpcleaner_last_success_timestamp_seconds $5" "$1" &&
+	grep -Fxq "tmpcleaner_runs_total $6" "$1" &&
+	grep -Fxq "tmpcleaner_failures_total{category=\"signal\"} $7" "$1" &&
+	grep -Fxq "tmpcleaner_removed_files_total $8" "$1" &&
+	grep -Fxq "tmpcleaner_removed_directories_total $9" "$1" &&
+	grep -Fxq "tmpcleaner_removed_bytes_total ${10}" "$1"
+}
+late_sig_root=$(mktemp -d "$dir/late-sig.XXXXXX")
+late_sig_tmp=$(mktemp -d "$cfg/late-sig-tmp.XXXXXX")
+printf 'd %s - - - amM:12h\n' "$late_sig_root" > "$cfg/late-sig.conf"
+if ! LC_ALL=C gawk '
+	$0 ~ /^\t\tsummary_files=.* counts_available=true$/ {
+		print
+		print "\t\tkill -TERM \"\044\044\""
+		injected++
+		next
+	}
+	{ print }
+	END { exit (injected != 1) }
+' "$here/tmpcleaner" > "$cfg/late-sig-tmpcleaner"; then
+	echo 'FAIL: could not construct late-signal fixture'
+	fail=1
+else
+	printf 'first' > "$late_sig_root/f0"
+	old "$late_sig_root/f0"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$late_sig_tmp" DATE_SHIM_VALUE=2000000050 \
+		TMPCLEANER_CONF="$cfg/late-sig.conf" TMPCLEANER_METRICS="$cfg/late-sig-first.prom" \
+		sh "$cfg/late-sig-tmpcleaner" >/dev/null 2>&1 || status=$?
+	if [ "$status" -ne 143 ] || [ -e "$late_sig_root/f0" ] ||
+		[ -n "$(find "$late_sig_tmp" -mindepth 1 -print -quit)" ] ||
+		! late_sig_metrics_ok "$cfg/late-sig-first.prom" 1 0 5 0 1 1 0 0 0; then
+		echo 'FAIL: late signal after accounting on first non-JSON metrics run must publish counts_available 0 and zero cumulative removal counters'
+		fail=1
+	fi
+	printf '12345' > "$late_sig_root/f1"
+	old "$late_sig_root/f1"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$late_sig_tmp" DATE_SHIM_VALUE=2000000100 \
+		TMPCLEANER_CONF="$cfg/late-sig.conf" TMPCLEANER_METRICS="$cfg/late-sig.prom" \
+		sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+	if [ "$status" -ne 0 ] || [ -e "$late_sig_root/f1" ] ||
+		! grep -Fxq 'tmpcleaner_counts_available 1' "$cfg/late-sig.prom" ||
+		! grep -Fxq 'tmpcleaner_removed_files_total 1' "$cfg/late-sig.prom" ||
+		! grep -Fxq 'tmpcleaner_removed_bytes_total 5' "$cfg/late-sig.prom"; then
+		echo 'FAIL: baseline run before late-signal test must initialize cumulative counters'
+		fail=1
+	fi
+	mkdir "$late_sig_root/d2"
+	printf '1234567' > "$late_sig_root/f2"
+	old "$late_sig_root/d2" "$late_sig_root/f2"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$late_sig_tmp" DATE_SHIM_VALUE=2000000200 \
+		TMPCLEANER_CONF="$cfg/late-sig.conf" TMPCLEANER_METRICS="$cfg/late-sig.prom" \
+		sh "$cfg/late-sig-tmpcleaner" >/dev/null 2>&1 || status=$?
+	if [ "$status" -ne 143 ] || [ -e "$late_sig_root/f2" ] || [ -e "$late_sig_root/d2" ] ||
+		[ -n "$(find "$late_sig_tmp" -mindepth 1 -print -quit)" ] ||
+		! late_sig_metrics_ok "$cfg/late-sig.prom" 1 1 7 2000000100 2 1 1 0 5; then
+		echo 'FAIL: late signal after accounting on non-JSON metrics run must publish counts_available 0 and preserve cumulative removal counters'
+		fail=1
+	fi
+	printf '123456789' > "$late_sig_root/f3"
+	old "$late_sig_root/f3"
+	status=0
+	CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPDIR="$late_sig_tmp" DATE_SHIM_VALUE=2000000300 \
+		TMPCLEANER_CONF="$cfg/late-sig.conf" TMPCLEANER_METRICS="$cfg/late-sig.prom" \
+		TMPCLEANER_SUMMARY=json \
+		sh "$cfg/late-sig-tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
+	if [ "$status" -ne 143 ] || [ -e "$late_sig_root/f3" ] ||
+		[ -n "$(find "$late_sig_tmp" -mindepth 1 -print -quit)" ] ||
+		! summary_ok 143 '"signal"' 0 0 0 false ||
+		! late_sig_metrics_ok "$cfg/late-sig.prom" 1 0 9 2000000100 3 2 1 0 5; then
+		echo 'FAIL: late signal after accounting on JSON metrics run must clear summary counts and publish counts_available 0'
+		fail=1
+	fi
+fi
+rm -rf "$late_sig_root" "$late_sig_tmp" "$cfg/late-sig.conf" "$cfg/late-sig-tmpcleaner" \
+	"$cfg/late-sig-first.prom" "$cfg/late-sig-first.lck" "$cfg/late-sig.prom" "$cfg/late-sig.lck" "$cfg/summary.err"
 # Opt-in TMPCLEANER_CLEANUP_TIMEOUT bounds hung systemd-tmpfiles --clean runs,
 # preserves post-cleanup accounting, JSON, metrics, and scratch cleanup, and
 # validates without applying in preview, check, check-config, and status modes.
