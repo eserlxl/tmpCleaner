@@ -3912,8 +3912,7 @@ check_entries() {
 		}
 		case "$entries" in
 			*!*)
-				check_note "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"
-				refuse_check
+				check_error "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"
 				;;
 			*M*) entries=contains-mount ;;
 			*) entries=${#entries} ;;

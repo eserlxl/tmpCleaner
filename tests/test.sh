@@ -9097,6 +9097,27 @@ for bad_entry_dir in "$check0_perf/nldir" "$check0_perf/crdir"; do
 		echo "FAIL: --check0 must reject directories holding control newline/CR filenames ($bad_entry_dir)"
 		fail=1
 	fi
+	status=0
+	CLEAN_SHIM_STDOUT="<30>Would remove file \"$check0_perf/d1/f1\"." \
+		CLEAN_SHIM_STDERR="<28>Opening directory \"$check0_perf/unrelated\" failed, ignoring: Permission denied" \
+		CLEAN_SHIM_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$bad_entry_dir" \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	printf '%s\n' 'tmpcleaner: --check cannot judge a directory holding names with newlines or carriage returns' > "$cfg/check0.expected"
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo "FAIL: --check under backend status 73 must reject newline/CR directories with only its diagnostic ($bad_entry_dir)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$check0_perf/d1" "$bad_entry_dir" |
+		CLEAN_SHIM_STDOUT="<30>Would remove file \"$check0_perf/d1/f1\"." \
+		CLEAN_SHIM_STDERR="<28>Opening directory \"$check0_perf/unrelated\" failed, ignoring: Permission denied" \
+		CLEAN_SHIM_STATUS=73 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+		> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	printf '%s\n' "tmpcleaner: --check0 cannot judge a directory holding names with newlines or carriage returns: $bad_entry_dir" > "$cfg/check0.expected"
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.err"; then
+		echo "FAIL: --check0 under backend status 73 must reject newline/CR directories with only its diagnostic ($bad_entry_dir)"
+		fail=1
+	fi
 done
 rm -rf "$check0_perf" "$cfg/find.log" "$cfg/find1.log" "$cfg/rp.log"
 for bad_check0 in "$dir/missing" relative "$newline"; do

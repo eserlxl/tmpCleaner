@@ -461,6 +461,7 @@ json-bytes-int64-overflow	"%s_files":%s,"%s_directories":%s,"%s_bytes":%s	"%s_fi
 dir-atime-inherit-x-glob	if (p ~ /[%\\]|[[*?]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	FAIL: globbed unaged X (deeper-star) must refuse before walking on systemd 261
 dir-atime-inherit-owner-dot	for (p in owner) if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	for (p in owner) if (0) { print "inherit"; exit }	FAIL: noncanonical owner (dot) with unaged X must refuse before walking on systemd 261
 nonzero-exit-counts-reset	if [ "$exit_status" -ne 0 ]; then	if false; then	FAIL: late signal after accounting on JSON metrics run must clear summary counts and publish counts_available 0
+check-entries-newline-no-preview-dump	check_error "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"	check_note "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"; refuse_check	FAIL: --check under backend status 73 must reject newline/CR directories with only its diagnostic
 EOF
 }
 
