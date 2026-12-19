@@ -11531,12 +11531,126 @@ for cc_case in plain prefix exclude-prefix exclude-from0 strict pressure summary
 	esac
 	cc_run "$@"
 	cc_env=
-	if [ "$cc_status" -ne 0 ] || ! cc_untouched || grep -Fq 'tmpcleaner: cannot' "$cfg/cc.err"; then
+	if [ "$cc_status" -ne 0 ] || ! cc_untouched ||
+		grep -Fq -e 'tmpcleaner: cannot' -e 'is excluded, but the cleanup rule for ' "$cfg/cc.err"; then
 		echo "FAIL: --check-config must accept a valid configuration with drop-ins silently and without scans ($cc_case)"
 		sed 's/^/  /' "$cfg/cc.err"
 		fail=1
 	fi
 done
+# Literal overrides are advisory, even if neither configured path exists yet.
+cc_override_warning() {
+	printf '%stmpcleaner: warning: %s is excluded, but the cleanup rule for %s still cleans it\n' "${3:-}" "$1" "$2"
+}
+cc_audit_run() { TMPCLEANER_FULL_PERCENT=1 cc_run "$@"; }
+for cc_type in d D e r R x X; do
+	for cc_path in "$cc_root/audit" "$cc_root/audit/cache"; do
+		case "$cc_type" in
+			d|D) printf 'x %s/audit\n%s %s - - - amM:12h\n' "$cc_root" "$cc_type" "$cc_path" ;;
+			# These types must come first to win in the glob-rule table.
+			*) printf '%s %s - - - amM:12h\nx %s/audit\n' "$cc_type" "$cc_path" "$cc_root" ;;
+		esac > "$cfg/cc.stage"
+		cc_audit_run "--drop-in=05-override.conf=$cfg/cc.stage"
+		cc_override_warning "$cc_root/audit" "$cc_path" > "$cfg/cc.expected"
+		if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+			echo "FAIL: --check-config must warn about a staged literal override ($cc_type) at $cc_path"
+			sed 's/^/  /' "$cfg/cc.err"
+			fail=1
+		fi
+	done
+done
+printf 'd %s/imported/cache - - - amM:12h\n' "$cc_root" > "$cfg/cc.stage"
+mkdir -p "$cfg/cc-tmpfiles/usr/lib/tmpfiles.d" "$cfg/cc-tmpfiles/etc/tmpfiles.d"
+printf 'x %s/imported\n' "$cc_root" > "$cfg/cc-tmpfiles/usr/lib/tmpfiles.d/keep.conf"
+printf 'x %s/imported - - - -\n' "$cc_root" > "$cfg/cc-tmpfiles/etc/tmpfiles.d/keep-again.conf"
+CAT_SHIM_ROOT=$cfg/cc-tmpfiles cc_audit_run "--drop-in=$cfg/cc.stage"
+cc_override_warning "$cc_root/imported" "$cc_root/imported/cache" > "$cfg/cc.expected"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must warn once about an imported literal exclusion override'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+# Two active rules on the same path report one warning for each exclusion.
+printf 'd %s/keep/cache - - - amM:12h\ne %s/keep/cache - - - amM:12h\n' "$cc_root" "$cc_root" > "$cfg/cc.stage"
+cc_audit_run "--drop-in=$cfg/cc.stage"
+cc_override_warning "$cc_root/keep" "$cc_root/keep/cache" > "$cfg/cc.expected"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must deduplicate literal cleanup roots'
+	fail=1
+fi
+cc_audit_run "--drop-in=$cfg/cc.stage" "--prefix=$cc_root/job"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --check-config must ignore literal cleanup roots omitted by --prefix'
+	fail=1
+fi
+# An unaged X can start a walk with an inherited age, even if its owner is
+# read later. An unaged d on the X path blocks that inheritance.
+printf 'x %s/inherit\nX %s/inherit/cache\nd %s - - - amM:12h\n' "$cc_root" "$cc_root" "$cc_root" > "$cfg/cc.stage"
+cc_audit_run "--drop-in=$cfg/cc.stage"
+cc_override_warning "$cc_root/inherit" "$cc_root/inherit/cache" > "$cfg/cc.expected"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must warn when a literal X inherits a cleanup age'
+	fail=1
+fi
+mkdir -p "$cc_root/keep/glob-a/cache"
+for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-first boot-exclusion boot-cleanup \
+	glob-exclusion glob-x glob-X aged-exclusion owner-only boot-specifier; do
+	case "$cc_quiet" in
+		component) printf 'd %s/keeps/cache - - - amM:12h\n' "$cc_root" ;;
+		unaged-first) printf 'd %s/keep/cache\nD %s/keep/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		unaged-boundary) printf 'd %s/keep\nX %s/keep\n' "$cc_root" "$cc_root" ;;
+		shadowed-glob)
+			printf 'e %s/keep - - - amM:12h\nR %s/keep - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		infinite-first)
+			printf 'x %s/infinite - - - infinity\nX %s/infinite\n' "$cc_root" "$cc_root" ;;
+		boot-exclusion) printf 'x! %s/boot\nd %s/boot/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		boot-cleanup) printf 'd! %s/keep/cache - - - amM:12h\n' "$cc_root" ;;
+		glob-exclusion) printf 'x %s/glob*\nd %s/glob/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		glob-x|glob-X) printf '%s %s/keep/glob-*/cache - - - amM:12h\n' "${cc_quiet#glob-}" "$cc_root" ;;
+		aged-exclusion) printf 'x %s/aged - - - amM:12h\nd %s/aged/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		owner-only) printf 'X %s/owner\nd %s/owner/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
+		boot-specifier) printf 'x %s/boot-%%b\nd %s/boot-%s/cache - - - amM:12h\n' "$cc_root" "$cc_root" "$override_boot_id" ;;
+	esac > "$cfg/cc.stage"
+	cc_audit_run "--drop-in=$cfg/cc.stage"
+	if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+		echo "FAIL: --check-config must stay silent without an active literal override ($cc_quiet)"
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
+printf 'x "%s/keep\tctl"\nd "%s/keep\tctl/cache\033" - - - amM:12h\n' "$cc_root" "$cc_root" > "$cfg/cc.stage"
+: > "$cfg/cc.err"
+cc_env="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/cc.err")"
+cc_audit_run "--drop-in=$cfg/cc.stage"
+cc_env=
+cc_override_warning "$cc_root/keep?ctl" "$cc_root/keep?ctl/cache?" '<4>' > "$cfg/cc.expected"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must mask both paths and use journal priority 4 for literal override warnings'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+mkdir "$cfg/cc-no-systemd-path"
+printf '#!/bin/sh\necho "systemd-path failed" >&2\nexit 1\n' > "$cfg/cc-no-systemd-path/systemd-path"
+chmod +x "$cfg/cc-no-systemd-path/systemd-path"
+printf 'x %%T/literal-keep\n' > "$cfg/cc.stage"
+PATH=$cfg/cc-no-systemd-path:$PATH cc_audit_run "--drop-in=$cfg/cc.stage"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --check-config must stay silent if the audit cannot resolve an exclusion specifier'
+	fail=1
+fi
+cat > "$cfg/cc-no-systemd-path/gawk" <<SHIM
+#!/bin/sh
+case "\${1:-}" in
+	*'BEGIN { config_audit = 1 }'*) : > "$cfg/cc-audit-failed"; exit 1 ;;
+esac
+exec "$(command -v gawk)" "\$@"
+SHIM
+chmod +x "$cfg/cc-no-systemd-path/gawk"
+PATH=$cfg/cc-no-systemd-path:$PATH cc_audit_run "--drop-in=$cfg/cc.stage"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ] || [ ! -e "$cfg/cc-audit-failed" ]; then
+	echo 'FAIL: --check-config must preserve successful validation if the advisory audit fails'
+	fail=1
+fi
 for cc_bad in "d $cc_root/new - - - bogusage" "e $cc_root/other 0999 - - amM:12h" "R $cc_root/gone - - - badage" \
 	"d $cc_root/new - nosuchuser - amM:12h" "zz $cc_root/new - - - amM:12h" "Q $cc_root/new - - - badage"; do
 	printf '%s\n' "$cc_bad" > "$cfg/cc.conf.d/50-bad.conf"
@@ -12351,6 +12465,16 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# The --check-config child passes advisory diagnostics through to status.
+printf 'x %s/keep\nd %s/keep/cache - - - amM:12h\n' "$st_root" "$st_root" >> "$cfg/st.conf"
+st_run
+cc_override_warning "$st_root/keep" "$st_root/keep/cache" > "$cfg/st.expected"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has "config: $cfg/st.conf: valid" ||
+	! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
+	echo 'FAIL: --status must relay literal exclusion override warnings and report a valid configuration'
+	fail=1
+fi
+printf 'd %s - - - amM:12h\n' "$st_root" > "$cfg/st.conf"
 # A scheduled timer, a rehearsal, a shadowed command and a failed last run, with
 # control bytes in an echoed value.
 st_units "$cfg/st-units/other-tmpcleaner" \

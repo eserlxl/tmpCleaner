@@ -2379,7 +2379,9 @@ build_excl() {
 	x_rule_paths rule '\n' "$2" > "$3" || return 1
 }
 
-# Resolve the same temporary-directory specifier for package selection, cleanup scope, and --check.
+# Resolve temporary-directory specifiers for package selection and cleanup scope.
+# Strict mode 1 also resolves the boot ID. Mode 2 is for the advisory audit,
+# which skips the boot ID and any temporary directory it cannot resolve.
 tmp_specifiers_awk='
 	function expand_tmp(path, strict, expanded, spec, cmd, saved, got, status) {
 		while (match(path, /%.|%$/)) {
@@ -2389,16 +2391,17 @@ tmp_specifiers_awk='
 			if (spec == "%%") spec = "%"
 			else if (spec == "%T") {
 				if (tmpdir == "") {
-					cmd = "systemd-path temporary"
+					cmd = strict == 2 ? "systemd-path temporary 2>/dev/null" : "systemd-path temporary"
 					saved = RS; RS = "\0"; got = (cmd | getline tmpdir); RS = saved
 					if (close(cmd) != 0 || got != 1 || !sub(/\n$/, "", tmpdir)) {
+						if (strict == 2) { tmpdir = ""; return "" }
 						print ENVIRON["ERR_TAG"] "tmpcleaner: cannot resolve %T: systemd-path temporary failed" > "/dev/stderr"
 						specifier_failed = 1
 						exit 1
 					}
 				}
 				spec = tmpdir
-			} else if (strict && spec == "%b") {
+			} else if (strict == 1 && spec == "%b") {
 				if (boot_id == "") {
 					cmd = "/proc/sys/kernel/random/boot_id"
 					saved = RS; RS = "\0"; got = (getline boot_id < cmd); status = close(cmd); RS = saved
@@ -2430,7 +2433,7 @@ literal_path_awk='
 			gsub(/%%/, "%", path)
 		} else {
 			if (path ~ /[[*?]/) return ""
-			path = expand_tmp(path, 1)
+			path = expand_tmp(path, config_audit ? 2 : 1)
 			if (path ~ /[[*?]/ || index(path, "\\")) return ""
 		}
 		if (substr(path, 1, 1) != "/") return ""
@@ -3891,6 +3894,105 @@ EOF
 	exit "$status_exit"
 fi
 
+# The rule-ownership walk shared by the attribution and exclusion diagnostics.
+# Feed each rules line to walk_rule, then call resolve_x in END. Set check to the
+# path being checked or leave it empty to visit all roots. The caller defines
+# block_above(root) for a root that keeps shallower cleanup roots out,
+# record(root, line, strict, x_owner) for a root that
+# may clean (strict skips the root itself; x_owner is the aged d/D/v/q/Q rule an
+# X inherits from), and note_unparsed(field) for an aged or X rule without a
+# literal path. Needs path_helpers_awk, tmpfiles_fields_awk and literal_path_awk.
+cleanup_walk_awk='
+	# The aged d/D/v/q/Q rule that governs an X rule, or "".
+	function owner_of(root, p) {
+		if ((root in owners) && !owners[root]) return ""
+		p = root
+		do {
+			if ((p in owners) && owners[p]) return owner_lines[p]
+		} while (sub(/\/[^/]*$/, "", p) && p != "")
+		return ""
+	}
+	# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
+	# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
+	# and ignores any later x/X whose aged/unaged state differs from the first.
+	function walk_rule(line, action, f, has_age, root, age_kind) {
+		action = decode_action(line)
+		if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) {
+			# Any other rule outside boot keeps each shallower cleanup root out of
+			# its path. A creating f/F/L/p/b/c rule also wins its path over a later
+			# d/D/v/q/Q/C rule; an adjusting rule lets one share it.
+			if (action !~ /^[fFLpbcwzZhHtTaA][-=~^+$?]*$/) return
+			split_rule_fields(line, f)
+			if (action ~ /^[fFLpbc]/) {
+				if ((root = literal_path(f[2], 1)) == "") return
+				if (!(root in first_dir)) first_dir[root] = 1
+			} else if ((root = literal_path(f[2])) == "") return
+			block_above(root)
+			return
+		}
+		split_rule_fields(line, f)
+		has_age = (6 in f) && rule_age(f[6]) != ""
+		# d/D/v/q/Q/C rules take * ? [ literally.
+		root = literal_path(f[2], action ~ /^[dDvqQC]/)
+		if (root == "") {
+			if (has_age || action ~ /^X/) note_unparsed(f[2])
+			return
+		}
+		# Glob-capable rules of different types can shadow each other at the
+		# same path. An explicit infinity also differs from an unset age.
+		if (check == "" && action ~ /^[erRxX]/) {
+			age_kind = infinite_age(f[6]) ? "infinity" : has_age
+			if ((root in first_glob) && first_glob[root] != age_kind) return
+			first_glob[root] = age_kind
+		}
+		if (action ~ /^[xX]/) {
+			if (!(root in first_keep)) first_keep[root] = has_age
+			if (first_keep[root] != has_age) return
+			# X rules wait for resolve_x, once every owner is known.
+			if (action ~ /^X/) {
+				if (has_age) aged_x_seen[root] = 1
+				if (check == "" || (under(check, root) && check != root)) {
+					x_roots[++x_n] = root
+					x_lines[x_n] = line
+					x_aged[x_n] = has_age
+				}
+				return
+			}
+			if (has_age && !(root in aged_x_seen)) record(root, line, 1, "")
+			return
+		}
+		# Only the first rule per path wins within d/D/v/q/Q/C, within e, and
+		# within r/R. Only d/D/v/q/Q pass an age on to X, so an unaged C does
+		# not stop that inheritance. Every winner, aged or not, keeps each
+		# shallower cleanup root out of its path. Record it before skipping it.
+		if (action ~ /^[dDvqQC]/) {
+			if (root in first_dir) return
+			first_dir[root] = 1
+			if (action !~ /^C/) {
+				owners[root] = has_age
+				owner_lines[root] = line
+			}
+		} else if (action ~ /^e/) {
+			if (root in first_e) return
+			first_e[root] = 1
+		} else {
+			if (root in first_r) return
+			first_r[root] = 1
+		}
+		block_above(root)
+		if (!has_age) return
+		# A lowercase r cleans only its own path, and R also cleans the path
+		# itself. Aged d/D/v/q/Q/C/e rules clean below their root, never the root.
+		if (action ~ /^r/) { if (check == "" || check == root) record(root, line, 0, "") }
+		else record(root, line, action !~ /^R/, "")
+	}
+	function resolve_x(i, x_owner) {
+		for (i = 1; i <= x_n; i++) {
+			x_owner = owner_of(x_roots[i])
+			if (x_owner != "" || x_aged[i]) record(x_roots[i], x_lines[i], 1, x_owner)
+		}
+	}'
+
 # --check-config validates what every mode reads: configuration, drop-ins,
 # imported exclusions, filters and mounts, the scope of every cleanup root,
 # and the syntax of every rule. The scratch directory and explicit exclusions
@@ -3915,6 +4017,34 @@ if [ "${1:-}" = --check-config ]; then
 		echo "${err_tag}tmpcleaner: a rule failed to parse" >&2
 		config_check_failed
 	fi
+	# Only configured exclusions can warrant advice. Only retained rules can
+	# start cleanup, and a child boundary cannot stop an independent root.
+	WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
+		function block_above(root) {}
+		function note_unparsed(field) {}
+		function record(root, line, strict, x_owner, excluded) {
+			if (!(line in configured_lines)) return
+			if (audited_roots[root]++) return
+			for (excluded in keeps)
+				if (under(root, excluded))
+					print ENVIRON["WARN_TAG"] "tmpcleaner: warning: " masked(excluded) " is excluded, but the cleanup rule for " masked(root) " still cleans it" > "/dev/stderr"
+		}
+		BEGIN { config_audit = 1 }
+		ARGIND == 1 {
+			sub(/\015$/, "")
+			# Scope filtering can turn a glob into literal rules. Only a
+			# rule already written literally in the config can warn.
+			configured_lines[$0] = 1
+			if (decode_action($0) !~ /^x[-=~^+$]*$/) next
+			split_rule_fields($0, f)
+			if (rule_age(f[6]) != "") next
+			excluded = literal_path(f[2])
+			if (excluded != "") keeps[excluded] = 1
+			next
+		}
+		{ walk_rule($0) }
+		END { resolve_x() }
+	' "$scratch/rules-raw" "$scratch/rules" || :
 	exit 0
 fi
 
@@ -4395,96 +4525,6 @@ if [ -n "$check$check0" ]; then
 	judge_check
 	# A closed output pipe can signal the shell during a verdict printf.
 	trap 'exit 2' PIPE
-	# The rule-ownership walk shared by print_cleanup_source and the excluded-but-cleaned
-	# note. Feed each rules line to walk_rule, then call resolve_x in END. The caller
-	# sets check and defines the hooks: block_above(root) for a root that keeps every
-	# shallower cleanup root out, record(root, line, strict, x_owner) for a root that
-	# may clean (strict skips the root itself; x_owner is the aged d/D/v/q/Q rule an
-	# X inherits from), and note_unparsed(field) for an aged or X rule without a
-	# literal path. Needs path_helpers_awk, tmpfiles_fields_awk and literal_path_awk.
-	cleanup_walk_awk='
-		# The aged d/D/v/q/Q rule that governs an X rule, or "".
-		function owner_of(root, p) {
-			if ((root in owners) && !owners[root]) return ""
-			p = root
-			do {
-				if ((p in owners) && owners[p]) return owner_lines[p]
-			} while (sub(/\/[^/]*$/, "", p) && p != "")
-			return ""
-		}
-		# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
-		# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
-		# and ignores any later x/X whose aged/unaged state differs from the first.
-		function walk_rule(line, action, f, has_age, root) {
-			action = decode_action(line)
-			if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) {
-				# Any other rule outside boot keeps each shallower cleanup root out of
-				# its path. A creating f/F/L/p/b/c rule also wins its path over a later
-				# d/D/v/q/Q/C rule; an adjusting rule lets one share it.
-				if (action !~ /^[fFLpbcwzZhHtTaA][-=~^+$?]*$/) return
-				split_rule_fields(line, f)
-				if (action ~ /^[fFLpbc]/) {
-					if ((root = literal_path(f[2], 1)) == "") return
-					if (!(root in first_dir)) first_dir[root] = 1
-				} else if ((root = literal_path(f[2])) == "") return
-				block_above(root)
-				return
-			}
-			split_rule_fields(line, f)
-			has_age = (6 in f) && rule_age(f[6]) != ""
-			# d/D/v/q/Q/C rules take * ? [ literally.
-			root = literal_path(f[2], action ~ /^[dDvqQC]/)
-			if (root == "") {
-				if (has_age || action ~ /^X/) note_unparsed(f[2])
-				return
-			}
-			if (action ~ /^[xX]/) {
-				if (!(root in first_keep)) first_keep[root] = has_age
-				if (first_keep[root] != has_age) return
-				# X rules wait for resolve_x, once every owner is known.
-				if (action ~ /^X/) {
-					if (has_age) aged_x_seen[root] = 1
-					if (under(check, root) && check != root) {
-						x_roots[++x_n] = root
-						x_lines[x_n] = line
-						x_aged[x_n] = has_age
-					}
-					return
-				}
-				if (has_age && !(root in aged_x_seen)) record(root, line, 1, "")
-				return
-			}
-			# Only the first rule per path wins within d/D/v/q/Q/C, within e, and
-			# within r/R. Only d/D/v/q/Q pass an age on to X, so an unaged C does
-			# not stop that inheritance. Every winner, aged or not, keeps each
-			# shallower cleanup root out of its path. Record it before skipping it.
-			if (action ~ /^[dDvqQC]/) {
-				if (root in first_dir) return
-				first_dir[root] = 1
-				if (action !~ /^C/) {
-					owners[root] = has_age
-					owner_lines[root] = line
-				}
-			} else if (action ~ /^e/) {
-				if (root in first_e) return
-				first_e[root] = 1
-			} else {
-				if (root in first_r) return
-				first_r[root] = 1
-			}
-			block_above(root)
-			if (!has_age) return
-			# A lowercase r cleans only its own path, and R also cleans the path
-			# itself. Aged d/D/v/q/Q/C/e rules clean below their root, never the root.
-			if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }
-			else record(root, line, action !~ /^R/, "")
-		}
-		function resolve_x(i, x_owner) {
-			for (i = 1; i <= x_n; i++) {
-				x_owner = owner_of(x_roots[i])
-				if (x_owner != "" || x_aged[i]) record(x_roots[i], x_lines[i], 1, x_owner)
-			}
-		}'
 	# Name the deepest selected literal cleanup root at or above the path, chosen as
 	# the excluded-but-cleaned note chooses it, and the file that holds its rule.
 	# clean-sources has one line per rules-raw rule that may clean, in order.

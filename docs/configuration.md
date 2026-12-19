@@ -88,6 +88,9 @@ passes every rule to `systemd-tmpfiles`, so an invalid age, mode, user or type
 on a `d`, `e` or `R` line fails too. It exits `0` with empty stdout when the
 configuration, drop-ins, `TMPCLEANER_*` values and every rule are valid, `1`
 naming the offending rule, file or setting, and `2` on unsupported arguments.
+On a valid configuration it warns on stderr when an active literal cleanup
+rule overrides a configured or imported literal, unaged `x` exclusion.
+The warning names both paths and the check still exits `0`.
 See [the CLI reference](cli-reference.md#options).
 
 Use lowercase `x` to keep a directory and its contents during a parent cleanup
