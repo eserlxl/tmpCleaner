@@ -41,8 +41,8 @@ for path in $(call shell_quote,$(CONFDIR)/tmpcleaner.conf.default) $(1); do \
 done
 endef
 
-# A staged file operand must name the exact destination checked above.
-install_file = install -D $(if $(DESTDIR),-T)
+# A file operand must name the exact destination rather than copying into a directory.
+install_file = install -DT
 
 # The wrapper reads /etc/tmpcleaner by default, so the unit names any other CONFDIR.
 install:
@@ -57,6 +57,8 @@ install:
 			if (substr(confdir, 1, 1) != "/") { \
 				print "make install: CONFDIR must be absolute" > "/dev/stderr"; exit 1 \
 			} \
+			while (length(confdir) > 1 && substr(confdir, length(confdir), 1) == "/") \
+				confdir = substr(confdir, 1, length(confdir) - 1); \
 			for (i = 1; i < 32; i++) escape[sprintf("%c", i)] = sprintf("\\x%02x", i); \
 			escape[sprintf("%c", 127)] = "\\x7f"; escape[sprintf("%c", 92)] = "\\\\"; \
 			escape[sprintf("%c", 34)] = "\\\""; escape["%"] = "%%"; \
@@ -67,7 +69,7 @@ install:
 			if (confdir != "/etc/tmpcleaner") { \
 				encoded = ""; \
 				for (i = 1; i <= length(confdir); i++) { c = substr(confdir, i, 1); encoded = encoded (c in escape ? escape[c] : c) } \
-				$$0 = $$0 "\nEnvironment=\"TMPCLEANER_CONF=" encoded "/tmpcleaner.conf\"" \
+				$$0 = $$0 "\nEnvironment=\"TMPCLEANER_CONF=" (confdir == "/" ? "" : encoded) "/tmpcleaner.conf\"" \
 			} \
 		} \
 		{ print } END { if (!found) exit 1 }' tmpcleaner.service && printf x) && \
@@ -176,9 +178,14 @@ preview:
 	rc=0; TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D= sh ./tmpcleaner --dry-run > "$$tmp" 2>&1 || rc=$$?; \
 	exec < "$$tmp" || exit 1; \
 	mv -fT -- "$$tmp" preview.txt || exit 1; \
-	trap - EXIT; \
+	trap - EXIT HUP INT TERM; \
 	if [ $$rc -ne 0 ] && [ $$rc -ne 73 ]; then cat >&2; exit $$rc; fi; \
-	printf '%s\n' "$$(grep '^tmpcleaner: would remove'); see preview.txt"
+	LC_ALL=C gawk ' \
+		/^tmpcleaner: would remove [0-9]+ files and [0-9]+ directories/ { summary = $$0 } \
+		END { \
+			print (summary != "" ? summary "; see preview.txt" : "see preview.txt"); \
+			if (fflush() != 0) exit 1 \
+		}'
 
 # Warning level and above; notes and style hints stay advisory.
 # Dataflow analysis of the 24k-line suite peaks above 25 GB of memory, so the

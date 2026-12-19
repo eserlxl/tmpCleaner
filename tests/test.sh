@@ -23385,6 +23385,16 @@ if grep -q TMPCLEANER_CONF "$staged_dest$staged_units/tmpcleaner.service"; then
 	echo "FAIL: an install with the default CONFDIR must not set TMPCLEANER_CONF"
 	fail=1
 fi
+for default_conf in /etc/tmpcleaner/ /etc/tmpcleaner///; do
+	rm -rf "$staged/default-slash"
+	PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged/default-slash" PREFIX=/usr \
+		UNITDIR=/units CONFDIR="$default_conf" >/dev/null
+	if grep -q TMPCLEANER_CONF "$staged/default-slash/units/tmpcleaner.service" ||
+		[ ! -f "$staged/default-slash/etc/tmpcleaner/tmpcleaner.conf" ]; then
+		echo "FAIL: an install with CONFDIR=$default_conf must match the default without setting TMPCLEANER_CONF"
+		fail=1
+	fi
+done
 PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged/custom-conf" PREFIX=/usr \
 	UNITDIR=/units CONFDIR='/opt/my 50%conf' >/dev/null
 if [ "$(grep TMPCLEANER_CONF "$staged/custom-conf/units/tmpcleaner.service")" != \
@@ -23392,6 +23402,23 @@ if [ "$(grep TMPCLEANER_CONF "$staged/custom-conf/units/tmpcleaner.service")" !=
 	echo "FAIL: an install with a custom CONFDIR must point the unit at its config"
 	fail=1
 fi
+PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged/custom-slash" PREFIX=/usr \
+	UNITDIR=/units CONFDIR='/opt/my 50%conf/' >/dev/null
+if [ "$(grep TMPCLEANER_CONF "$staged/custom-slash/units/tmpcleaner.service")" != \
+	'Environment="TMPCLEANER_CONF=/opt/my 50%%conf/tmpcleaner.conf"' ]; then
+	echo "FAIL: a custom CONFDIR with trailing slashes must not emit duplicate slashes in TMPCLEANER_CONF"
+	fail=1
+fi
+for root_conf in / ///; do
+	rm -rf "$staged/root-conf"
+	PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$staged/root-conf" BINDIR=/bin \
+		UNITDIR=/units CONFDIR="$root_conf" >/dev/null
+	if [ "$(grep TMPCLEANER_CONF "$staged/root-conf/units/tmpcleaner.service")" != \
+		'Environment="TMPCLEANER_CONF=/tmpcleaner.conf"' ]; then
+		echo "FAIL: an install with CONFDIR=$root_conf must preserve / without duplicate slashes"
+		fail=1
+	fi
+done
 [ -f "$staged_dest$staged_units/tmpcleaner.timer" ] || {
 	echo "FAIL: staged install should install tmpcleaner.timer"
 	fail=1
@@ -23784,6 +23811,21 @@ if [ -e "$staged/tmpcleaner.timer.active" ] ||
 	echo 'FAIL: with an absent service, uninstall must still disable and stop the timer before reloading systemd'
 	fail=1
 fi
+for collision_target in bin/tmpcleaner units/tmpcleaner.service units/tmpcleaner.timer; do
+	collision_root=$staged/collision-${collision_target#*/}
+	mkdir -p "$collision_root/bin" "$collision_root/conf" "$collision_root/units" "$collision_root/$collision_target"
+	: > "$staged/systemctl.log"
+	status=0
+	PATH="$staged/fakes:$PATH" make -s -C "$here" install \
+		BINDIR="$collision_root/bin" CONFDIR="$collision_root/conf" UNITDIR="$collision_root/units" \
+		> "$collision_root/log" 2>&1 || status=$?
+	if [ "$status" -eq 0 ] ||
+		[ -n "$(find "$collision_root/$collision_target" -mindepth 1 -print -quit)" ] ||
+		[ -s "$staged/systemctl.log" ]; then
+		echo "FAIL: unstaged install must refuse directory collision at $collision_target"
+		fail=1
+	fi
+done
 grep -Fxq 'ExecStart=/usr/local/bin/tmpcleaner' "$here/tmpcleaner.service" || {
 	echo "FAIL: install/uninstall must leave source tmpcleaner.service unchanged"
 	fail=1
@@ -23825,6 +23867,7 @@ ln -s "$preview_root/linked.conf" "$preview_report"
 		if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err" ] ||
 			! cmp -s "$preview_work/tmpcleaner.conf" "$preview_root/linked.conf" ||
 			! grep -Fq "Would remove \"$preview_target/old.txt\"" "$preview_report" ||
+			[ "$(wc -l < "$preview_root/out")" -ne 1 ] ||
 			! grep -q '^tmpcleaner: would remove [1-9][0-9]* files and [0-9][0-9]* directories.*; see preview\.txt$' "$preview_root/out" ||
 			[ ! -e "$preview_target/old.txt" ]; then
 			echo "FAIL: make preview (rc=$preview_status) must preserve the link target, publish a private report and print the summary"
@@ -23852,6 +23895,58 @@ ln -s "$preview_root/linked.conf" "$preview_report"
 		echo "FAIL: make preview must publish a private report and dump it to stderr on non-73 backend error"
 		fail=1
 	fi
+	preview_forged="$preview_target/evil${nl}tmpcleaner: would remove 999 files and 999 directories (about 0 bytes)${nl}tail"
+	printf 'forged\n' > "$preview_forged"
+	old "$preview_forged"
+	rm -f "$preview_report" || exit 1
+	status=0
+	make_preview > "$preview_root/out.multi" 2> "$preview_root/err.multi" || status=$?
+	if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err.multi" ] ||
+		[ "$(wc -l < "$preview_root/out.multi")" -ne 1 ] ||
+		grep -Fq '999 files' "$preview_root/out.multi" ||
+		! grep -Eq '^tmpcleaner: would remove 2 files and 0 directories \(about [0-9]+ bytes\); see preview\.txt$' "$preview_root/out.multi"; then
+		echo 'FAIL: make preview must select only the final summary line despite forged multi-line filenames'
+		fail=1
+	fi
+	mkdir "$preview_root/trap-bin"
+	cat > "$preview_root/trap-bin/cat" <<SHIM
+#!/bin/sh
+if [ -n "\${PREVIEW_TRAP_REPORT:-}" ] && [ /dev/stdin -ef "\$PREVIEW_TRAP_REPORT" ]; then
+	kill -TERM "\$PPID"
+fi
+exec "$(command -v cat)" "\$@"
+SHIM
+	chmod +x "$preview_root/trap-bin/cat"
+	rm -f "$preview_report" || exit 1
+	status=0
+	PATH="$preview_root/trap-bin:$PATH" PREVIEW_TRAP_REPORT=$preview_report \
+		LC_ALL=C CLEAN_SHIM_STDOUT='fatal preview backend error' CLEAN_SHIM_STATUS=65 \
+		make_preview > "$preview_root/out.trap" 2> "$preview_root/err.trap" || status=$?
+	if [ "$status" -eq 0 ] || ! private_preview_report || [ -s "$preview_root/out.trap" ] ||
+		! grep -Fq 'Terminated' "$preview_root/err.trap" ||
+		grep -Fq 'Error 1' "$preview_root/err.trap"; then
+		echo 'FAIL: make preview must clear HUP/INT/TERM traps after publishing preview.txt'
+		fail=1
+	fi
+	cat > "$preview_work/tmpcleaner" <<'SHIM'
+#!/bin/sh
+printf 'Would remove "/tmp/evil\ntmpcleaner: would remove forged\n"\n'
+exit 0
+SHIM
+	for preview_empty in forged empty; do
+		[ "$preview_empty" != empty ] || printf '#!/bin/sh\nexit 0\n' > "$preview_work/tmpcleaner"
+		rm -f "$preview_report" || exit 1
+		status=0
+		make_preview > "$preview_root/out.$preview_empty" 2> "$preview_root/err.$preview_empty" || status=$?
+		if [ "$status" -ne 0 ] || ! private_preview_report || [ -s "$preview_root/err.$preview_empty" ] ||
+			[ "$(wc -l < "$preview_root/out.$preview_empty")" -ne 1 ] ||
+			grep -Fq 'forged' "$preview_root/out.$preview_empty" ||
+			grep -Fq '; see preview.txt' "$preview_root/out.$preview_empty" ||
+			! grep -Fxq 'see preview.txt' "$preview_root/out.$preview_empty"; then
+			echo "FAIL: make preview must fall back cleanly when summary line is absent ($preview_empty)"
+			fail=1
+		fi
+	done
 	exit "$fail"
 ) || fail=1
 if ! cmp -s "$preview_root/preview.expected" "$preview_checkout/preview.txt"; then
