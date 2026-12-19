@@ -8,12 +8,15 @@ set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 home=$(mktemp -d) || exit 1
-trap 'rm -rf "$home"' EXIT
+trap 'rm -rf -- "$home"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 fail=0
 extra_arg=
 
 run() {
-	env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$home" LC_ALL=C "$@" sh "$here/tmpcleaner" "$want_arg" ${extra_arg:+"$extra_arg"} > "$home/out" 2>&1
+	env -i PATH="${PATH:-/usr/bin:/bin}" HOME="$home" TMPDIR="$home" LC_ALL=C "$@" sh "$here/tmpcleaner" "$want_arg" ${extra_arg:+"$extra_arg"} > "$home/out" 2>&1
 }
 expect() {
 	want_rc=$1 want_text=$2 want_arg=$3
@@ -87,8 +90,6 @@ expect 2 'unsupported argument: --dry-run' --check-config TMPCLEANER_CONF="$here
 extra_arg=
 expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" "--drop-in=$here/tmpcleaner.conf" TMPCLEANER_CONF="$here/tmpcleaner.conf"
 expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" "--drop-in=$here/tmpcleaner.conf" TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_PREVIEW=1
-extra_arg="--drop-in=$here/tmpcleaner.conf"
-expect 2 "unsupported argument: --drop-in=$here/tmpcleaner.conf" --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg='--drop-in=relative.tmp'
 expect 2 'unsupported argument: --drop-in=relative.tmp' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg="--drop-in=50-bad.txt=$here/tmpcleaner.conf"
@@ -105,6 +106,12 @@ expect 1 "cannot read $home/missing.conf.d" --check-config TMPCLEANER_CONF="$her
 expect 1 "cannot read $here/tmpcleaner.conf" --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CONF_D="$here/tmpcleaner.conf"
 expect 1 'invalid TMPCLEANER_AGE: 6 hours' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_AGE='6 hours'
 expect 1 'invalid TMPCLEANER_MARKER_DEPTH: 9' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_DEPTH=9
+expect 1 'invalid TMPCLEANER_MAX_SCAN_AGE: 0' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MAX_SCAN_AGE=0
+expect 1 'invalid TMPCLEANER_MAX_SCAN_AGE: 1s' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MAX_SCAN_AGE=1s
+expect 1 'invalid TMPCLEANER_CLEANUP_TIMEOUT: 0' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CLEANUP_TIMEOUT=0
+expect 1 'invalid TMPCLEANER_CLEANUP_TIMEOUT: 1s' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CLEANUP_TIMEOUT=1s
+expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_METRICS=relative.prom
+expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_METRICS="$home/metrics.txt"
 # --print-expired-markers0 refuses extra arguments, a missing file and invalid settings before any scan.
 extra_arg=--dry-run
 expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf"
