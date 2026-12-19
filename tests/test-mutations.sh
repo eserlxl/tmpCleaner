@@ -483,6 +483,24 @@ check-multi-driver-single-retained	if [ "$retained_count" -eq 1 ]; then	if false
 check-multi-driver-subset-retained	elif [ "$retained_count" -gt 1 ]; then	elif false; then	FAIL: --check must attribute the blocking aged x rule when multiple active aged x drivers are retained
 config-fingerprint-stat-deref	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	LC_ALL=C stat --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-link-dropin)
 config-fingerprint-conf-d-dir	set -- "$@" "$conf_d"	:	FAIL: real run must refuse cleanup when configuration changes during preparation (remove-confd-env)
+status-timer-need-reload	warn_need_reload tmpcleaner.timer	:	FAIL: --status must warn with exit 0 when tmpcleaner.timer has NeedDaemonReload=yes
+status-service-need-reload	warn_need_reload tmpcleaner.service	:	FAIL: --status must warn with exit 0 when tmpcleaner.service has NeedDaemonReload=yes
+status-sandbox-path-modifier-colon	sub(/^[-+:]+/, "", p)	sub(/^[-+]+/, "", p)	FAIL: --status must accept ReadWritePaths=:/tmp as covering /tmp under ProtectSystem=strict
+status-sandbox-path-modifier-minus	sub(/^[-+:]+/, "", p)	sub(/^[+:]+/, "", p)	FAIL: --status must accept ReadWritePaths=-/tmp as covering /tmp under ProtectSystem=strict
+status-sandbox-path-whole-component	return target == entry || substr(target, 1, length(entry) + 1) == entry "/"	return target == entry || substr(target, 1, length(entry)) == entry	FAIL: --status must enforce whole-component matching for /dev under ProtectSystem=strict
+status-sandbox-tmp-protect-system	} else if (ps == "strict" && tmp_rw == 0) {	} else if (0 && ps == "strict" && tmp_rw == 0) {	FAIL: --status must warn when ProtectSystem=strict lacks ReadWritePaths= covering /tmp ()
+status-sandbox-tmp-readonly-paths	if (tmp_ro > tmp_rw) {	if (0 && tmp_ro > tmp_rw) {	FAIL: --status must warn when ReadOnlyPaths=/tmp covers /tmp without ReadWritePaths=
+status-sandbox-metrics-protect-system	} else if (ps_ro > mdir_rw) {	} else if (0 && ps_ro > mdir_rw) {	FAIL: --status must warn when ProtectSystem=strict blocks metrics directory (/tmp)
+status-sandbox-metrics-protect-system-full	} else if (ps == "full") {	} else if (0 && ps == "full") {	FAIL: --status must warn when ProtectSystem=full blocks metrics directory under /etc
+status-sandbox-metrics-protect-system-yes	} else if (ps == "yes") {	} else if (0 && ps == "yes") {	FAIL: --status must warn when ProtectSystem=yes blocks metrics directory under /usr
+status-sandbox-metrics-readonly-paths	if (mdir_ro > mdir_rw) {	if (0 && mdir_ro > mdir_rw) {	FAIL: --status must warn when ReadOnlyPaths= blocks metrics directory
+status-sandbox-metrics-state-dir	rw_n = add_unit_dirs(ENVIRON["UNIT_STATE_DIR"], "/var/lib", rw_paths, rw_n)	rw_n = rw_n	FAIL: --status must treat StateDirectory=node_exporter/textfile_collector as writable for /var/lib/node_exporter/textfile_collector/m.prom
+status-sandbox-metrics-dir-symlink-strip	sub(/:.*$/, "", w)	sub(/$/, "", w)	FAIL: --status must treat RuntimeDirectory=tmpcleaner:alias as writable for /run/tmpcleaner/sub/m.prom
+status-sandbox-metrics-protect-home	if (home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {	if (0 && home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {	FAIL: --status must warn when ProtectHome=yes blocks metrics directory /home/alice/metrics
+status-sandbox-metrics-protect-home-hard	if (home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {	if (home_ro > 0 && home_ro > mdir_rw) {	FAIL: --status must still warn when ProtectHome=yes hides metrics directory even with ReadWritePaths=
+status-sandbox-metrics-protect-home-ro-override	if (home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {	if (home_ro > 0) {	FAIL: --status must let ReadWritePaths= override ProtectHome=read-only for metrics directory
+status-dynamic-user-warning	if [ "$unit_dynamic_user" = yes ]; then	if false; then	FAIL: --status must warn with exit 0 when tmpcleaner.service has DynamicUser=yes
+status-nonroot-user-warning	*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;	*) ;;	FAIL: --status must warn with exit 0 when tmpcleaner.service has non-root User=tmpcleaner
 EOF
 }
 

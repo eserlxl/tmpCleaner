@@ -3322,7 +3322,10 @@ EOF
 	load_unit() {
 		unit_load='' unit_file='' unit_active='' unit_sub='' unit_last='' unit_next='' unit_next_boot=''
 		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files='' unit_env_paths=''
-		unit_private_tmp='' unit_result='' unit_code='' unit_status='' unit_exit_time='' unit_timeout_start=''
+		unit_private_tmp='' unit_need_reload='' unit_protect_system='' unit_rw_paths='' unit_ro_paths=''
+		unit_protect_home='' unit_user='' unit_dynamic_user=''
+		unit_runtime_dir='' unit_state_dir='' unit_cache_dir='' unit_logs_dir='' unit_config_dir=''
+		unit_result='' unit_code='' unit_status='' unit_exit_time='' unit_timeout_start=''
 		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
 			unit_value=${unit_line#*=}
 			case "$unit_line" in
@@ -3349,6 +3352,18 @@ EOF
 						fi
 					fi ;;
 				PrivateTmp=*) unit_private_tmp=$unit_value ;;
+				NeedDaemonReload=*) unit_need_reload=$unit_value ;;
+				ProtectSystem=*) unit_protect_system=$unit_value ;;
+				ReadWritePaths=*) unit_rw_paths=$unit_value ;;
+				ReadOnlyPaths=*) unit_ro_paths=$unit_value ;;
+				ProtectHome=*) unit_protect_home=$unit_value ;;
+				User=*) unit_user=$unit_value ;;
+				DynamicUser=*) unit_dynamic_user=$unit_value ;;
+				RuntimeDirectory=*) unit_runtime_dir=$unit_value ;;
+				StateDirectory=*) unit_state_dir=$unit_value ;;
+				CacheDirectory=*) unit_cache_dir=$unit_value ;;
+				LogsDirectory=*) unit_logs_dir=$unit_value ;;
+				ConfigurationDirectory=*) unit_config_dir=$unit_value ;;
 				Result=*) unit_result=$unit_value ;;
 				ExecMainCode=*) unit_code=$unit_value ;;
 				ExecMainStatus=*) unit_status=$unit_value ;;
@@ -3362,6 +3377,59 @@ EOF
 			*) unit_state=${unit_load:-unknown} ;;
 		esac
 	}
+	# Split a systemd C-quoted word list into out[1..count] and return count.
+	systemd_words_awk='
+		function utf8(cp) {
+			if (cp <= 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)) return ""
+			if (cp < 128) return sprintf("%c", cp)
+			if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+			if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+			return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+		}
+		function split_systemd_words(s, out,    n, i, count, word, quote, c, esc, seq, value, decoded, idx) {
+			delete out
+			n = length(s)
+			i = 1
+			count = 0
+			while (i <= n) {
+				while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++
+				if (i > n) break
+				word = ""
+				quote = ""
+				while (i <= n) {
+					c = substr(s, i, 1)
+					if (quote == "" && c ~ /[ \t\r\n]/) break
+					if (c == "\\") {
+						if (i == n) { word = word "\\"; i++; break }
+						i++
+						esc = substr(s, i, 1)
+						if (match(substr(s, i, 9), /^(x[[:xdigit:]]{2}|[0-3][0-7]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})/)) {
+							seq = substr(s, i, RLENGTH)
+							value = strtonum(seq ~ /^[0-3]/ ? "0" seq : "0x" substr(seq, 2))
+							if (seq ~ /^[uU]/) {
+								decoded = utf8(value)
+								if (decoded != "") { word = word decoded; i += RLENGTH; continue }
+							} else if (value > 0) {
+								word = word sprintf("%c", value); i += RLENGTH; continue
+							}
+							word = word "\\" seq; i += RLENGTH; continue
+						}
+						idx = index("abfnrtvs\\\"\047 ", esc)
+						word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : "\\" esc)
+						i++
+						continue
+					}
+					if (quote != "") {
+						if (c == quote) { quote = ""; i++; continue }
+					} else if (c == "\"" || c == "\047") { quote = c; i++; continue }
+					word = word c
+					i++
+				}
+				out[++count] = word
+			}
+			return count
+		}
+	'
 	# Parse TMPCLEANER_* assignments from systemd's C-quoted Environment= string,
 	# filtering through the 18-variable allowlist, and fill only variables unset
 	# in the caller environment and --env-file.
@@ -3370,54 +3438,13 @@ EOF
 		[ -n "$unit_env" ] || return 0
 		mkdir -p -- "$scratch/unit-env" || exit "$errstatus"
 		status_unit_keys=$(
-			OUT_DIR=$scratch/unit-env UNIT_ENV=$unit_env LC_ALL=C gawk '
-				function utf8(cp) {
-					if (cp <= 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)) return ""
-					if (cp < 128) return sprintf("%c", cp)
-					if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
-					if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
-					return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
-				}
+			OUT_DIR=$scratch/unit-env UNIT_ENV=$unit_env LC_ALL=C gawk "$systemd_words_awk"'
 				BEGIN {
 					'"$env_allowlist_awk"'
-					s = ENVIRON["UNIT_ENV"]
 					out_dir = ENVIRON["OUT_DIR"]
-					n = length(s)
-					i = 1
-					while (i <= n) {
-						while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++
-						if (i > n) break
-						word = ""
-						quote = ""
-						while (i <= n) {
-							c = substr(s, i, 1)
-							if (quote == "" && c ~ /[ \t\r\n]/) break
-							if (c == "\\") {
-								if (i == n) { word = word "\\"; i++; break }
-								i++
-								esc = substr(s, i, 1)
-								if (match(substr(s, i, 9), /^(x[[:xdigit:]]{2}|[0-3][0-7]{2}|u[[:xdigit:]]{4}|U[[:xdigit:]]{8})/)) {
-									seq = substr(s, i, RLENGTH)
-									value = strtonum(seq ~ /^[0-3]/ ? "0" seq : "0x" substr(seq, 2))
-									if (seq ~ /^[uU]/) {
-										decoded = utf8(value)
-										if (decoded != "") { word = word decoded; i += RLENGTH; continue }
-									} else if (value > 0) {
-										word = word sprintf("%c", value); i += RLENGTH; continue
-									}
-									word = word "\\" seq; i += RLENGTH; continue
-								}
-								idx = index("abfnrtvs\\\"\047 ", esc)
-								word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : "\\" esc)
-								i++
-								continue
-							}
-							if (quote != "") {
-								if (c == quote) { quote = ""; i++; continue }
-							} else if (c == "\"" || c == "\047") { quote = c; i++; continue }
-							word = word c
-							i++
-						}
+					word_n = split_systemd_words(ENVIRON["UNIT_ENV"], words)
+					for (i = 1; i <= word_n; i++) {
+						word = words[i]
 						eq = index(word, "=")
 						if (eq > 1) {
 							key = substr(word, 1, eq - 1)
@@ -3498,11 +3525,143 @@ EOF
 		done
 	}
 
+	warn_need_reload() {
+		[ "$unit_need_reload" = yes ] || return 0
+		status_line warning "$1 changed on disk; run: systemctl daemon-reload"
+	}
+	# Warn when tmpcleaner.service sandboxing blocks /tmp cleanup or writes to an
+	# effective valid TMPCLEANER_METRICS collector directory ($status_mdir).
+	warn_service_sandbox() {
+		if [ -z "$unit_protect_system" ] && [ -z "$unit_ro_paths" ] &&
+			{ [ -z "$status_mdir" ] || [ -z "$unit_protect_home" ]; }; then
+			return 0
+		fi
+		status_sandbox_warnings=$(
+			UNIT_PROTECT_SYSTEM=$unit_protect_system \
+			UNIT_PROTECT_HOME=$unit_protect_home \
+			UNIT_RW_PATHS=$unit_rw_paths \
+			UNIT_RO_PATHS=$unit_ro_paths \
+			UNIT_RUNTIME_DIR=$unit_runtime_dir \
+			UNIT_STATE_DIR=$unit_state_dir \
+			UNIT_CACHE_DIR=$unit_cache_dir \
+			UNIT_LOGS_DIR=$unit_logs_dir \
+			UNIT_CONFIG_DIR=$unit_config_dir \
+			STATUS_MDIR=$status_mdir \
+			LC_ALL=C gawk "$systemd_words_awk"'
+				function norm_path(p) {
+					gsub(/\/+/, "/", p)
+					if (length(p) > 1) sub(/\/+$/, "", p)
+					return p
+				}
+				function path_covers(entry, target) {
+					if (entry == "" || target == "") return 0
+					if (entry == "/") return substr(target, 1, 1) == "/"
+					return target == entry || substr(target, 1, length(entry) + 1) == entry "/"
+				}
+				function max_cover(list, count, target,    i, best) {
+					best = 0
+					for (i = 1; i <= count; i++) {
+						if (path_covers(list[i], target) && length(list[i]) > best)
+							best = length(list[i])
+					}
+					return best
+				}
+				function add_abs_paths(raw, dest,    words, n, i, p, count) {
+					count = 0
+					n = split_systemd_words(raw, words)
+					for (i = 1; i <= n; i++) {
+						p = words[i]
+						sub(/^[-+:]+/, "", p)
+						if (substr(p, 1, 1) != "/") continue
+						dest[++count] = norm_path(p)
+					}
+					return count
+				}
+				function add_unit_dirs(raw, base, dest, count,    words, n, i, w, d) {
+					n = split_systemd_words(raw, words)
+					for (i = 1; i <= n; i++) {
+						w = words[i]
+						sub(/:.*$/, "", w)
+						if (w == "" || substr(w, 1, 1) == "/") continue
+						if (("/" w "/") ~ /\/\.\.?\//) continue
+						d = norm_path(base "/" w)
+						if (d == base) continue
+						dest[++count] = d
+					}
+					return count
+				}
+				BEGIN {
+					ps = ENVIRON["UNIT_PROTECT_SYSTEM"]
+					ph = ENVIRON["UNIT_PROTECT_HOME"]
+					mdir_raw = ENVIRON["STATUS_MDIR"]
+					rw_n = add_abs_paths(ENVIRON["UNIT_RW_PATHS"], rw_paths)
+					ro_n = add_abs_paths(ENVIRON["UNIT_RO_PATHS"], ro_paths)
+
+					tmp_rw = max_cover(rw_paths, rw_n, "/tmp")
+					tmp_ro = max_cover(ro_paths, ro_n, "/tmp")
+					if (tmp_ro > tmp_rw) {
+						print "tmpcleaner.service ReadOnlyPaths= covers /tmp without ReadWritePaths= covering /tmp; cleanup cannot remove entries"
+					} else if (ps == "strict" && tmp_rw == 0) {
+						print "tmpcleaner.service has ProtectSystem=strict without ReadWritePaths= covering /tmp; cleanup cannot remove entries"
+					}
+
+					if (mdir_raw != "") {
+						mdir = norm_path(mdir_raw)
+						rw_n = add_unit_dirs(ENVIRON["UNIT_RUNTIME_DIR"], "/run", rw_paths, rw_n)
+						rw_n = add_unit_dirs(ENVIRON["UNIT_STATE_DIR"], "/var/lib", rw_paths, rw_n)
+						rw_n = add_unit_dirs(ENVIRON["UNIT_CACHE_DIR"], "/var/cache", rw_paths, rw_n)
+						rw_n = add_unit_dirs(ENVIRON["UNIT_LOGS_DIR"], "/var/log", rw_paths, rw_n)
+						rw_n = add_unit_dirs(ENVIRON["UNIT_CONFIG_DIR"], "/etc", rw_paths, rw_n)
+
+						mdir_rw = max_cover(rw_paths, rw_n, mdir)
+						mdir_ro = max_cover(ro_paths, ro_n, mdir)
+						ps_ro = 0
+						if (ps == "strict") {
+							if (!path_covers("/tmp", mdir) && !path_covers("/dev", mdir) &&
+								!path_covers("/proc", mdir) && !path_covers("/sys", mdir))
+								ps_ro = 1
+						} else if (ps == "full") {
+							if (path_covers("/etc", mdir) || path_covers("/usr", mdir) || path_covers("/efi", mdir)) ps_ro = 4
+							else if (path_covers("/boot", mdir)) ps_ro = 5
+						} else if (ps == "yes") {
+							if (path_covers("/usr", mdir) || path_covers("/efi", mdir)) ps_ro = 4
+							else if (path_covers("/boot", mdir)) ps_ro = 5
+						}
+
+						if (mdir_ro > mdir_rw) {
+							print "tmpcleaner.service ReadOnlyPaths= blocks writes to metrics directory " mdir_raw "; allow the directory with ReadWritePaths="
+						} else if (ps_ro > mdir_rw) {
+							print "tmpcleaner.service ProtectSystem=" ps " blocks writes to metrics directory " mdir_raw "; allow the directory with ReadWritePaths="
+						}
+
+						if (ph == "yes" || ph == "read-only" || ph == "tmpfs") {
+							home_ro = 0
+							if (path_covers("/home", mdir) || path_covers("/root", mdir)) home_ro = 5
+							else if (path_covers("/run/user", mdir)) home_ro = 9
+							if (home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {
+								print "tmpcleaner.service ProtectHome=" ph " blocks writes to metrics directory " mdir_raw "; runs cannot write metrics"
+							}
+						}
+					}
+					if (fflush() != 0) exit 1
+				}
+			'
+		) || exit "$errstatus"
+		if [ -n "$status_sandbox_warnings" ]; then
+			while IFS= read -r status_warn; do
+				[ -n "$status_warn" ] || continue
+				status_line warning "$status_warn"
+			done <<EOF
+$status_sandbox_warnings
+EOF
+		fi
+	}
+
 	status_systemd=0
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
-		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic &&
-		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp; then
+		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload &&
+		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory; then
 		status_systemd=1
 		load_unit tmpcleaner.service
 		[ "$unit_load" != loaded ] || status_fill_unit_env
@@ -3559,6 +3718,7 @@ EOF
 		fi
 	done
 	status_metrics=${status_val_TMPCLEANER_METRICS:-}
+	status_mdir=
 	if metrics_path_ok "$status_metrics"; then
 		status_mdir=${status_metrics%/*}
 		status_mdir=${status_mdir:-/}
@@ -3632,6 +3792,7 @@ EOF
 			*) status_line 'timer next run' "$unit_next" ;;
 		esac
 		warn_shadowed_unit tmpcleaner.timer
+		warn_need_reload tmpcleaner.timer
 	fi
 
 	load_unit tmpcleaner.service
@@ -3642,9 +3803,18 @@ EOF
 	status_line service "tmpcleaner.service from ${unit_fragment:-an unknown file}"
 	[ -z "$unit_dropins" ] || status_line 'service drop-ins' "$unit_dropins"
 	warn_shadowed_unit tmpcleaner.service
+	warn_need_reload tmpcleaner.service
 	case "$unit_private_tmp" in
 		''|no) ;;
 		*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;
+	esac
+	warn_service_sandbox
+	if [ "$unit_dynamic_user" = yes ]; then
+		status_line warning "tmpcleaner.service has DynamicUser=yes; running unprivileged hides other users' open files from in-use protection"
+	fi
+	case "$unit_user" in
+		''|root|0) ;;
+		*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;
 	esac
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=

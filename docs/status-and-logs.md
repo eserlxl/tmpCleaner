@@ -17,13 +17,18 @@ read-only in per-mount or superblock `ro` options), any `/tmp` age that
 `systemd-tmpfiles-clean.timer` applies, and,
 from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
 and scheduled, which unit file and command the service runs, any shadowed
-`tmpcleaner.timer` or `tmpcleaner.service` unit files, whether
-`tmpcleaner.service` runs with `PrivateTmp=` (cleaning a private `/tmp` instead
-of the real `/tmp`), whether an effective valid `TMPCLEANER_CLEANUP_TIMEOUT` is
-not shorter than a finite `TimeoutStartSec`, whether
-`TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it rehearsing, and
-how its last run ended (distinguishing exit statuses from signal kills and core
-dumps). It exits
+`tmpcleaner.timer` or `tmpcleaner.service` unit files, whether either loaded
+unit changed on disk and needs `systemctl daemon-reload` (`NeedDaemonReload=yes`),
+whether `tmpcleaner.service` runs with `PrivateTmp=` (cleaning a private `/tmp`
+instead of the real `/tmp`), whether `ProtectSystem=`, `ReadOnlyPaths=`,
+`ReadWritePaths=`, `ProtectHome=`, or `*Directory=` directives block `/tmp` or
+an effective valid `TMPCLEANER_METRICS` collector directory, whether
+`DynamicUser=yes` or a non-root `User=` hides other users' open files from
+in-use protection, whether an effective valid
+`TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than a finite `TimeoutStartSec`,
+whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it
+rehearsing, and how its last run ended (distinguishing exit statuses from
+signal kills and core dumps). It exits
 `1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
 [CLI reference](cli-reference.md) for every line. The timer schedule and run
 history come from systemd itself:
@@ -478,9 +483,14 @@ emits advisory `warning:` lines without creating or modifying files, parsing
 `.prom` contents, or changing its exit status when a valid `TMPCLEANER_METRICS`
 collector directory is missing or not a directory, when the `.prom` target is a
 directory or symlink to a directory, or when an existing sibling `<name>.lck`
-is a symlink or not a directory, and warns when `tmpcleaner.service` sets
-`PrivateTmp=` (to anything other than `no`), but does not check
-`ProtectSystem=` or `ReadWritePaths=` coverage.
+is a symlink or not a directory, and also checks `tmpcleaner.service` unit
+properties for `NeedDaemonReload=yes`, `PrivateTmp=` (anything other than `no`),
+`ProtectSystem=strict` or `ReadOnlyPaths=` blocking `/tmp` without covering
+`ReadWritePaths=`, `ProtectSystem=`, `ReadOnlyPaths=`, or `ProtectHome=`
+blocking the effective metrics collector directory (accounting for
+`ReadWritePaths=`, systemd `*Directory=` directives, and API file systems, and
+catching file-only `.prom` entries), and `DynamicUser=yes` or non-root
+`User=`.
 
 The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
 scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch

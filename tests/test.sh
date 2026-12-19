@@ -12764,6 +12764,403 @@ for st_pt in no ''; do
 		fail=1
 	fi
 done
+# Shipped unit defaults stay silent; unit reload drift, /tmp or metrics sandbox
+# conflicts, and /proc visibility restrictions emit masked advisory warnings with exit 0.
+st_caller_env=0
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'NeedDaemonReload=no\nProtectSystem=strict\nReadWritePaths=/tmp\nReadOnlyPaths=\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nProtectProc=default\nDynamicUser=no\nUser=\nEnvironment="TMPCLEANER_CONF=%s/st.conf"' "$cfg")" \
+	'NeedDaemonReload=no'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+	! grep -Eq '^show --property=.*NeedDaemonReload.* tmpcleaner\.timer$' "$cfg/st.log" ||
+	! grep -Eq '^show --property=.*NeedDaemonReload.*ProtectSystem.*ReadWritePaths.*ReadOnlyPaths.*ProtectHome.*User.*DynamicUser.*RuntimeDirectory.*StateDirectory.*CacheDirectory.*LogsDirectory.*ConfigurationDirectory.* tmpcleaner\.service$' "$cfg/st.log" ||
+	grep -Fq -e 'changed on disk' -e 'covering /tmp' -e 'blocks writes to metrics directory' \
+		-e 'ProtectSystem=' -e 'ReadOnlyPaths=' -e 'ProtectHome=' -e 'ProtectProc=' \
+		-e 'DynamicUser=' -e 'has User=' -e 'PrivateTmp=' "$cfg/st.out"; then
+	echo 'FAIL: --status must emit no warnings on the shipped tmpcleaner.service and tmpcleaner.timer defaults'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_caller_env=1
+# NeedDaemonReload=yes warns for tmpcleaner.timer, tmpcleaner.service, or both; no/empty stay silent.
+st_units "$cfg/st-bin/tmpcleaner" 'NeedDaemonReload=no' 'NeedDaemonReload=yes'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.timer changed on disk; run: systemctl daemon-reload' ||
+	grep -Fq 'tmpcleaner.service changed on disk' "$cfg/st.out"; then
+	echo 'FAIL: --status must warn with exit 0 when tmpcleaner.timer has NeedDaemonReload=yes'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'NeedDaemonReload=yes' 'NeedDaemonReload=no'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service changed on disk; run: systemctl daemon-reload' ||
+	grep -Fq 'tmpcleaner.timer changed on disk' "$cfg/st.out"; then
+	echo 'FAIL: --status must warn with exit 0 when tmpcleaner.service has NeedDaemonReload=yes'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'NeedDaemonReload=yes' 'NeedDaemonReload=yes'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.timer changed on disk; run: systemctl daemon-reload' \
+		'warning: tmpcleaner.service changed on disk; run: systemctl daemon-reload'; then
+	echo 'FAIL: --status must warn for both units when both have NeedDaemonReload=yes'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# ProtectSystem=strict or ReadOnlyPaths= covering /tmp without a covering ReadWritePaths= warns.
+for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub'; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_miss")"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'warning: tmpcleaner.service has ProtectSystem=strict without ReadWritePaths= covering /tmp; cleanup cannot remove entries' ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must warn when ProtectSystem=strict lacks ReadWritePaths= covering /tmp ($st_rw_miss)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_rw_hit in '/tmp' '/tmp/' '-/tmp' '+/tmp' ':/tmp' '-+:/tmp' '"/tmp"' '/'; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_hit")"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'covering /tmp' "$cfg/st.out"; then
+		echo "FAIL: --status must accept ReadWritePaths=$st_rw_hit as covering /tmp under ProtectSystem=strict"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_ps_ok in full yes no ''; do
+	st_units "$cfg/st-bin/tmpcleaner" "ProtectSystem=$st_ps_ok"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'covering /tmp' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn about /tmp under ProtectSystem=$st_ps_ok"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_ro_tmp in '/tmp' '/' '-/tmp' '+/tmp' ':/tmp'; do
+	st_units "$cfg/st-bin/tmpcleaner" "ReadOnlyPaths=$st_ro_tmp"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'warning: tmpcleaner.service ReadOnlyPaths= covers /tmp without ReadWritePaths= covering /tmp; cleanup cannot remove entries'; then
+		echo "FAIL: --status must warn when ReadOnlyPaths=$st_ro_tmp covers /tmp without ReadWritePaths="
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ReadOnlyPaths=/tmp\nReadWritePaths=/')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ReadOnlyPaths= covers /tmp without ReadWritePaths= covering /tmp; cleanup cannot remove entries'; then
+	echo 'FAIL: --status must warn when ReadOnlyPaths=/tmp is more specific than ReadWritePaths=/'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_ro_safe in 'ReadOnlyPaths=/tmpfoo' 'ReadOnlyPaths=/tmp/sub' "$(printf 'ReadOnlyPaths=/\nReadWritePaths=/tmp')"; do
+	st_units "$cfg/st-bin/tmpcleaner" "$st_ro_safe"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'covering /tmp' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn about /tmp when ReadOnlyPaths= does not block it ($st_ro_safe)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# Effective valid TMPCLEANER_METRICS collector directory blocked by ProtectSystem=,
+# ReadOnlyPaths=, or ProtectHome= warns with exit 0; ReadWritePaths= (with modifiers
+# and C-quoting), *Directory= paths, and API filesystems satisfy coverage.
+st_sb_mdir=/var/lib/node_exporter/textfile_collector
+st_sb_prom=$st_sb_mdir/tmpcleaner.prom
+for st_sb_rw in '/tmp' "/tmp $st_sb_prom" '/tmp /var/lib/node_exporter/textfile'; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_sb_rw")"
+	st_env="TMPCLEANER_METRICS=$st_sb_prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory $st_sb_mdir; allow the directory with ReadWritePaths="; then
+		echo "FAIL: --status must warn when ProtectSystem=strict blocks metrics directory ($st_sb_rw)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_caller_env=0
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nEnvironment="TMPCLEANER_CONF=%s/st.conf" "TMPCLEANER_METRICS=%s"' "$cfg" "$st_sb_prom")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory $st_sb_mdir; allow the directory with ReadWritePaths="; then
+	echo 'FAIL: --status must warn when ProtectSystem=strict blocks metrics directory from service Environment='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'TMPCLEANER_CONF="%s/st.conf"\nTMPCLEANER_METRICS="%s"\n' "$cfg" "$st_sb_prom" > "$cfg/st-sb.env"
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp')"
+st_run "--env-file=$cfg/st-sb.env"
+rm -f "$cfg/st-sb.env"
+st_caller_env=1
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory $st_sb_mdir; allow the directory with ReadWritePaths="; then
+	echo 'FAIL: --status must warn when ProtectSystem=strict blocks metrics directory from --env-file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_sb_rw_ok in \
+	"/tmp $st_sb_mdir" \
+	"/tmp $st_sb_mdir/" \
+	'/tmp /var/lib/node_exporter' \
+	"/tmp -$st_sb_mdir" \
+	"/tmp +$st_sb_mdir" \
+	"/tmp :$st_sb_mdir"; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_sb_rw_ok")"
+	st_env="TMPCLEANER_METRICS=$st_sb_prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must accept ReadWritePaths=$st_sb_rw_ok as covering metrics directory"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp "/var/lib/node\\x20exporter/my collector"')"
+st_env='TMPCLEANER_METRICS=/var/lib/node exporter/my collector/tmpcleaner.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+	echo 'FAIL: --status must decode C-quoted ReadWritePaths= entries when checking metrics directory'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_udir_case in \
+	'RuntimeDirectory=tmpcleaner|/run/tmpcleaner/m.prom' \
+	'RuntimeDirectory=tmpcleaner:alias|/run/tmpcleaner/sub/m.prom' \
+	'StateDirectory=node_exporter/textfile_collector|/var/lib/node_exporter/textfile_collector/m.prom' \
+	'CacheDirectory=tmpcleaner|/var/cache/tmpcleaner/m.prom' \
+	'LogsDirectory=tmpcleaner|/var/log/tmpcleaner/m.prom' \
+	'ConfigurationDirectory=tmpcleaner|/etc/tmpcleaner/m.prom'; do
+	st_udir_prop=${st_udir_case%%|*}
+	st_udir_prom=${st_udir_case#*|}
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\n%s' "$st_udir_prop")"
+	st_env="TMPCLEANER_METRICS=$st_udir_prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must treat $st_udir_prop as writable for $st_udir_prom"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nStateDirectory=../etc')"
+for st_udir_miss in '/run/tmpcleaner2/m.prom' '/etc/m.prom'; do
+	st_env="TMPCLEANER_METRICS=$st_udir_miss"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must not let sibling or dot-dot *Directory= entries cover $st_udir_miss"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp')"
+for st_api_prom in '/tmp/m.prom' '/dev/shm/m.prom' '/proc/m.prom' '/sys/m.prom'; do
+	st_env="TMPCLEANER_METRICS=$st_api_prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must treat $st_api_prom as writable under ProtectSystem=strict"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env='TMPCLEANER_METRICS=/devfoo/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory /devfoo; allow the directory with ReadWritePaths='; then
+	echo 'FAIL: --status must enforce whole-component matching for /dev under ProtectSystem=strict'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'ProtectSystem=full'
+st_env='TMPCLEANER_METRICS=/etc/metrics/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ProtectSystem=full blocks writes to metrics directory /etc/metrics; allow the directory with ReadWritePaths='; then
+	echo 'FAIL: --status must warn when ProtectSystem=full blocks metrics directory under /etc'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'ProtectSystem=yes'
+st_env='TMPCLEANER_METRICS=/usr/local/metrics/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ProtectSystem=yes blocks writes to metrics directory /usr/local/metrics; allow the directory with ReadWritePaths='; then
+	echo 'FAIL: --status must warn when ProtectSystem=yes blocks metrics directory under /usr'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'ReadOnlyPaths=/var/lib/node_exporter'
+st_env="TMPCLEANER_METRICS=$st_sb_prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service ReadOnlyPaths= blocks writes to metrics directory $st_sb_mdir; allow the directory with ReadWritePaths="; then
+	echo 'FAIL: --status must warn when ReadOnlyPaths= blocks metrics directory'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ReadOnlyPaths=/var/lib/node_exporter\nReadWritePaths=%s' "$st_sb_mdir")"
+st_env="TMPCLEANER_METRICS=$st_sb_prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+	echo 'FAIL: --status must let a more specific ReadWritePaths= override ReadOnlyPaths= for metrics directory'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_ph in yes read-only tmpfs; do
+	st_units "$cfg/st-bin/tmpcleaner" "ProtectHome=$st_ph"
+	for st_ph_dir in /home/alice/metrics /root/metrics /run/user/1000/metrics; do
+		st_env="TMPCLEANER_METRICS=$st_ph_dir/m.prom"
+		st_run
+		st_env=''
+		if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+			! st_has "warning: tmpcleaner.service ProtectHome=$st_ph blocks writes to metrics directory $st_ph_dir; runs cannot write metrics"; then
+			echo "FAIL: --status must warn when ProtectHome=$st_ph blocks metrics directory $st_ph_dir"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+	done
+	for st_ph_ok in /homedir/m.prom /rootfs/m.prom /run/users/m.prom; do
+		st_env="TMPCLEANER_METRICS=$st_ph_ok"
+		st_run
+		st_env=''
+		if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+			grep -Fq 'ProtectHome=' "$cfg/st.out"; then
+			echo "FAIL: --status must enforce whole-component matching for ProtectHome=$st_ph ($st_ph_ok)"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+	done
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectHome=read-only\nReadWritePaths=/home/alice/metrics')"
+st_env='TMPCLEANER_METRICS=/home/alice/metrics/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'ProtectHome=' "$cfg/st.out"; then
+	echo 'FAIL: --status must let ReadWritePaths= override ProtectHome=read-only for metrics directory'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_ph_hard in yes tmpfs; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectHome=%s\nReadWritePaths=/home/alice/metrics' "$st_ph_hard")"
+	st_env='TMPCLEANER_METRICS=/home/alice/metrics/m.prom'
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: tmpcleaner.service ProtectHome=$st_ph_hard blocks writes to metrics directory /home/alice/metrics; runs cannot write metrics"; then
+		echo "FAIL: --status must still warn when ProtectHome=$st_ph_hard hides metrics directory even with ReadWritePaths="
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp')"
+st_ctrl_sb_dir=$(printf '/var/lib/bad\033\177')
+st_env="TMPCLEANER_METRICS=$st_ctrl_sb_dir/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory /var/lib/bad??; allow the directory with ReadWritePaths=' ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must mask control bytes in metrics sandbox warnings'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# ProtectProc= alone never hides open files from a root service (systemd exempts
+# root), so it stays silent; DynamicUser=yes and non-root User= warn.
+for st_pp_ok in invisible noaccess default ptraceable ''; do
+	st_units "$cfg/st-bin/tmpcleaner" "ProtectProc=$st_pp_ok"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'ProtectProc=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn when tmpcleaner.service has ProtectProc=$st_pp_ok"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" 'DynamicUser=yes'
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service has DynamicUser=yes; running unprivileged hides other users' open files from in-use protection"; then
+	echo 'FAIL: --status must warn with exit 0 when tmpcleaner.service has DynamicUser=yes'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_du_ok in no ''; do
+	st_units "$cfg/st-bin/tmpcleaner" "DynamicUser=$st_du_ok"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'DynamicUser=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn when tmpcleaner.service has DynamicUser=$st_du_ok"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_u_bad in tmpcleaner 1000; do
+	st_units "$cfg/st-bin/tmpcleaner" "User=$st_u_bad"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: tmpcleaner.service has User=$st_u_bad; running as a non-root user hides other users' open files from in-use protection"; then
+		echo "FAIL: --status must warn with exit 0 when tmpcleaner.service has non-root User=$st_u_bad"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'User=bad\033user')"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service has User=bad?user; running as a non-root user hides other users' open files from in-use protection" ||
+	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
+	echo 'FAIL: --status must mask control bytes in non-root User= warnings'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_u_ok in '' root 0; do
+	st_units "$cfg/st-bin/tmpcleaner" "User=$st_u_ok"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'has User=' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn when tmpcleaner.service has User=$st_u_ok"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# Masked/unloaded timer and service omit reload-drift, sandbox, and visibility warnings.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'LoadState=masked\nNeedDaemonReload=yes\nProtectSystem=strict\nProtectHome=yes\nProtectProc=invisible\nDynamicUser=yes\nUser=nobody')" \
+	"$(printf 'LoadState=masked\nNeedDaemonReload=yes')"
+st_env="TMPCLEANER_METRICS=/home/alice/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq -e 'changed on disk' -e 'ProtectSystem=' -e 'ProtectHome=' -e 'ProtectProc=' -e 'DynamicUser=' -e 'has User=' "$cfg/st.out"; then
+	echo 'FAIL: --status must omit reload-drift, sandbox, and visibility warnings for masked units'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # Active *.conf config drop-ins are listed in C-locale order (omitted when none exist);
 # ignored non-*.conf regular files or symlinks and pending .new/.pacnew copies warn
 # with control bytes masked and without changing exit status.
@@ -13155,7 +13552,7 @@ st_run
 if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! grep -Eq '^show --property=.*ExecMainCode.* tmpcleaner\.service$' "$cfg/st.log" ||
 	! grep -Eq '^show --property=.*TimeoutStartUSec.* tmpcleaner\.service$' "$cfg/st.log" ||
-	grep -Eq 'ExecMainStartTimestamp|ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+	grep -Eq 'ExecMainStartTimestamp|InaccessiblePaths' "$cfg/st.log" ||
 	! st_has 'last run: failed (oom-kill, signal 9) at Tue 2026-12-15 20:30:01 UTC' ||
 	grep -Fq 'exit status 9' "$cfg/st.out"; then
 	echo 'FAIL: --status must report ExecMainCode=2 as signal instead of exit status'
@@ -13540,16 +13937,15 @@ ln -s "$st_mdir/notdir" "$st_mdir/lck-filelink.lck"
 ln -s "$st_mdir/nowhere" "$st_mdir/lck-dangling.lck"
 : > "$st_mdir/both.lck"
 st_units "$cfg/st-bin/tmpcleaner"
-# Healthy destinations and unset TMPCLEANER_METRICS emit no metrics warning and query no
-# sandbox unit properties.
+# Healthy destinations and unset TMPCLEANER_METRICS emit no metrics warning.
 st_caller_env=0
 st_units "$cfg/st-bin/tmpcleaner" "Environment=\"TMPCLEANER_CONF=$cfg/st.conf\""
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
-	grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+	grep -Eq 'InaccessiblePaths' "$cfg/st.log" ||
 	grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
-	echo 'FAIL: --status must emit no metrics warning and query no sandbox properties when TMPCLEANER_METRICS is unset'
+	echo 'FAIL: --status must emit no metrics warning when TMPCLEANER_METRICS is unset'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -13566,7 +13962,7 @@ for st_m_ok in \
 	st_env=''
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
-		grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+		grep -Eq 'InaccessiblePaths' "$cfg/st.log" ||
 		grep -Fq -e 'metrics directory ' -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
 		echo "FAIL: --status must emit no metrics warning for a healthy destination ($st_m_ok)"
 		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
@@ -13587,7 +13983,7 @@ for st_m_dir in "$st_mdir/missing" "$st_mdir/notdir" "$st_mdir/dangling-dir"; do
 	st_env=''
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
-		grep -Eq 'ProtectSystem|ReadWritePaths|ReadOnlyPaths|InaccessiblePaths' "$cfg/st.log" ||
+		grep -Eq 'InaccessiblePaths' "$cfg/st.log" ||
 		! st_has "warning: metrics directory $st_m_dir is missing or not a directory; runs cannot write metrics" ||
 		[ "$(grep -Fc 'metrics directory ' "$cfg/st.out")" -ne 1 ] ||
 		grep -Fq -e 'metrics target ' -e 'metrics lock ' "$cfg/st.out"; then
