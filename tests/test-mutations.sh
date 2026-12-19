@@ -19,10 +19,10 @@ in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)	if (fields[4] == devhex) want(fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: --print-rules must format glob, quote, backslash, percent, control-byte, and overlong exclusions directly without sed or tr
-dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: --check must reject retained noncanonical roots without a verdict or cleanup
+dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: noncanonical owner (dot) with unaged X must skip unshare on systemd 262
 root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
-exclusion-parse-refusal	if ! probe_rules "$scratch/keep-probe" 'exclusion rule' "$keep_allow_73" "$@"; then	if false; then	FAIL: malformed exclusion rule in drop-in must stop
+exclusion-parse-refusal	if ! probe_rules "$scratch/keep-probe" 'exclusion rule' "$keep_allow_73" "$@"; then	if false; then	FAIL: --print-rules must reject malformed imported /tmp exclusion
 nested-mount-refusal	if (under(lexical, mount) || under(canonical, mount)) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
 mount-parent	-regex "$mount_re" -prune -printf M	-false -prune -printf M	FAIL: checking the mount parent must keep it without reading foreign entries
 snapshot-mount	-regex "$snapshot_re" -prune	-false -prune	FAIL: a disappearance behind a mount must not enter either snapshot removal list
@@ -33,8 +33,8 @@ escape-fail-closed	x_rule_paths rule '\n' "$2" > "$3" || return 1	x_rule_paths r
 quoted-target-refusal	if (length(path) >= path_max) refuse(label " exceeds the tmpfiles path limit")	if (length(path) > path_max) refuse(label " exceeds the tmpfiles path limit")	FAIL: --print-rules must refuse an overlong narrowed X glob match before running the backend
 check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain = 1; exit }	FAIL: --check must judge only paths unaffected by a partial preview (exact)
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
-marker-depth-walk	-xdev -maxdepth "$((marker_depth + 1))" -regextype	-xdev -maxdepth 3 -regextype	FAIL: TMPCLEANER_MARKER_DEPTH=3 real run must keep a depth-3 marked directory and count it
-expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: --dry-run must not name a mounted .tmpcleaner-keep marker as expired
+marker-depth-walk	-xdev -maxdepth "$((marker_depth + 1))" -regextype	-xdev -maxdepth 3 -regextype	FAIL: --check must name a child .tmpcleaner-keep marker for its parent directory
+expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: both marker walks must prune the literal bind mount and scan its sibling
 marker-age-day	else if ($0 == "d") minutes *= 1440	else if ($0 == "d") minutes *= 60	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
 marker-age-week	else if ($0 == "w") minutes *= 10080	else if ($0 == "w") minutes *= 1440	FAIL: --check must keep a 6-day-old marker under a 1w expiry
 outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
@@ -46,15 +46,15 @@ check-newline-names	\( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit	-fals
 inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1 { printf	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
 tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp must refuse
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
-held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals, metrics or JSON
+held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals or metrics, and print one preview record matching the summary
 x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
-check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper drop-in d rule)
+check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (an unaged X and the d rule it inherits from)
 top-group-unknown-owner	key = (path in owners) ? "o" owners[path] : "u"	key = (path in owners) ? "o" owners[path] : "o"	FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner
 socket-path-match	if (id[1] == tmpdev && id[3] == type) {	if (id[1] == tmpdev && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
 json-pressure-active	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=false	FAIL: the JSON run record must report pressure_active true like the metrics gauge (95%|true|1)
 json-preview-counts-gating	if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then	if [ "$preview_counts" != true ] || [ "$exit_status" -ne 0 ]; then	FAIL: backend status 73 in dry must keep the partial removal summary, exit 73, write no metrics, and report the counts in a backend preview record
 check0-reasons-holds-marker	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	else if ((path in markers) || inside(path, markers)) reason = "marker"	FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory
-check-sources-unparsed-glob	if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {	if (1) {	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper glob root)
+check-sources-unparsed-glob	if (unparsed_depth < 0 || unparsed_depth < depth(cleanup_root)) {	if (1) {	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (a deeper X glob root)
 top-depth-components	for (i = 1; i <= depth; i++) {	for (i = 1; i <= 1; i++) {	FAIL: TMPCLEANER_TOP_DEPTH should regroup the --dry-run breakdown by job directory with unchanged totals (TMPCLEANER_TOP=entries)
 cleanup-walk-first-wins	if (root in first_dir) return	if (0) return	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (an aged d rule shadowed by an earlier unaged duplicate)
 cleanup-walk-unaged-block	if (length(cleanup_root) < length(blocked_root)) {	if (0) {	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (a parent d rule blocked by an unaged child d rule)
