@@ -86,7 +86,7 @@ metrics-counter-counts-gate	if (ENVIRON["COUNTS_AVAILABLE"] == "true") {	if (1) 
 drop-in-duplicate-name	if [ -n "$dup_dropin_name" ]; then	if false; then	FAIL: --check-config must reject duplicate --drop-in names with exit 2
 drop-in-sort-order	for (i = 1; i <= n; i++) emit_path(slots[ordered[i]])	for (i = n; i >= 1; i--) emit_path(slots[ordered[i]])	FAIL: --check-config --drop-in=NAME=FILE must merge in C-locale byte order
 drop-in-replace-slot	read_pairs(ENVIRON["DROPINS_NAMED"])	read_pairs(ENVIRON["DROPINS_NAMED"]); read_pairs(ENVIRON["DROPINS_DIR"])	FAIL: --check-config --drop-in=NAME=FILE must replace an existing drop-in at its slot
-drop-in-mode-guard	validate_mode_args '--prefix --dry-run --exclude-from0=- standalone' "$@"	validate_mode_args '--prefix --dry-run --exclude-from0=- --drop-in standalone' "$@"	rc 0, want 2 and 'unsupported argument: --drop-in=
+drop-in-mode-guard	validate_mode_args '--prefix --dry-run --exclude --exclude-from0=- standalone' "$@"	validate_mode_args '--prefix --dry-run --exclude --exclude-from0=- --drop-in standalone' "$@"	rc 0, want 2 and 'unsupported argument: --drop-in=
 env-file-allowlist	if (!(key in allowed)) {	if (0) {	want 1 and 'unsupported variable: PATH'
 env-file-repeat	if [ "$env_file_count" -gt 1 ]; then	if false; then	want 2 and '--env-file may only be specified once'
 env-file-caller-precedence	eval "[ -n \"\${$env_key+x}\" ] || { $env_key=\${env_line#*=}; export $env_key; }"	eval "$env_key=\${env_line#*=}; export $env_key"	from-env.conf): rc 1, want 1 and 'cannot read 
@@ -150,7 +150,7 @@ real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomp
 real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
-status-arg-refusal	*) printf '%s\n' "${err_tag}tmpcleaner: unsupported argument: $(mask_controls "$arg")" >&2; exit 2 ;;	*) ;;	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-arg-refusal	validate_mode_args '' "$@"	validate_mode_args '--exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
 status-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command
 status-rehearsal-env-file	if ! env_files_checked; then	if [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then	FAIL: --status must keep rehearsal unknown when --env-file does not match the service EnvironmentFile=
 summary-preview-real-run-guard	summary|1)	1)	FAIL: env-summary (default) must omit info lines
@@ -158,7 +158,7 @@ summary-stderr-info-filter	if (priority[1] % 8 >= 6) next	if (0) next	FAIL: dry-
 summary-count-prefix-strip	summary_only {	0 {	FAIL: dry-after (default) must omit info lines
 status-unit-env-validate	[ "$unit_load" != loaded ] || status_fill_unit_env	:	FAIL: --status must validate TMPCLEANER_* values from tmpcleaner.service Environment= and exit 1 on invalid settings
 status-unit-env-precedence	eval "[ -n \"\$status_set_$status_unit_key\" ] || { status_set_$status_unit_key=x; status_val_$status_unit_key=\$status_unit_val; }"	eval "status_set_$status_unit_key=x; status_val_$status_unit_key=\$status_unit_val"	FAIL: --status must let --env-file override tmpcleaner.service Environment=
-status-unit-env-cquote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (0) {	FAIL: --status must decode C-quoted TMPCLEANER_* values from service Environment= and ignore non-allowlisted variables
+status-unit-env-cquote	} else if (c == "\"" || c == "\047") { quote = c; i++; continue }	} else if (0) { quote = c; i++; continue }	FAIL: --status must decode C-quoted TMPCLEANER_* values from service Environment= and ignore non-allowlisted variables
 status-timer-shadow	warn_shadowed_unit tmpcleaner.timer	:	FAIL: --status must warn once for shadowed tmpcleaner.timer and tmpcleaner.service unit files
 status-shadow-precedence	[ "$shadow_seen" = 1 ] || continue	:	FAIL: --status must honor systemd directory precedence when checking shadowed units
 status-rehearsal-file-clears	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then	elif false; then	FAIL: --status must let a matched --env-file clearing TMPCLEANER_PREVIEW= override Environment=TMPCLEANER_PREVIEW=1
@@ -204,7 +204,7 @@ status-unit-env-escape-s	idx = index("abfnrtvs\\\"\047 ", esc)	idx = index("abfn
 status-unit-env-ctrl-escapes	idx = index("abfnrtvs\\\"\047 ", esc)	idx = index("XXXXXXXs\\\"\047 ", esc)	FAIL: --status must decode control C-escapes in service Environment= to exact config paths and mask them on stdout
 status-unit-env-unknown-escape	word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : "\\" esc)	word = word (idx ? substr("\a\b\f\n\r\t\v \\\"\047 ", idx, 1) : esc)	FAIL: --status must decode octal, escaped-space, unknown, and trailing-backslash escapes in service Environment=
 status-unit-env-trailing-bs	if (i == n) { word = word "\\"; i++; break }	if (i == n) { i++; break }	FAIL: --status must decode octal, escaped-space, unknown, and trailing-backslash escapes in service Environment=
-status-unit-env-single-quote	} else if (quote == "" && (c == "\"" || c == "\047")) {	} else if (quote == "" && c == "\"") {	FAIL: --status must decode single-quoted TMPCLEANER_* assignments (including 'TMPCLEANER_AGE=6h') in service Environment=
+status-unit-env-single-quote	} else if (c == "\"" || c == "\047") { quote = c; i++; continue }	} else if (c == "\"") { quote = c; i++; continue }	FAIL: --status must decode single-quoted TMPCLEANER_* assignments (including 'TMPCLEANER_AGE=6h') in service Environment=
 status-result-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if [ "$unit_active" = failed ]; then	FAIL: --status must report a failed last run and exit 1 when ActiveState=inactive and Result=timeout
 status-unit-path-trailing-colon	*:) shadow_dirs="${SYSTEMD_UNIT_PATH}${status_default_unit_dirs}" ;;	*:) shadow_dirs=$status_default_unit_dirs ;;	FAIL: --status must warn about shadowed units when SYSTEMD_UNIT_PATH ends with a colon
 with-sources-mode-guard	if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then	if false; then	FAIL: JOURNAL_STREAM matching stderr should prefix --with-sources error with <3> (clean)
