@@ -21,14 +21,16 @@ Regular files matching `/etc/tmpcleaner/tmpcleaner.conf.d/*.conf` (or
 locale), each followed by a newline, so packages and configuration management
 tools can install their own exclusions (for example
 `/etc/tmpcleaner/tmpcleaner.conf.d/50-my-job.conf`) without editing
-`tmpcleaner.conf`. Other filenames and subdirectories in the directory are
+`tmpcleaner.conf`. Other filenames and directories (including `*.conf`
+subdirectories and symlinks to directories) in the directory are silently
 ignored. When `TMPCLEANER_CONF_D` is unset or empty, a missing or empty
 `*.conf.d` directory is not an error; when `TMPCLEANER_CONF_D` is non-empty,
 that path must exist as a readable, searchable directory so a typo never
 silently drops drop-in exclusions. A missing or unreadable `TMPCLEANER_CONF_D`,
 a dangling `*.conf.d` symlink, a non-directory `*.conf.d` entry, an unreadable
 or unsearchable `*.conf.d` directory, a dangling `*.conf` symlink, or any other
-unreadable or non-regular `*.conf` entry stops the run before cleaning. An
+unreadable or non-regular, non-directory `*.conf` entry stops the run before
+cleaning. An
 `x`/`X` line that `systemd-tmpfiles` cannot parse stops every mode before
 cleaning.
 
@@ -138,9 +140,9 @@ also accept shell-style globs under `/tmp`, `%T` for the temporary directory
 and `%b` for the boot ID used in systemd's private-directory rules. An ambiguous
 pattern stops cleanup. See the [supported path grammar](cli-reference.md).
 Records may use LF or CRLF endings, with spaces or tabs between fields.
-Any other raw carriage return (CR), form feed (FF) or vertical tab (VT) is
-rejected, including in comments and `x`/`X` records, before rules are forwarded.
-Generated exclusions retain their encoded control-byte paths.
+Any raw NUL byte or any other raw carriage return (CR), form feed (FF) or
+vertical tab (VT) is rejected, including in comments and `x`/`X` records, before
+rules are forwarded. Generated exclusions retain their encoded control-byte paths.
 
 Service environment settings below go in a unit drop-in via `sudo systemctl edit tmpcleaner.service` (works for both AUR and source installs).
 Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the unit's `Environment=` lines, and `sudo` drops exported variables, so pass the same settings to preview what the service will do (for example `sudo env TMPCLEANER_AGE=6h tmpcleaner --dry-run`).
@@ -167,7 +169,7 @@ tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 
 - `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it unless `TMPCLEANER_CONF_D` is set).
 - `TMPCLEANER_CONF_D`: Path to the drop-in directory holding `*.conf` files read after the main file in `C`-locale byte order (unset or empty: `$TMPCLEANER_CONF.d`, which may be absent). When non-empty, the directory must exist as a readable, searchable directory; a missing path, dangling symlink, non-directory, or unreadable directory stops every mode before cleaning.
-- `TMPCLEANER_AGE`: Override finite durations on `d` and `D` rules (any modifier) (e.g. `6h`, `30m`).
+- `TMPCLEANER_AGE`: Override finite durations on `d` and `D` rules (any modifier) (e.g. `6h`, `30m`; empty or invalid stops the run).
 - `TMPCLEANER_MARKER_AGE`: Expire `.tmpcleaner-keep` protection by marker modification age (e.g. `1h`; default: never).
 - `TMPCLEANER_MARKER_DEPTH`: Deepest directory level below `/tmp` whose `.tmpcleaner-keep` marker keeps it (`2` to `5`; unset or empty: `2`, so `/tmp/<a>` and `/tmp/<a>/<b>`). Other values stop before cleaning.
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
@@ -175,8 +177,8 @@ tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
 - `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
 - `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
-- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs (`--check-config` skips `df`; `--status` reports `unavailable` instead).
-- `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`.
+- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100; empty or invalid stops the run like `TMPCLEANER_AGE=`); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs (`--check-config` skips `df`; `--status` reports `unavailable` instead).
+- `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT` (empty or invalid stops the run like `TMPCLEANER_AGE=`).
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
 - `TMPCLEANER_TOP_DEPTH`: Set to `1`-`5` to group the `--dry-run` and `TMPCLEANER_LIST=top` breakdowns by the first that many path components below `/tmp`, so a job-root rule such as `d /tmp/jobs 1d` shows each job instead of one `/tmp/jobs` line (unset or empty: `1`, the top-level entry; `--suggest-exclusions` keeps its cleanup-root grouping; any other value stops before cleaning).
@@ -189,8 +191,9 @@ A configuration file other than the installed one can be previewed with
 `TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d` to keep the installed
 drop-ins, or point it at an alternate drop-in directory); an unreadable file,
 missing or invalid `TMPCLEANER_CONF_D` directory, dangling `*.conf.d` symlink,
-non-directory `*.conf.d` entry, unreadable `*.conf.d` directory, or `*.conf`
-drop-in (including a dangling symlink) stops the run before cleaning.
+non-directory `*.conf.d` entry, unreadable `*.conf.d` directory, or unreadable
+or non-regular, non-directory `*.conf` drop-in (including a dangling symlink;
+`*.conf` subdirectories are ignored) stops the run before cleaning.
 
 ## Rehearse timer runs
 
@@ -299,7 +302,10 @@ Real runs and `--dry-run` warn on stderr, and so in the journal, about each
 expired marker as
 `tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH`,
 for up to 5 paths, then `tmpcleaner: ... and N more`. The warning does not change the exit status. `--check` instead prints a
-note when the checked path's own marker has expired. To inspect every expired
+note on stderr only when the verdict is `would be removed` and the checked
+directory or an ancestor directory holding a checked path (nearest first, up to
+`TMPCLEANER_MARKER_DEPTH` levels below `/tmp`) has an expired marker; `kept`
+verdicts emit no expired-marker note. To inspect every expired
 marker without the five-path cap or `?`-masked control bytes, run
 `sudo env TMPCLEANER_MARKER_AGE=1h tmpcleaner --print-expired-markers0 | xargs -0 -r stat --`
 (when `TMPCLEANER_MARKER_AGE` is unset, `--print-expired-markers0` outputs
@@ -329,9 +335,11 @@ directly. A marker directly in `/tmp` or in a directory deeper than the
 configured level keeps nothing; the warning walk reports such markers up to
 file depth `6` (directory depth `5`), or file depth `7` (directory depth `6`)
 when `TMPCLEANER_MARKER_DEPTH=5`, as `ignored .tmpcleaner-keep at unsupported depth`.
-The setting only adds protection and applies to real runs, previews,
-`--check`, `--check0`, `--print-markers0`, `--print-expired-markers0`, and the
-marked-directories and expired-markers metrics.
+The setting only adds protection and applies to real runs, previews (`--dry-run`,
+`TMPCLEANER_PREVIEW=1`/`summary`, `--print-removable0`, and
+`--suggest-exclusions`), `--print-rules`, `--check`, `--check0`,
+`--print-markers0`, `--print-expired-markers0`, and the marked-directories and
+expired-markers metrics.
 Unset or empty keeps the default of `2`; any other value stops the run before
 cleaning with exit status 1 (2 for `--check` and `--check0`).
 
@@ -465,12 +473,15 @@ metrics rather than triggering systemd's cgroup `SIGTERM`/`SIGKILL` teardown;
 
 ## Use a different age when /tmp is nearly full
 
-Pressure mode is off by default. Set both `TMPCLEANER_FULL_PERCENT` (threshold
-percentage of `/tmp` usage, an integer from 1 to 100) and `TMPCLEANER_FULL_AGE`
-(age duration to use when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT`,
-in the same format as `TMPCLEANER_AGE`) to enable it. With only one variable
-set, it is ignored with a warning and the usual age applies. Invalid values
-always stop the run before cleaning. `TMPCLEANER_FULL_AGE` is not compared
+Pressure mode is off by default (both variables unset). Set both
+`TMPCLEANER_FULL_PERCENT` (threshold percentage of `/tmp` usage, an integer from
+1 to 100) and `TMPCLEANER_FULL_AGE` (age duration to use when `/tmp` usage meets
+or exceeds `TMPCLEANER_FULL_PERCENT`, in the same format as `TMPCLEANER_AGE`) to
+enable it. With only one valid variable set, it is ignored with a warning and
+the usual age applies. Empty or invalid values always stop the run before
+cleaning (like `TMPCLEANER_AGE=`, setting `TMPCLEANER_FULL_PERCENT=` or
+`TMPCLEANER_FULL_AGE=` stops the run even if the other is unset; leave both
+unset to disable pressure mode). `TMPCLEANER_FULL_AGE` is not compared
 with the configured age: a value longer than it lengthens retention while
 `/tmp` is full.
 
@@ -518,8 +529,8 @@ deleted sooner and recent temporary work with them. Unset (`-` or omitted),
 `infinity` (e.g. `infinity`, `mM:infinity`, `~mM:infinity`), and invalid `d` and
 `D` ages are left untouched so non-cleaning rules remain uncleaned and
 `systemd-tmpfiles` and `--check-config` still reject invalid ages. Rules of other
-types keep their own ages: `x` and `X` rules with an age, and `e`, `v`, `q`, `Q`
-and `C` rules. In-use protection and configured exclusions still apply.
+types keep their own ages: `x` and `X` rules with an age, and `e`, `v`, `q`, `Q`,
+`C`, `r` and `R` rules. In-use protection and configured exclusions still apply.
 
 ## List removed paths
 

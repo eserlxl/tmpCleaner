@@ -158,9 +158,9 @@ Without root, a job can instead create a regular `.tmpcleaner-keep` file in its
 > elsewhere.
 
 Age overrides, the opt-in pressure mode (a different age when `/tmp` is nearly
-full, which replaces the age of **every aged `d` and `D` rule, so recent
-temporary work can be deleted sooner**; other rule types keep their own ages),
-and the other service settings are in
+full, which replaces **finite durations on `d` and `D` rules, so recent
+temporary work can be deleted sooner**; `infinity` and other rule types keep
+their own ages), and the other service settings are in
 [docs/configuration.md](docs/configuration.md).
 
 ## Documentation
