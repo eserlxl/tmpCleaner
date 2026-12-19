@@ -10622,6 +10622,40 @@ for glob_parent in "$glob_jobs" "$glob_root/job[s]"; do
 	fi
 done
 rm -rf "$glob_root" "$cfg/glob-locale.conf" "$cfg/glob-locale.out"
+# x_targets glob narrowing must honour FNM_PERIOD: wildcards without a leading
+# dot never match dotfiles or dot-directories, while explicit leading-dot globs do.
+dot_glob_root=$(mktemp -d "$dir/x-fnm-period.XXXXXX")
+mkdir -p "$dot_glob_root/.hidden/cache" "$dot_glob_root/visible/cache" \
+	"$dot_glob_root/.dot-free/cache" "$dot_glob_root/.dot-kept/cache"
+old "$dot_glob_root/.hidden/cache/old" "$dot_glob_root/visible/cache/old" \
+	"$dot_glob_root/.dot-free/cache/old" "$dot_glob_root/.dot-kept/cache/old"
+printf 'X "%s/*/cache" - - - mM:1h\nX "%s/.dot*/cache" - - - mM:1h\n' \
+	"$dot_glob_root" "$dot_glob_root" > "$cfg/x-fnm-period.conf"
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF=$cfg/x-fnm-period.conf \
+	sh "$here/tmpcleaner" --print-rules "--exclude-prefix=$dot_glob_root/.dot-kept" \
+	> "$cfg/x-fnm-period.out" 2> "$cfg/x-fnm-period.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/x-fnm-period.err" ] ||
+	grep -Fq "$dot_glob_root/.hidden/cache" "$cfg/x-fnm-period.out" ||
+	grep -Fq "$dot_glob_root/.dot-kept/cache" "$cfg/x-fnm-period.out" ||
+	! grep -Fxq "X \"$dot_glob_root/visible/cache\" - - - mM:1h" "$cfg/x-fnm-period.out" ||
+	! grep -Fxq "X \"$dot_glob_root/.dot-free/cache\" - - - mM:1h" "$cfg/x-fnm-period.out"; then
+	echo 'FAIL: --print-rules must honour FNM_PERIOD when narrowing X globs'
+	fail=1
+fi
+status=0
+CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF=$cfg/x-fnm-period.conf \
+	sh "$here/tmpcleaner" "--exclude-prefix=$dot_glob_root/.dot-kept" \
+	> "$cfg/x-fnm-period.out" 2> "$cfg/x-fnm-period.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/x-fnm-period.out" ] ||
+	[ ! -f "$dot_glob_root/.hidden/cache/old" ] ||
+	[ ! -f "$dot_glob_root/.dot-kept/cache/old" ] ||
+	[ -e "$dot_glob_root/visible/cache/old" ] ||
+	[ -e "$dot_glob_root/.dot-free/cache/old" ]; then
+	echo 'FAIL: cleanup must honour FNM_PERIOD when narrowing X globs'
+	fail=1
+fi
+rm -rf "$dot_glob_root" "$cfg/x-fnm-period.conf" "$cfg/x-fnm-period.out" "$cfg/x-fnm-period.err"
 mkdir "$cfg/root-filter.conf.d"
 printf 'd "%s" - - - mM:1h\nX "%s/job-kept/literal" - - - mM:1h\n' "$marker_top" "$marker_top" > "$cfg/root-filter.conf"
 printf 'X "%s/job-*/cache" - - - mM:1h\n' "$marker_top" > "$cfg/root-filter.conf.d/50-cache.conf"
@@ -17802,6 +17836,39 @@ if [ "$status" -ne 42 ] || ! summary_ok 42 '"backend"' 0 0 0 false ||
 	echo 'FAIL: TERM during finalization must preserve the backend status and JSON record, publish metrics, and remove scratch'
 	fail=1
 fi
+for sig_case in HUP:129 INT:130; do
+	sig_name=${sig_case%:*}
+	sig_code=${sig_case#*:}
+	rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
+	# Reset HUP and INT to SIG_DFL so background job dispositions and inherited ignores
+	# cannot prevent tmpcleaner from installing its own signal traps.
+	env --default-signal=HUP,INT PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" \
+		CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=1 \
+		TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
+		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
+	sig_pid=$!
+	pids="$pids $sig_pid"
+	tries=0
+	until [ -s "$cfg/term.marker" ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 200 ] || { echo "FAIL: timed out waiting for clean shim ($sig_name)"; exit 1; }
+		sleep 0.01
+	done
+	kill -"$sig_name" "$sig_pid"
+	status=0
+	wait "$sig_pid" || status=$?
+	forget_pid "$sig_pid"
+	if [ "$status" -ne "$sig_code" ] || ! summary_ok "$sig_code" '"signal"' 0 0 0 false ||
+		! grep -Fxq "tmpcleaner_last_exit_status $sig_code" "$cfg/duration.prom" ||
+		! grep -Fxq 'tmpcleaner_last_failure{category="signal"} 1' "$cfg/duration.prom" ||
+		! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/duration.prom" ||
+		! grep -Fxq 'tmpcleaner_failures_total{category="signal"} 1' "$cfg/duration.prom" ||
+		! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/duration.prom" ||
+		[ -n "$(find "$term_tmp" -mindepth 1 -print -quit)" ]; then
+		echo "FAIL: a $sig_name-killed run must exit $sig_code, report signal failure in metrics and JSON, and remove its scratch directory"
+		fail=1
+	fi
+done
 rm -rf "$dir/duration" "$term_tmp" "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
 # A signal arriving after counts_available=true (before finish() disables traps)
 # must still clear summary counts and publish tmpcleaner_counts_available 0
@@ -24693,6 +24760,14 @@ BEGIN {
 			bad = 1
 			continue
 		}
+		if (seen[name]++) {
+			printf "FAIL: duplicate mutation case name %s in %s\n", name, mutations
+			bad = 1
+		}
+		if (old == rep) {
+			printf "FAIL: no-op mutation case %s in %s\n", name, mutations
+			bad = 1
+		}
 		count = 0
 		rest = buf
 		while ((pos = index(rest, old)) > 0) {
@@ -24745,6 +24820,23 @@ if mut_out=$(check_mutation_anchors "$mut_dir/driver.sh" "$mut_dir/target") ||
 fi
 printf 'unique_guard()\nabsent_guard()\ndup_guard()\n' > "$mut_dir/target"
 check_mutation_anchors "$mut_dir/driver.sh" "$mut_dir/target" || fail=1
+{
+	printf '%s\n' 'cases() {'
+	printf '\t%s\n' "cat <<'CASES'"
+	printf '%s\t%s\t%s\t%s\n' \
+		dup-name 'unique_guard()' false 'FAIL: first' \
+		dup-name 'absent_guard()' false 'FAIL: second' \
+		noop-case 'dup_guard()' 'dup_guard()' 'FAIL: noop'
+	printf '%s\n' 'CASES' '}'
+} > "$mut_dir/bad-cases.sh"
+mut_expected=$(printf '%s\n' \
+	"FAIL: duplicate mutation case name dup-name in $mut_dir/bad-cases.sh" \
+	"FAIL: no-op mutation case noop-case in $mut_dir/bad-cases.sh")
+if mut_out=$(check_mutation_anchors "$mut_dir/bad-cases.sh" "$mut_dir/target") ||
+	[ "$mut_out" != "$mut_expected" ]; then
+	echo 'FAIL: mutation anchor check must reject duplicate case names and no-op replacements'
+	fail=1
+fi
 : > "$mut_dir/empty.sh"
 if mut_out=$(check_mutation_anchors "$mut_dir/empty.sh" "$mut_dir/target") ||
 	[ "$mut_out" != "FAIL: could not parse mutation cases from $mut_dir/empty.sh" ]; then

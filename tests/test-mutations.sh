@@ -462,6 +462,27 @@ dir-atime-inherit-x-glob	if (p ~ /[%\\]|[[*?]|(^|\/)\.\.?($|\/)/) { print "inher
 dir-atime-inherit-owner-dot	for (p in owner) if (p ~ /[%\\]|(^|\/)\.\.?($|\/)/) { print "inherit"; exit }	for (p in owner) if (0) { print "inherit"; exit }	FAIL: noncanonical owner (dot) with unaged X must refuse before walking on systemd 261
 nonzero-exit-counts-reset	if [ "$exit_status" -ne 0 ]; then	if false; then	FAIL: late signal after accounting on JSON metrics run must clear summary counts and publish counts_available 0
 check-entries-newline-no-preview-dump	check_error "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"	check_note "cannot judge a directory holding names with newlines or carriage returns${check0:+: $shown}"; refuse_check	FAIL: --check under backend status 73 must reject newline/CR directories with only its diagnostic
+x-targets-fnm-period	if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")	if (0) cmd = cmd " ! -name " quote(".*")	FAIL: --print-rules must honour FNM_PERIOD when narrowing X globs
+x-targets-leading-dot	if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")	if (1) cmd = cmd " ! -name " quote(".*")	FAIL: --print-rules must honour FNM_PERIOD when narrowing X globs
+ambiguous-owner-same-depth	if (nparts < depth) return 0	if (nparts <= depth) return 0	FAIL: narrowing an unaged X glob must not cross a same-depth unaged d rule
+ambiguous-owner-unaged-same-depth	if (!state && (!unaged || nparts != depth)) return 0	if (!state) return 0	FAIL: narrowing an unaged X glob must not cross a same-depth unaged d rule
+ambiguous-owner-unaged-ancestor	if (!state && (!unaged || nparts != depth)) return 0	if (!state && !unaged) return 0	FAIL: first-wins unaged strict-ancestor duplicate d (dash) must allow narrowing X glob
+ambiguous-owner-wildcard-above	return wildcard	return 1	FAIL: --check must identify the original X glob and its source after protected matches are suppressed
+failure-category-known-class	*:config|*:protection|*:stale-snapshot|*:backend|*:signal) failure_class=$failure ;;	*:config|*:protection|*:stale-snapshot|*:backend) failure_class=$failure ;;	FAIL: a TERM-killed run must exit 143, publish status 143 with success timestamp 0, and remove its scratch directory
+failure-category-fallback-error	*) failure_class=error ;;	*) failure_class='' ;;	FAIL: df error should report failure "error" in the JSON summary (
+finish-ignore-signals	trap '' HUP INT TERM	:	FAIL: TERM during finalization must preserve the backend status and JSON record, publish metrics, and remove scratch
+finish-write-metrics-ready-gate	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then	if [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then	FAIL: clean must reject --summary-only with exit 2 before config or scratch setup
+finish-write-metrics-preview-gate	if [ -n "$metrics_ready" ] && [ "$previewing" = 0 ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then	if [ -n "$metrics_ready" ] && [ -n "${TMPCLEANER_METRICS:-}" ]; then	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
+signal-trap-hup	trap 'failure=signal; exit 129' HUP	:	FAIL: a HUP-killed run must exit 129, report signal failure in metrics and JSON, and remove its scratch directory
+signal-trap-int	trap 'failure=signal; exit 130' INT	:	FAIL: a INT-killed run must exit 130, report signal failure in metrics and JSON, and remove its scratch directory
+check-override-note-block-above	if (length(best_root) < length(blocked_root)) {	if (0) {	FAIL: --check override note must ignore a parent d rule blocked by an unaged child d rule
+check-override-note-under-keep	if (keeps[i] == "" || !under(root, keeps[i])) continue	if (keeps[i] == "") continue	FAIL: --check --with-sources must tag a print_cleanup_source %T failure without partial rule or scratch diagnostics
+check-override-note-unaged-only	if (!(6 in f) || rule_age(f[6]) == "") keeps[++configured] = literal_path(f[2])	keeps[++configured] = literal_path(f[2])	FAIL: --check must not treat an aged x ancestor as a protective exclusion (
+check-multi-driver-gate	if [ "$driver_count" -gt 1 ]; then	if false; then	FAIL: --check must attribute the blocking aged x rule when multiple active aged x drivers are retained
+check-multi-driver-single-retained	if [ "$retained_count" -eq 1 ]; then	if false; then	FAIL: --check --with-sources must attribute a longer nested aged x rule under standalone aged x
+check-multi-driver-subset-retained	elif [ "$retained_count" -gt 1 ]; then	elif false; then	FAIL: --check must attribute the blocking aged x rule when multiple active aged x drivers are retained
+config-fingerprint-stat-deref	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	LC_ALL=C stat --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-link-dropin)
+config-fingerprint-conf-d-dir	set -- "$@" "$conf_d"	:	FAIL: real run must refuse cleanup when configuration changes during preparation (remove-confd-env)
 EOF
 }
 
