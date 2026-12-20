@@ -11797,15 +11797,17 @@ cc_export() {
 	shift
 	cc_mode="--print-missing-exclusions=$cc_export_suffix" TMPCLEANER_FULL_PERCENT=1 cc_run "$@"
 }
-cc_env=TMPCLEANER_PREVIEW=summary
 cc_review_copy=$cc_conf.pacnew
-cc_export pacnew
-if [ "$cc_status" -ne 0 ] || ! cc_no_cleanup || [ -s "$cfg/cc.err" ] ||
-	! cmp -s "$cfg/cc-export.expected" "$cfg/cc.out"; then
-	echo 'FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans'
-	sed 's/^/  /' "$cfg/cc.err"
-	fail=1
-fi
+for cc_env in TMPCLEANER_PREVIEW=summary TMPCLEANER_SUMMARY=json; do
+	cc_export pacnew
+	if [ "$cc_status" -ne 0 ] || ! cc_no_cleanup || [ -s "$cfg/cc.err" ] ||
+		! cmp -s "$cfg/cc-export.expected" "$cfg/cc.out"; then
+		echo 'FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans'
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
+cc_env=TMPCLEANER_PREVIEW=summary
 mv "$cfg/cc.out" "$cfg/cc-exported.conf"
 TMPCLEANER_FULL_PERCENT=1 cc_run --review-defaults=pacnew "--drop-in=50-local.conf=$cfg/cc-exported.conf"
 if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
@@ -11872,7 +11874,7 @@ if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
 	fail=1
 fi
 for cc_selector in '' = =default =../new; do
-	cc_mode="--print-missing-exclusions$cc_selector" cc_run
+	cc_env=TMPCLEANER_SUMMARY=json cc_mode="--print-missing-exclusions$cc_selector" cc_run
 	if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
 		! grep -Fxq "tmpcleaner: unsupported argument: --print-missing-exclusions$cc_selector" "$cfg/cc.err"; then
 		echo "FAIL: --print-missing-exclusions must reject invalid selectors ($cc_selector)"

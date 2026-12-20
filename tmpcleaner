@@ -38,7 +38,7 @@ done
 cleanup_run=1
 case "${1:-}" in
 	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
-	--print-missing-exclusions=*) cleanup_run=0 ;;
+	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;
 esac
 status_json=
 [ "${1:-}" != --status ] || status_json=$has_json
