@@ -4442,6 +4442,107 @@ if shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE='1h; x' TMPCLEANER_CON
 	echo "FAIL: invalid pressure age should fail"
 	fail=1
 fi
+# The age settings have different validation rules even for the same input.
+printf '# age validation\n' > "$cfg/age-validation.conf"
+while IFS='|' read -r age_override_status age_marker_status age_scan_status age_value age_shown; do
+	age_input=$(printf '%b.' "$age_value")
+	age_input=${age_input%.}
+	for age_setting in TMPCLEANER_AGE TMPCLEANER_FULL_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MAX_SCAN_AGE; do
+		: > "$cfg/age-validation.expected"
+		case "$age_setting" in
+			TMPCLEANER_AGE|TMPCLEANER_FULL_AGE) age_expected_status=$age_override_status ;;
+			TMPCLEANER_MARKER_AGE) age_expected_status=$age_marker_status ;;
+			TMPCLEANER_MAX_SCAN_AGE) age_expected_status=$age_scan_status ;;
+		esac
+		if [ "$age_expected_status" -ne 0 ]; then
+			printf 'tmpcleaner: invalid %s: %s\n' "$age_setting" "${age_shown:-$age_input}" > "$cfg/age-validation.expected"
+		elif [ "$age_setting" = TMPCLEANER_FULL_AGE ]; then
+			echo 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE' > "$cfg/age-validation.expected"
+		fi
+		status=0
+		shim env CAT_SHIM_OUT=/dev/null "$age_setting=$age_input" TMPCLEANER_CONF="$cfg/age-validation.conf" \
+			sh "$here/tmpcleaner" --check-config < /dev/null > "$cfg/age-validation.out" 2> "$cfg/age-validation.err" || status=$?
+		if [ "$status" -ne "$age_expected_status" ] || [ -s "$cfg/age-validation.out" ] ||
+			! cmp -s "$cfg/age-validation.expected" "$cfg/age-validation.err"; then
+			echo "FAIL: --check-config age validation for $age_setting=${age_shown:-$age_input}"
+			fail=1
+		fi
+	done
+done <<'EOF'
+0|1|1|1us
+0|1|1|1ms
+0|1|1|1s
+0|0|1|1m
+0|0|1|1min
+0|0|1|1h
+0|0|1|1d
+0|0|1|1w
+1|1|1|1usec
+1|1|1|1μs
+1|1|1|1µs
+1|1|1|1msec
+1|1|1|1second
+1|1|1|1seconds
+1|1|1|1sec
+1|1|1|1minute
+1|1|1|1minutes
+1|1|1|1hour
+1|1|1|1hours
+1|1|1|1hr
+1|1|1|1day
+1|1|1|1days
+1|1|1|1week
+1|1|1|1weeks
+1|1|1|1month
+1|1|1|1months
+1|1|1|1M
+1|1|1|1year
+1|1|1|1years
+1|1|1|1y
+0|1|0|1
+0|1|1|0
+0|1|1|000000
+0|1|1|0h
+0|1|1|000000h
+0|1|0|000001
+0|0|1|000001h
+0|1|0|999999
+0|1|1|1000000
+0|0|1|999999w
+0|1|1|1000000w
+0|1|1|0000001w
+1|1|1|1.5h
+1|1|1| 1h
+1|1|1|1h\0040
+1|1|1|1 h
+1|1|1|1h\n|1h?
+1|1|1|1h\n2m|1h?2m
+1|1|1|+1h
+1|1|1|-1h
+1|1|0|
+0|1|1|8999999999999998976us
+1|1|1|8999999999999999999us
+1|1|1|9000000000000000000us
+1|1|1|9000000000000001024us
+EOF
+
+# Checking the override and pressure ages needs no separate grep validation.
+mkdir "$cfg/age-bin"
+cat > "$cfg/age-bin/grep" <<SHIM
+#!/bin/sh
+[ "\${1:-}" != -zEq ] || : > "$cfg/age-grep.called"
+exec "$(command -v grep)" "\$@"
+SHIM
+chmod +x "$cfg/age-bin/grep"
+if ! PATH="$cfg/age-bin:$shimdir:$PATH" CAT_SHIM_OUT=/dev/null TMPCLEANER_AGE=1h TMPCLEANER_FULL_AGE=1h \
+	TMPCLEANER_CONF="$cfg/age-validation.conf" sh "$here/tmpcleaner" --check-config \
+	< /dev/null > "$cfg/age-validation.out" 2> "$cfg/age-validation.err" || [ -e "$cfg/age-grep.called" ]; then
+	echo 'FAIL: --check-config must validate the override and pressure ages without a separate grep'
+	fail=1
+fi
+rm -rf "$cfg/age-bin"
+rm -f "$cfg/age-validation.conf" "$cfg/age-validation.expected" "$cfg/age-validation.out" "$cfg/age-validation.err" "$cfg/age-grep.called"
+
 # The checks are anchored regexes: pin the values just outside and inside them.
 for badvar in TMPCLEANER_AGE= TMPCLEANER_FULL_PERCENT=0 TMPCLEANER_FULL_PERCENT=01 TMPCLEANER_FULL_PERCENT= TMPCLEANER_FULL_AGE=; do
 	status=0

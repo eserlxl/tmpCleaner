@@ -35,8 +35,8 @@ check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain 
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
 marker-depth-walk	-xdev -maxdepth "$((marker_depth + 1))" -regextype	-xdev -maxdepth 3 -regextype	FAIL: --check must name a child .tmpcleaner-keep marker for its parent directory
 expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: both marker walks must prune the literal bind mount and scan its sibling
-marker-age-day	else if ($0 == "d") minutes *= 1440	else if ($0 == "d") minutes *= 60	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
-marker-age-week	else if ($0 == "w") minutes *= 10080	else if ($0 == "w") minutes *= 1440	FAIL: --check must keep a 6-day-old marker under a 1w expiry
+marker-age-day	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /d$/ ? 24 * 6e7 : 6e7)	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
+marker-age-week	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /w$/ ? 7 * 6e7 : 6e7)	FAIL: --check must keep a 6-day-old marker under a 1w expiry
 outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
 raw-control-refusal	if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")	if (0) refuse("raw CR, FF or VT in rule")	FAIL: --cat-config import must not double-strip an embedded CR before CRLF
 from0-unterminated	print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " file > "/dev/stderr"	print; next	must reject an unterminated final path directly before cleanup
@@ -69,7 +69,7 @@ cleanup-walk-adjust-share	if (action ~ /^[fFLpbc]/) {	if (action ~ /^[fFLpbcz]/)
 cleanup-walk-optional-block	/^[fFLpbcwzZhHtTaA][-=~^+$?]*$/	/^[fFLpbcwzZhHtTaA][-=~^+$]*$/	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (a parent d rule blocked by a child L? rule)
 cleanup-walk-boot-only-block	/^[fFLpbcwzZhHtTaA][-=~^+$?]*$/	/^[fFLpbcwzZhHtTaA][-=~^+$?!]*$/	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (a parent d rule beside a boot-only child z rule)
 marker-depth-warn-walk	warn_depth=$((marker_depth + 2))	warn_depth=6	FAIL: TMPCLEANER_MARKER_DEPTH=5 --dry-run must keep a depth-5 marked directory, warn on a depth-6 marker without protecting it, and stop before file depth 8
-age-overflow-refusal	exit (usec * scale >= 9e18)	exit (usec * scale > 9e18)	FAIL: overflowing duration TMPCLEANER_AGE=9000000000000000000us should be rejected
+age-overflow-refusal	exit !finite_timespan(span)	exit (!finite_timespan(span) && (span !~ /us$/ || span + 0 != 9e18))	FAIL: overflowing duration TMPCLEANER_AGE=9000000000000000000us should be rejected
 prefix-unselected-x-glob	if (!selected) { emit(type " " raw_field); next }	if (!selected) next	FAIL: --prefix selecting a deeper cleanup rule must keep configured x exclusions in real mode
 prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0) emit(type " " raw_field)	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
