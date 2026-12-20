@@ -74,6 +74,19 @@ Puppet `file` resource, use
 preview a draft exclusion file before installing it with
 `sudo tmpcleaner --dry-run --drop-in=50-keep.conf=/path/to/50-keep.conf` or
 `sudo tmpcleaner --check /tmp/my-job/file --with-sources --drop-in=50-keep.conf=/path/to/50-keep.conf`.
+
+To verify that every nominated path is kept with a staged drop-in before
+enabling cleanup, pass NUL-terminated paths to `--check0 --require-kept`.
+
+```sh
+printf '%s\0' /tmp/my-job/file /tmp/my-job/results |
+    sudo tmpcleaner --check0 --require-kept --drop-in=50-keep.conf=/path/to/50-keep.conf
+```
+
+Exit status 0 confirms that all requested paths are kept in the current
+snapshot. Exit status 1 means at least one would be removed, and 2 means the
+check failed. A later cleanup run can see different ages and protections.
+
 Real cleanup runs (including `TMPCLEANER_PREVIEW=1` or
 `TMPCLEANER_PREVIEW=summary` without explicit `--dry-run`), standalone exports,
 and `--status` reject `--drop-in` with exit `2`. To validate a candidate

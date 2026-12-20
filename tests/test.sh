@@ -6281,6 +6281,19 @@ for reasons_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-
 		fail=1
 	fi
 done
+for kept_mode in clean --dry-run --prefix=/tmp --check --print-rules --print-in-use0 --print-holders0 --print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions --check-config --status -h --help; do
+	case "$kept_mode" in
+		clean) set -- ;;
+		--check) set -- --check "$dir/old.txt" ;;
+		*) set -- "$kept_mode" ;;
+	esac
+	status=0
+	kept_err=$(MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF=$cfg/missing.conf sh "$here/tmpcleaner" "$@" --require-kept 2>&1) || status=$?
+	if [ "$status" -ne 2 ] || [ "$kept_err" != 'tmpcleaner: --require-kept requires --check0' ]; then
+		echo "FAIL: $kept_mode should reject --require-kept with exit 2 before config or scratch setup"
+		fail=1
+	fi
+done
 
 argdir=$(mktemp -d "$dir/args.XXXXXX")
 touch "$argdir/old.txt" "$argdir/held.txt"
@@ -7991,6 +8004,14 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 fi
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" --require-kept \
+	> "$cfg/check0-kept.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.out" "$cfg/check0-kept.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 --require-kept must exit 1 on a mixed batch and preserve verdict records'
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" --with-reasons \
 	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 printf 'removed\0%s\0\0kept\0%s\0in-use\0kept\0%s\0exclude-prefix\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" > "$cfg/check0.expected"
@@ -7999,6 +8020,15 @@ if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	echo "FAIL: --check0 --with-reasons should add an empty reason to removed records and a reason token to kept ones"
 	fail=1
 fi
+status=0
+printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" --with-reasons --require-kept \
+	> "$cfg/check0-kept.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.out" "$cfg/check0-kept.out" || [ -s "$cfg/check0.err" ]; then
+	echo 'FAIL: --check0 --require-kept must preserve verdict records with --with-reasons'
+	fail=1
+fi
+rm -f "$cfg/check0-kept.out"
 # Every --check0 --with-reasons token must name the class of the reason --check gives the same path
 # (except holds-mount, where --check names the held mount entry that stays).
 mkdir -p "$dir/reasons-hold" "$dir/reasons-marked" "$dir/reasons-both-ancestor" "$dir/reasons-mount-parent/sub"
@@ -9197,6 +9227,14 @@ printf '' | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
 if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
 	[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 requires at least one path on stdin' ]; then
 	echo "FAIL: --check0 should exit 2 with empty stdout on empty stdin"
+	fail=1
+fi
+status=0
+TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 --require-kept < /dev/null \
+	> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+	[ "$(cat "$cfg/check0.err")" != 'tmpcleaner: --check0 requires at least one path on stdin' ]; then
+	echo 'FAIL: --check0 --require-kept must exit 2 with the empty input diagnostic'
 	fail=1
 fi
 status=0
@@ -12252,6 +12290,42 @@ if [ "$cc_status" -ne 1 ] || ! di_prev_untouched || [ "$di_check0_got" != "$di_c
 	printf '%s\n' "$di_check0_got" | sed 's/^/  /'
 	fail=1
 fi
+# Check the same nominated paths as staged drop-ins add protection to each one.
+for di_batch in all-kept mixed all-removable; do
+	set -- "--drop-in=30-Z.conf=$cfg/di-order-unaged.tmp"
+	case "$di_batch" in
+		all-kept)
+			set -- "$@" "--drop-in=20-slot.conf=$cfg/di-keep.tmp" "--drop-in=$cfg/di-append.tmp"
+			di_want_status=0
+			printf 'kept\0%s\0other\0kept\0%s\0other\0' "$di_root/staged/old.txt" "$di_root/appended/old.txt"
+			;;
+		mixed)
+			set -- "$@" "--drop-in=20-slot.conf=$cfg/di-keep.tmp"
+			di_want_status=1
+			printf 'kept\0%s\0other\0removed\0%s\0\0' "$di_root/staged/old.txt" "$di_root/appended/old.txt"
+			;;
+		all-removable)
+			di_want_status=1
+			printf 'removed\0%s\0\0removed\0%s\0\0' "$di_root/staged/old.txt" "$di_root/appended/old.txt"
+			;;
+	esac > "$cfg/di-check0.want"
+	rm -f "$cfg/di-check0.clean"
+	cc_status=0
+	printf '%s\0' "$di_root/staged/old.txt" "$di_root/appended/old.txt" |
+		env -u LC_ALL LANG=C.UTF-8 CLEAN_SHIM_MARKER="$cfg/di-check0.clean" TMPCLEANER_CONF="$cfg/di-prev.conf" \
+		sh "$here/tmpcleaner" --check0 --with-reasons --require-kept "$@" \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	if [ "$cc_status" -ne "$di_want_status" ] || ! cmp -s "$cfg/di-check0.want" "$cfg/cc.out" ||
+		[ -s "$cfg/cc.err" ] || ! di_prev_untouched; then
+		echo "FAIL: --check0 --require-kept must judge staged --drop-in batches ($di_batch)"
+		fail=1
+	fi
+	if [ ! -f "$cfg/di-check0.clean" ] || [ "$(wc -l < "$cfg/di-check0.clean")" -ne 1 ]; then
+		echo "FAIL: --check0 --require-kept must run one preview for a staged --drop-in batch ($di_batch)"
+		fail=1
+	fi
+done
+rm -f "$cfg/di-check0.want" "$cfg/di-check0.clean"
 # Missing, unreadable, and non-regular --drop-in files exit 2 in --check and --check0 (errstatus=2),
 # and 1 in other preview modes; --dry-run under TMPCLEANER_SUMMARY=json emits a preview config-failure
 # record and preserves an existing TMPCLEANER_METRICS file.

@@ -16,6 +16,7 @@ failure=config
 has_dry_run=
 with_sources=
 with_reasons=
+require_kept=
 summary_only=
 has_json=
 for arg do
@@ -23,6 +24,7 @@ for arg do
 		--dry-run) has_dry_run=1 ;;
 		--with-sources) with_sources=1 ;;
 		--with-reasons) with_reasons=1 ;;
+		--require-kept) require_kept=1 ;;
 		--summary-only) summary_only=1 ;;
 		--json) has_json=1 ;;
 	esac
@@ -235,6 +237,10 @@ if [ -n "$with_reasons" ] && [ "${1:-}" != --check0 ]; then
 	echo "${err_tag}tmpcleaner: --with-reasons requires --check0" >&2
 	exit 2
 fi
+if [ -n "$require_kept" ] && [ "${1:-}" != --check0 ]; then
+	echo "${err_tag}tmpcleaner: --require-kept requires --check0" >&2
+	exit 2
+fi
 if [ -n "$summary_only" ] && { [ "$cleanup_run" != 1 ] || [ -z "$has_dry_run" ]; }; then
 	echo "${err_tag}tmpcleaner: --summary-only requires --dry-run" >&2
 	exit 2
@@ -296,6 +302,8 @@ Options:
                    marker, exclude-prefix, exclude-from0, nested-mount,
                    holds-mount or other; --check0 only)
                    Exit 0 if all removed, 1 if any kept, 2 for an error
+                   (--require-kept inverts it: 0 if all kept, 1 if any
+                   removed; --check0 only)
   --check-config   Validate the configuration, drop-ins, imported exclusions,
                    TMPCLEANER_* settings and every rule's syntax and scope,
                    skipping the in-use scan, marker walk and cleanup preview
@@ -547,7 +555,7 @@ validate_mode_args() {
 								esac ;;
 						esac ;;
 				esac ;;
-			--with-sources|--with-reasons|--dry-run|--summary-only|--json) flag=$arg ;;
+			--with-sources|--with-reasons|--require-kept|--dry-run|--summary-only|--json) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
 				case "$allowed" in *" standalone "*)
@@ -591,7 +599,7 @@ case "${1:-}" in
 		canonicalize_check ;;
 	--check0)
 		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
-		validate_mode_args '--with-reasons --exclude --drop-in' "$@" ;;
+		validate_mode_args '--with-reasons --require-kept --exclude --drop-in' "$@" ;;
 	--status)
 		mode=$1; shift
 		validate_mode_args '--json' "$@"
@@ -4411,7 +4419,7 @@ function is_preview_info(line, entry) {
 
 judge_check() {
 	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
-	CHECK0=$check0 CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
+	CHECK0=$check0 REQUIRE_KEPT=$require_kept CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
 		MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$mask_awk$preview_message_awk$nul_set_awk"'
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		FILENAME == ARGV[1] {
@@ -4435,7 +4443,8 @@ judge_check() {
 			contains_mount = (entries == "contains-mount")
 			removed = !nested && !contains_mount && ((path in files) || ((path in directories) && inside[path] >= entries + 0))
 			if (ENVIRON["CHECK0"] != "") printf "%s%c%s%c", removed ? "removed" : "kept", 0, requested, 0
-			if (!removed) any_kept = 1
+			if (removed) any_removed = 1
+			else any_kept = 1
 		}
 		END {
 			if (failed) exit 2
@@ -4457,7 +4466,8 @@ judge_check() {
 			}
 			# Record the result only after the verdict scratch writes have succeeded.
 			if (fflush() != 0) exit 2
-			print any_kept + 0 > ENVIRON["CHECK_RESULT"]
+			result = ENVIRON["REQUIRE_KEPT"] != "" ? any_removed : any_kept
+			print result + 0 > ENVIRON["CHECK_RESULT"]
 			if (close(ENVIRON["CHECK_RESULT"]) != 0) exit 2
 		}
 		' "$scratch/preview" 'RS=\0' "$scratch/check-entries" > "$scratch/verdicts" || check_scratch_failed
