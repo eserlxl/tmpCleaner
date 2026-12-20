@@ -1767,14 +1767,16 @@ if [ "${TMPCLEANER_AGE+x}" ]; then
 fi
 if [ "${TMPCLEANER_MARKER_AGE+x}" ]; then
 	# Six digits keep -mmin within what find accepts; zero would expire every marker.
-	env_value_ok TMPCLEANER_MARKER_AGE "$TMPCLEANER_MARKER_AGE" '^[0-9]{1,6}(m|min|h|d|w)$' '^0+[a-z]'
 	marker_age_minutes=$(MARKER_AGE=$TMPCLEANER_MARKER_AGE LC_ALL=C gawk "$timespan_awk"'
 		BEGIN {
 			span = ENVIRON["MARKER_AGE"]
-			if (!finite_timespan(span)) exit 1
+			if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1
 			printf "%.0f", timespan_usec / 6e7
 		}
-	' < /dev/null) || exit "$errstatus"
+	' < /dev/null) || {
+		printf '%s\n' "${err_tag}tmpcleaner: invalid TMPCLEANER_MARKER_AGE: $(mask_controls "$TMPCLEANER_MARKER_AGE")" >&2
+		exit "$errstatus"
+	}
 fi
 # The active marker walk reads files one level below the deepest marked directory.
 marker_depth=2

@@ -35,6 +35,8 @@ check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain 
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
 marker-depth-walk	-xdev -maxdepth "$((marker_depth + 1))" -regextype	-xdev -maxdepth 3 -regextype	FAIL: --check must name a child .tmpcleaner-keep marker for its parent directory
 expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: both marker walks must prune the literal bind mount and scan its sibling
+marker-age-format	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1	if (!finite_timespan(span) || timespan_usec <= 0) exit 1	FAIL: --check-config age validation for TMPCLEANER_MARKER_AGE=1s
+marker-age-positive	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span)) exit 1	FAIL: --check-config age validation for TMPCLEANER_MARKER_AGE=0h
 marker-age-day	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /d$/ ? 24 * 6e7 : 6e7)	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
 marker-age-week	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /w$/ ? 7 * 6e7 : 6e7)	FAIL: --check must keep a 6-day-old marker under a 1w expiry
 outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
