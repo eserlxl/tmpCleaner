@@ -637,6 +637,9 @@ cat > "$shimdir/gawk" <<SHIM
 if [ "\${AWK_SHIM_FAIL_STATUS_JSON:-}" = 1 ] && [ -n "\${STATUS_EXIT:-}" ]; then
 	exit 7
 fi
+if [ "\${AWK_SHIM_FAIL_STATUS_AGE:-}" = 1 ] && [ -n "\${RUN_TIMESTAMP:-}" ]; then
+	exit 7
+fi
 if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
@@ -12612,6 +12615,15 @@ cat > "$cfg/st-bin/systemctl" <<'SHIM'
 printf '%s\n' "$*" >> "$SYSTEMCTL_SHIM_LOG"
 [ -z "${SYSTEMCTL_SHIM_FAIL:-}" ] || { echo 'Failed to connect to bus: No such file or directory' >&2; exit 1; }
 [ "$1" = show ] || exit 64
+if [ "${3:-}" = --timestamp=unix ]; then
+	[ "$*" = 'show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service' ] || exit 64
+	case "${SYSTEMCTL_SHIM_TIMESTAMP:-}" in
+		fail) exit 1 ;;
+		missing) ;;
+		*) printf 'ExecMainExitTimestamp=%s\n' "${SYSTEMCTL_SHIM_TIMESTAMP:-}" ;;
+	esac
+	exit 0
+fi
 for unit do :; done
 cat -- "$SYSTEMCTL_SHIM_UNITS/$unit" 2>/dev/null || echo LoadState=not-found
 SHIM
@@ -12885,6 +12897,136 @@ printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
 st_ready_check rehearsal-env-file 1 0 'rehearsal: on' "--env-file=$cfg/st.env"
 printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st.env"
 st_ready_check live-env-file 0 0 'rehearsal: off' "--env-file=$cfg/st.env"
+
+cat > "$cfg/st-bin/date" <<'SHIM'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = +%s ] || exit 64
+case "${DATE_SHIM_NOW:-1800000000}" in
+	fail) printf '%s\n' 1800000000; exit 1 ;;
+	*) printf '%s\n' "${DATE_SHIM_NOW:-1800000000}" ;;
+esac
+SHIM
+chmod +x "$cfg/st-bin/date"
+st_age_time='Fri 2027-01-15 07:59:01 UTC'
+st_age_service="ExecMainExitTimestamp=$st_age_time"
+st_age_query='show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service'
+st_units "$st_ready_exec" "$st_age_service" "$st_live_timer" tmpcleaner.service
+for st_format in prose json; do
+	st_json_arg=
+	[ "$st_format" != json ] || st_json_arg=--json
+	st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999941
+	st_env2=DATE_SHIM_NOW=1800864000
+	st_run ${st_json_arg:+"$st_json_arg"}
+	cp "$cfg/st.out" "$cfg/st.expected"
+	cp "$cfg/st.log" "$cfg/st.age-log"
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$st_show_count" -ne 3 ] || grep -Fq -- '--timestamp=' "$cfg/st.log" ||
+		! grep -Fq -- "$st_age_time" "$cfg/st.out"; then
+		echo "FAIL: plain --status must keep its report and three original queries ($st_format)"
+		fail=1
+	fi
+	st_env2=
+	st_run ${st_json_arg:+"$st_json_arg"} --max-run-age=60s
+	printf '%s\n' "$st_age_query" >> "$cfg/st.age-log"
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! cmp -s "$cfg/st.age-log" "$cfg/st.log" || ! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
+		echo "FAIL: --status --max-run-age must preserve the fresh report with one extra Unix timestamp query ($st_format)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+rm -f "$cfg/st.age-log"
+
+st_age_check() {
+	st_age_case=$1 st_age_limit=$2 st_age_rc=$3 st_age_reason=$4
+	shift 4
+	st_age_warning="tmpcleaner.service --max-run-age=$st_age_limit check failed ($st_age_reason)"
+	for st_format in prose json; do
+		st_json_arg=
+		[ "$st_format" != json ] || st_json_arg=--json
+		st_run ${st_json_arg:+"$st_json_arg"} "--max-run-age=$st_age_limit" "$@"
+		if [ "$st_status" -ne "$st_age_rc" ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+			{ [ "$st_format" = json ] && ! grep -Fq "\"exit_status\":$st_age_rc," "$cfg/st.out"; } ||
+			{ [ "$st_format" = json ] && [ "$st_age_rc" -eq 1 ] &&
+				! grep -Fq "\"warnings\":[\"$st_age_warning\"]}" "$cfg/st.out"; } ||
+			{ [ "$st_format" = prose ] && [ "$st_age_rc" -eq 1 ] &&
+				{ ! st_has "warning: $st_age_warning" || [ "$(grep -c '^warning:' "$cfg/st.out")" -ne 1 ]; }; } ||
+			{ [ "$st_age_rc" -eq 0 ] && grep -Fq -- '--max-run-age=' "$cfg/st.out"; }; then
+			echo "FAIL: --status --max-run-age must exit $st_age_rc and give the expected report ($st_age_case, $st_format)"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+	done
+}
+
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
+st_age_check exact-limit 1min 0 ''
+st_age_check bare-seconds 000060 0 ''
+st_age_check minutes 1m 0 ''
+st_env="SYSTEMCTL_SHIM_TIMESTAMP=@$((1800000000 - 3600))"
+st_age_check hours 1h 0 ''
+st_env="SYSTEMCTL_SHIM_TIMESTAMP=@$((1800000000 - 86400))"
+st_age_check days 1d 0 ''
+st_env="SYSTEMCTL_SHIM_TIMESTAMP=@$((1800000000 - 604800))"
+st_age_check week 1w 0 ''
+st_age_check weeks 999999w 0 ''
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999939
+st_age_check over-limit 1min 1 'the last successful run was 61 seconds ago'
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1800000001
+st_age_check future-timestamp 1min 1 'the completion timestamp is in the future'
+st_env="SYSTEMCTL_SHIM_TIMESTAMP=$st_age_time"
+st_age_check malformed-timestamp 1min 1 'the completion timestamp is unparseable'
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=fail
+st_age_check failed-query 1min 1 'the Unix completion timestamp query failed'
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940 st_env2=DATE_SHIM_NOW=fail
+st_age_check failed-clock 1min 1 'the current time is unavailable'
+st_env2=DATE_SHIM_NOW=invalid
+st_age_check invalid-clock 1min 1 'the current time is unavailable'
+st_env2=AWK_SHIM_FAIL_STATUS_AGE=1
+st_age_check failed-comparison 1min 1 'the completion timestamp could not be checked'
+st_env2=
+
+st_age_service_env=$(printf '%s\nEnvironmentFiles=%s/st.env (ignore_errors=no)' "$st_age_service" "$cfg")
+st_units "$st_ready_exec" "$st_age_service_env" "$st_live_timer" tmpcleaner.service
+st_age_check ready-and-fresh 1min 0 '' --require-ready "--env-file=$cfg/st.env"
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999939
+st_age_check ready-but-stale 1min 1 'the last successful run was 61 seconds ago' --require-ready "--env-file=$cfg/st.env"
+
+st_units "$st_ready_exec" '' "$st_live_timer" tmpcleaner.service
+for st_age_missing in '' missing @0; do
+	st_env="SYSTEMCTL_SHIM_TIMESTAMP=$st_age_missing"
+	st_age_check never-run 1min 1 'no completion timestamp is recorded'
+done
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
+st_units "$st_ready_exec" "$(printf '%s\nResult=exit-code' "$st_age_service")" "$st_live_timer" tmpcleaner.service
+st_age_check failed-run 1min 1 'the last run failed'
+st_units "$st_ready_exec" "$(printf '%s\nActiveState=failed' "$st_age_service")" "$st_live_timer" tmpcleaner.service
+st_age_check failed-state 1min 1 'the last run failed'
+st_units "$st_ready_exec" "$(printf '%s\nActiveState=activating' "$st_age_service")" "$st_live_timer" tmpcleaner.service
+st_age_check running 1min 1 'no successful completion is confirmed'
+st_units "$st_ready_exec" "$(printf '%s\nResult=' "$st_age_service")" "$st_live_timer" tmpcleaner.service
+st_age_check missing-result 1min 1 'no successful completion is confirmed'
+st_units "$st_ready_exec" LoadState=masked "$st_live_timer" tmpcleaner.service
+st_age_check masked-service 1min 1 'the service is not loaded'
+st_env=SYSTEMCTL_SHIM_FAIL=1
+st_age_check no-systemd 1min 1 'systemd is unavailable'
+
+st_env=MKTEMP_SHIM_FAIL=both
+st_run --max-run-age=1s --max-run-age=2s
+if [ "$st_status" -ne 2 ] || [ -s "$cfg/st.out" ] || [ "$st_show_count" -ne 0 ] ||
+	! grep -Fq -- '--max-run-age may only be specified once' "$cfg/st.err"; then
+	echo 'FAIL: --status must reject repeated --max-run-age with exit 2 before probing'
+	fail=1
+fi
+st_run --json --max-run-age=0
+if [ "$st_status" -ne 2 ] || [ "$st_show_count" -ne 0 ] ||
+	! grep -Fq '"exit_status":2,' "$cfg/st.out" ||
+	! grep -Fq '"systemd_available":null' "$cfg/st.out" ||
+	! grep -Fq -- 'invalid --max-run-age: 0' "$cfg/st.err"; then
+	echo 'FAIL: --status --json must reject a zero --max-run-age with exit 2 before probing'
+	fail=1
+fi
+rm -f "$cfg/st-bin/date"
 
 st_units "$st_ready_exec" '' "$st_live_timer" tmpcleaner.service
 st_env=SYSTEMCTL_SHIM_FAIL=1

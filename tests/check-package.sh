@@ -45,6 +45,7 @@ expect 0 'TMPCLEANER_CONF_D' --help
 expect 0 '--status         Report the systemd-tmpfiles version' --help
 expect 0 '--json (a single JSON status record on stdout)' --help
 expect 0 '--require-ready' --help
+expect 0 '--max-run-age=DURATION' --help
 expect 0 '--summary-only           Omit per-path preview lines' --help
 expect 0 'summary for the same preview' --help
 if ! LC_ALL=C gawk '
@@ -142,6 +143,18 @@ extra_arg=--json=true
 expect 2 'unsupported argument: --json=true' --status
 extra_arg=--require-ready=true
 expect 2 'unsupported argument: --require-ready=true' --status
+extra_arg=--max-run-age
+expect 2 'unsupported argument: --max-run-age' --status
+for duration in '' 0 000000min 1234567s +1s 1.5h '1h 30m' 1ms 1M; do
+	extra_arg="--max-run-age=$duration"
+	expect 2 "invalid --max-run-age: $duration" --status
+done
+extra_arg=--max-run-age=1h
+expect 2 'tmpcleaner: --max-run-age requires --status' --help
+expect 2 'tmpcleaner: --max-run-age requires --status' --check
+expect 2 'tmpcleaner: --max-run-age requires --status' --dry-run
+extra_arg=
+expect 2 'tmpcleaner: --max-run-age requires --status' --max-run-age=1h
 extra_arg=--dry-run
 expect 2 'unsupported argument: --dry-run' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg=--exclude-prefix=/tmp/tmpcleaner-check-package

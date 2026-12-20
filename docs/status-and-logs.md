@@ -45,6 +45,15 @@ mismatch, a loaded service with rehearsal off and no failed last run, and no
 warnings from status or its configuration check. An unmet readiness condition
 exits `1` and appears in the usual report or diagnostics.
 
+Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
+Prometheus. Choose a limit that allows for the timer interval and scheduling
+delays. The check asks systemd for the service completion timestamp in Unix
+seconds and compares it with the current time. A successful completion exactly
+at the limit passes. A stale or failed run, an absent successful completion,
+unavailable systemd, an unloaded service, or a missing, invalid, or future
+timestamp produces a warning with the cause and limit and exits `1`.
+The check also works with `--require-ready` and `--env-file=FILE`.
+
 The timer schedule and run history come from systemd itself:
 
 ```sh
@@ -61,8 +70,9 @@ Add `--env-file=FILE` when the service reads an `EnvironmentFile=`.
 When the report is written successfully, the command writes one JSON object on
 one stdout line and uses the same exit status as prose. The `exit_status` field
 matches the command's exit status. It reports `1` for a failed configuration
-check, failed last service run, setup failure, or unmet `--require-ready`
-condition, and `2` for unsupported arguments. Early setup failures
+check, failed last service run, setup failure, or unmet `--require-ready` or
+`--max-run-age=DURATION` condition, and `2` for unsupported arguments. A
+run-age failure appears in `warnings`. Early setup failures
 such as an unreadable or malformed `--env-file` or a scratch directory that
 cannot be created exit `1`. Usage errors exit `2`. In both cases, prose leaves
 stdout empty and `--json` still emits a record if it can write the report.
@@ -402,6 +412,9 @@ The 3600 threshold allows four cycles of the 15-minute timer interval before
 alerting, while a value of `0` means the cleaner has never succeeded since
 metrics were enabled (`tmpcleaner_last_success_timestamp_seconds == 0 and
 tmpcleaner_last_exit_status != 0`).
+
+On hosts without Prometheus, use `tmpcleaner --status --max-run-age=1h` as
+an exit-status check against the latest service run reported by systemd.
 
 `tmpcleaner_last_failure{category="..."}` publishes one series for each
 failure category in the JSON summary's fixed set (`config`, `protection`,

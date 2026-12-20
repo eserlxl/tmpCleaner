@@ -180,11 +180,11 @@ real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomp
 real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
-status-arg-refusal	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--json --require-ready --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-arg-refusal	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--json --require-ready --max-run-age --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
 status-json-requires-status	if [ -n "$has_json" ] && [ -z "$status_json" ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --json requires --status'
-status-json-allow	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--require-ready' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-allow	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--require-ready --max-run-age' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
 status-ready-requires-status	if [ -n "$require_ready" ] && [ "${1:-}" != --status ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --require-ready requires --status'
-status-ready-allow	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--json' "$@"	FAIL: --status --require-ready must exit 0 and preserve the report (live, prose)
+status-ready-allow	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--json --max-run-age' "$@"	FAIL: --status --require-ready must exit 0 and preserve the report (live, prose)
 status-ready-config	[ "$status_config" != valid ] || [ "$status_systemd" != 1 ]	[ "$status_systemd" != 1 ]	FAIL: --status --require-ready must exit 1 and preserve the report (unchecked-config, prose)
 status-ready-systemd	[ "$status_config" != valid ] || [ "$status_systemd" != 1 ]	[ "$status_config" != valid ]	FAIL: --status --require-ready must exit 1 and preserve the report (no-systemd, prose)
 status-ready-timer-load	[ "$unit_load" != loaded ] || [ -n "$status_hint" ]	[ -n "$status_hint" ]	FAIL: --status --require-ready must exit 1 and preserve the report (masked-timer, prose)
@@ -197,6 +197,31 @@ status-ready-warning-line	[ "$1" != warning ] || status_warned=1	:	FAIL: --statu
 status-ready-child-warnings	status_warning($0) { found = 1; exit }	0 { found = 1; exit }	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
 status-ready-spool	if [ -z "$status_json$require_ready" ]; then	if [ -z "$status_json" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
 status-ready-journal-priority	if [ -n "$status_json$require_ready" ] && [ -n "$warn_tag" ]; then	if [ -n "$status_json" ] && [ -n "$warn_tag" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (journal-warning, prose)
+status-age-requires-status	if [ -n "$has_max_run_age" ] && [ "${1:-}" != --status ]; then	if false; then	rc 0, want 2 and 'tmpcleaner: --max-run-age requires --status'
+status-age-allow	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--json --require-ready' "$@"	rc 2, want 2 and 'invalid --max-run-age: '
+status-age-repeat	if [ "$max_run_age_count" -gt 1 ]; then	if false; then	FAIL: --status must reject repeated --max-run-age with exit 2 before probing
+status-age-validate	if [ "$max_run_age_count" -ne 0 ]; then	if false; then	and 'invalid --max-run-age: 0'
+status-age-duration	if (span !~ /^[0-9]{1,6}(s|m|min|h|d|w)?$/) exit 1	if (0) exit 1	and 'invalid --max-run-age: 1234567s'
+status-age-positive	if (timespan_usec <= 0) exit 1	if (0) exit 1	and 'invalid --max-run-age: 0'
+status-age-opt-in	if [ -n "$max_run_age" ]; then	if true; then	FAIL: plain --status must keep its report and three original queries (prose)
+status-age-systemd	if [ "$status_systemd" = 0 ]; then	if false; then	FAIL: --status --max-run-age must exit 1 and give the expected report (no-systemd, prose)
+status-age-service	elif [ "$unit_load" != loaded ]; then	elif false; then	FAIL: --status --max-run-age must exit 1 and give the expected report (masked-service, prose)
+status-age-failed-result	elif [ "$unit_active" = failed ] || [ "${unit_result:-success}" != success ]; then	elif [ "$unit_active" = failed ]; then	FAIL: --status --max-run-age must exit 1 and give the expected report (failed-run, prose)
+status-age-failed-state	elif [ "$unit_active" = failed ] || [ "${unit_result:-success}" != success ]; then	elif [ "${unit_result:-success}" != success ]; then	FAIL: --status --max-run-age must exit 1 and give the expected report (failed-state, prose)
+status-age-confirm-result	elif [ "$unit_result" != success ] || [ "$unit_active" = activating ]; then	elif [ "$unit_active" = activating ]; then	FAIL: --status --max-run-age must exit 1 and give the expected report (missing-result, prose)
+status-age-confirm-completion	elif [ "$unit_result" != success ] || [ "$unit_active" = activating ]; then	elif [ "$unit_result" != success ]; then	FAIL: --status --max-run-age must exit 1 and give the expected report (running, prose)
+status-age-query	elif ! status_epoch=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service 2>/dev/null); then	elif ! status_epoch=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service 2>/dev/null || :); then	FAIL: --status --max-run-age must exit 1 and give the expected report (failed-query, prose)
+status-age-clock-command	status_now=$(date +%s 2>/dev/null) || status_now=	status_now=$(date +%s 2>/dev/null) || :	FAIL: --status --max-run-age must exit 1 and give the expected report (failed-clock, prose)
+status-age-clock-format	else if (now !~ /^[0-9]+$/)	else if (0)	FAIL: --status --max-run-age must exit 1 and give the expected report (invalid-clock, prose)
+status-age-missing	if (stamp ~ /^(|ExecMainExitTimestamp=(|n\/a|0|@0+))$/)	if (0)	FAIL: --status --max-run-age must exit 1 and give the expected report (never-run, prose)
+status-age-timestamp-format	else if (stamp !~ /^ExecMainExitTimestamp=@[0-9]+$/)	else if (0)	FAIL: --status --max-run-age must exit 1 and give the expected report (malformed-timestamp, prose)
+status-age-future	if (elapsed < 0) print "the completion timestamp is in the future"	if (0) print "the completion timestamp is in the future"	FAIL: --status --max-run-age must exit 1 and give the expected report (future-timestamp, prose)
+status-age-stale	else if (elapsed > ENVIRON["LIMIT"] + 0)	else if (0)	FAIL: --status --max-run-age must exit 1 and give the expected report (over-limit, prose)
+status-age-inclusive	else if (elapsed > ENVIRON["LIMIT"] + 0)	else if (elapsed >= ENVIRON["LIMIT"] + 0)	FAIL: --status --max-run-age must exit 0 and give the expected report (exact-limit, prose)
+status-age-compare-failure	|| status_age_reason='the completion timestamp could not be checked'	|| :	FAIL: --status --max-run-age must exit 1 and give the expected report (failed-comparison, prose)
+status-age-warning-guard	if [ -n "$status_age_reason" ]; then	if true; then	FAIL: --status --max-run-age must preserve the fresh report with one extra Unix timestamp query (prose)
+status-age-warning	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"	:	FAIL: --status --max-run-age must exit 1 and give the expected report (over-limit, prose)
+status-age-warning-exit	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"; exit "$status_exit"	FAIL: --status --max-run-age must exit 1 and give the expected report (over-limit, prose)
 status-json-report	if [ -n "$status_json" ] && ! write_status_json; then	if false; then	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
 status-json-flush	if (fflush("/dev/stdout") != 0) exit 1	exit 0	FAIL: --status --json must exit 1 with one diagnostic when stdout is full
 status-json-failure-exit	[ "$exit_status" -ne 0 ] || exit_status=1	:	FAIL: --status --json must exit 1 with one diagnostic when the formatter fails
