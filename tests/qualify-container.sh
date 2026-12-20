@@ -93,6 +93,31 @@ check_status() {
 	done
 	return 0
 }
+check_ready_status() {
+	status_rc=0
+	status_err_msg=
+	if ! status_stderr=$(mktemp); then
+		status_err_msg='could not create a file for --status stderr'
+		return 1
+	fi
+	status_out=$(/usr/local/bin/tmpcleaner --status --require-ready --max-run-age=1h --json 2>"$status_stderr") || status_rc=$?
+	if [ "$status_rc" -ne 0 ] || [ -s "$status_stderr" ]; then
+		status_err_msg="tmpcleaner readiness JSON check exited $status_rc: $status_out $(cat "$status_stderr")"
+	fi
+	rm -f "$status_stderr"
+	[ -z "$status_err_msg" ] || return 1
+	for want in \
+		'"exit_status":0,' \
+		'"systemd_available":true,' \
+		'"last_run":{"state":"succeeded",' \
+		'"warnings":[]'; do
+		if ! printf '%s\n' "$status_out" | grep -Fq -- "$want"; then
+			status_err_msg="tmpcleaner readiness JSON check missing '$want': $status_out"
+			return 1
+		fi
+	done
+	return 0
+}
 
 cp -R /src /build
 cd /build
@@ -119,7 +144,13 @@ else
 		'last run: none recorded'; then
 		fail_check "make install" "$status_err_msg"
 	else
-		pass "make install"
+		status_rc=0
+		out=$(/usr/local/bin/tmpcleaner --status --require-ready 2>&1) || status_rc=$?
+		if [ "$status_rc" -ne 1 ]; then
+			fail_check "make install" "tmpcleaner --status --require-ready exited $status_rc with the timer disabled: $out"
+		else
+			pass "make install"
+		fi
 	fi
 fi
 
@@ -245,7 +276,7 @@ else
 fi
 
 # (4) systemctl enable --now tmpcleaner.timer enables it, lists a next elapse,
-# and is reflected in live tmpcleaner --status output.
+# and is reflected in live tmpcleaner --status and readiness JSON output.
 if ! out=$(systemctl enable --now tmpcleaner.timer 2>&1); then
 	fail_check "tmpcleaner.timer" "$out"
 else
@@ -264,6 +295,8 @@ else
 		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report scheduled timer next run: $status_out"
 	elif ! printf '%s\n' "$status_out" | grep -Eq '^last run: succeeded \(exit status 0\) at .+$'; then
 		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report succeeded last run: $status_out"
+	elif ! check_ready_status; then
+		fail_check "tmpcleaner.timer" "$status_err_msg"
 	else
 		pass "tmpcleaner.timer"
 	fi
