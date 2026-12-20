@@ -11939,6 +11939,20 @@ for cc_type in d D e r R x X; do
 		fi
 	done
 done
+for cc_suffix in a/b/c/d a a/b/c a/b; do
+	printf 'x %s/%s\n' "$cc_root" "$cc_suffix"
+done > "$cfg/cc.stage"
+cc_path=$cc_root/a/b/c/d/leaf
+printf 'd %s - - - amM:12h\n' "$cc_path" >> "$cfg/cc.stage"
+cc_audit_run "--drop-in=$cfg/cc.stage"
+for cc_suffix in a a/b a/b/c a/b/c/d; do
+	cc_override_warning "$cc_root/$cc_suffix" "$cc_path"
+done > "$cfg/cc.expected"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must report nested literal exclusions in byte order'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
 printf 'd %s/imported/cache - - - amM:12h\n' "$cc_root" > "$cfg/cc.stage"
 mkdir -p "$cfg/cc-tmpfiles/usr/lib/tmpfiles.d" "$cfg/cc-tmpfiles/etc/tmpfiles.d"
 printf 'x %s/imported\n' "$cc_root" > "$cfg/cc-tmpfiles/usr/lib/tmpfiles.d/keep.conf"
@@ -13310,6 +13324,7 @@ fi
 
 # Keep configuration advisories on stderr with their journal priority and
 # collect them ahead of the status warnings, including unit reload and sandbox warnings.
+printf 'x %s/keep/cache\n' "$st_root" >> "$cfg/st.conf"
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'NeedDaemonReload=yes\nProtectSystem=strict')" 'NeedDaemonReload=yes'
 mkdir "$cfg/st.conf.d"
 st_ignored=$(printf 'ignore"\\\001\011\012\033\037\177\303\251\360\237\222\251\300\257\355\240\200\364\220\200\200\377.note')
@@ -13321,6 +13336,7 @@ cp "$cfg/st.err" "$cfg/st.prose-err"
 st_run --json
 st_env=
 cc_override_warning "$st_root/keep" "$st_root/keep/cache" '<4>' > "$cfg/st.expected"
+cc_override_warning "$st_root/keep/cache" "$st_root/keep/cache" '<4>' >> "$cfg/st.expected"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	! cmp -s "$cfg/st.expected" "$cfg/st.prose-err" ||
 	! cmp -s "$cfg/st.prose-err" "$cfg/st.err"; then
@@ -13330,8 +13346,9 @@ fi
 st_escaped=$(printf '%s\303\251\360\237\222\251%s' \
 	'ignore\"\\\u0001\u0009\u000a\u001b\u001f\u007f' \
 	'\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd.note')
-st_warnings=$(printf '"%s","%s","%s","%s","%s"' \
+st_warnings=$(printf '"%s","%s","%s","%s","%s","%s"' \
 	"$st_root/keep is excluded, but the cleanup rule for $st_root/keep/cache still cleans it" \
+	"$st_root/keep/cache is excluded, but the cleanup rule for $st_root/keep/cache still cleans it" \
 	"$cfg/st.conf.d/$st_escaped is ignored; only *.conf drop-ins are read" \
 	'tmpcleaner.timer changed on disk; run: systemctl daemon-reload' \
 	'tmpcleaner.service changed on disk; run: systemctl daemon-reload' \

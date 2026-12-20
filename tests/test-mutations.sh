@@ -110,6 +110,7 @@ config-audit-glob-first	if ((root in first_glob) && first_glob[root] != age_kind
 config-audit-infinite-age	age_kind = infinite_age(f[6]) ? "infinity" : has_age	age_kind = has_age	FAIL: --check-config must stay silent without an active literal override (infinite-first)
 config-audit-literal-driver	if (!(line in configured_lines)) return	if (0) return	FAIL: --check-config must stay silent without an active literal override (glob-x)
 config-audit-dedup	if (audited_roots[root]++) return	if (0) return	FAIL: --check-config must deduplicate literal cleanup roots
+config-audit-exclusion-order	keep_n = asorti(keeps, keep_list, "@ind_str_asc")	keep_n = asorti(keeps, keep_list, "@ind_str_desc")	FAIL: --check-config must report nested literal exclusions in byte order
 config-audit-component	if (under(root, excluded))	if (index(root, excluded) == 1)	FAIL: --check-config must stay silent without an active literal override (component)
 config-audit-exclusion-type	if (decode_action($0) !~ /^x[-=~^+$]*$/) next	if (decode_action($0) !~ /^[xX][-!=~^+$]*$/) next	FAIL: --check-config must stay silent without an active literal override (boot-exclusion)
 config-audit-exclusion-age	if (rule_age(f[6]) != "") next	if (0) next	FAIL: --check-config must stay silent without an active literal override (aged-exclusion)

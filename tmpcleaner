@@ -4437,12 +4437,14 @@ if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; t
 	WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
 		function block_above(root) {}
 		function note_unparsed(field) {}
-		function record(root, line, strict, x_owner, excluded) {
+		function record(root, line, strict, x_owner, i, excluded) {
 			if (!(line in configured_lines)) return
 			if (audited_roots[root]++) return
-			for (excluded in keeps)
+			for (i = 1; i <= keep_n; i++) {
+				excluded = keep_list[i]
 				if (under(root, excluded))
 					print ENVIRON["WARN_TAG"] "tmpcleaner: warning: " masked(excluded) " is excluded, but the cleanup rule for " masked(root) " still cleans it" > "/dev/stderr"
+			}
 		}
 		BEGIN { config_audit = 1 }
 		ARGIND == 1 {
@@ -4457,6 +4459,7 @@ if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; t
 			if (excluded != "") keeps[excluded] = 1
 			next
 		}
+		ENDFILE { if (ARGIND == 1) keep_n = asorti(keeps, keep_list, "@ind_str_asc") }
 		{ walk_rule($0) }
 		END { resolve_x() }
 	' "$scratch/rules-raw" "$scratch/rules" || :
