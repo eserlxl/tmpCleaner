@@ -180,9 +180,23 @@ real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomp
 real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
-status-arg-refusal	validate_mode_args '--json' "$@"	validate_mode_args '--json --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-arg-refusal	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--json --require-ready --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
 status-json-requires-status	if [ -n "$has_json" ] && [ -z "$status_json" ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --json requires --status'
-status-json-allow	validate_mode_args '--json' "$@"	validate_mode_args '' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-allow	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--require-ready' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-ready-requires-status	if [ -n "$require_ready" ] && [ "${1:-}" != --status ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --require-ready requires --status'
+status-ready-allow	validate_mode_args '--json --require-ready' "$@"	validate_mode_args '--json' "$@"	FAIL: --status --require-ready must exit 0 and preserve the report (live, prose)
+status-ready-config	[ "$status_config" != valid ] || [ "$status_systemd" != 1 ]	[ "$status_systemd" != 1 ]	FAIL: --status --require-ready must exit 1 and preserve the report (unchecked-config, prose)
+status-ready-systemd	[ "$status_config" != valid ] || [ "$status_systemd" != 1 ]	[ "$status_config" != valid ]	FAIL: --status --require-ready must exit 1 and preserve the report (no-systemd, prose)
+status-ready-timer-load	[ "$unit_load" != loaded ] || [ -n "$status_hint" ]	[ -n "$status_hint" ]	FAIL: --status --require-ready must exit 1 and preserve the report (masked-timer, prose)
+status-ready-timer-hint	[ "$unit_load" != loaded ] || [ -n "$status_hint" ]	[ "$unit_load" != loaded ]	FAIL: --status --require-ready must exit 1 and preserve the report (timer-hint, prose)
+status-ready-schedule	[ -z "$require_ready" ] || status_exit=1	:	FAIL: --status --require-ready must exit 1 and preserve the report (unscheduled-timer, prose)
+status-ready-service-load	[ -z "$require_ready" ] || exit 1	:	FAIL: --status --require-ready must exit 1 and preserve the report (masked-service, prose)
+status-ready-rehearsal	[ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]	[ "$status_warned" = 1 ]	FAIL: --status --require-ready must exit 1 and preserve the report (rehearsal-on, prose)
+status-ready-warnings	[ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]	[ "$status_rehearsal" != off ]	FAIL: --status --require-ready must exit 1 and preserve the report (status-warning, prose)
+status-ready-warning-line	[ "$1" != warning ] || status_warned=1	:	FAIL: --status --require-ready must exit 1 and preserve the report (wrong-target, prose)
+status-ready-child-warnings	status_warning($0) { found = 1; exit }	0 { found = 1; exit }	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
+status-ready-spool	if [ -z "$status_json$require_ready" ]; then	if [ -z "$status_json" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
+status-ready-journal-priority	if [ -n "$status_json$require_ready" ] && [ -n "$warn_tag" ]; then	if [ -n "$status_json" ] && [ -n "$warn_tag" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (journal-warning, prose)
 status-json-report	if [ -n "$status_json" ] && ! write_status_json; then	if false; then	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
 status-json-flush	if (fflush("/dev/stdout") != 0) exit 1	exit 0	FAIL: --status --json must exit 1 with one diagnostic when stdout is full
 status-json-failure-exit	[ "$exit_status" -ne 0 ] || exit_status=1	:	FAIL: --status --json must exit 1 with one diagnostic when the formatter fails

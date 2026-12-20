@@ -19,6 +19,7 @@ with_reasons=
 require_kept=
 summary_only=
 has_json=
+require_ready=
 for arg do
 	case "$arg" in
 		--dry-run) has_dry_run=1 ;;
@@ -27,6 +28,7 @@ for arg do
 		--require-kept) require_kept=1 ;;
 		--summary-only) summary_only=1 ;;
 		--json) has_json=1 ;;
+		--require-ready) require_ready=1 ;;
 	esac
 done
 # The first argument alone decides whether this is a cleanup run, real or
@@ -60,13 +62,18 @@ resolve_path() {
 }
 scratch='' metrics_ready='' config_before='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 dry_run_mode='' preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
+status_warning_awk='
+	function status_warning(line) {
+		return line ~ /^<4>tmpcleaner: / ||
+			line ~ /^tmpcleaner: (warning: |pressure mode needs both |age override skipped for: |exclusion exceeds the tmpfiles path limit, )/
+	}'
 write_status_json() {
 	status_records=/dev/null status_diagnostics=/dev/null
 	if [ -n "$scratch" ]; then
 		[ ! -f "$scratch/status-records" ] || status_records=$scratch/status-records
 		[ ! -f "$scratch/status-diagnostics" ] || status_diagnostics=$scratch/status-diagnostics
 	fi
-	STATUS_EXIT=$exit_status LC_ALL=C gawk '
+	STATUS_EXIT=$exit_status LC_ALL=C gawk "$status_warning_awk"'
 		BEGIN {
 			for (i = 0; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\u%04x", i)
 			escapes["\177"] = "\\u007f"
@@ -102,8 +109,7 @@ write_status_json() {
 		}
 		BEGINFILE { RS = ARGIND == 1 ? "\n" : "\0" }
 		ARGIND == 1 {
-			if (/^<4>tmpcleaner: / ||
-				/^tmpcleaner: (warning: |pressure mode needs both |age override skipped for: |exclusion exceeds the tmpfiles path limit, )/) {
+			if (status_warning($0)) {
 				sub(/^(<4>)?tmpcleaner: (warning: )?/, "")
 				records["warning", ++count["warning"]] = $0
 			}
@@ -225,6 +231,10 @@ if [ -n "${JOURNAL_STREAM:-}" ] &&
 	warn_tag='<4>'
 fi
 
+if [ -n "$require_ready" ] && [ "${1:-}" != --status ]; then
+	echo "${err_tag}tmpcleaner: --require-ready requires --status" >&2
+	exit 2
+fi
 if [ -n "$has_json" ] && [ -z "$status_json" ]; then
 	echo "${err_tag}tmpcleaner: --json requires --status" >&2
 	exit 2
@@ -321,9 +331,13 @@ Options:
                    tmpcleaner.service and systemd-tmpfiles-clean.timer state
                    (read-only systemctl show); removes, scans and records
                    nothing, needs no root; accepts trailing --env-file=FILE
-                   and --json (a single JSON status record on stdout)
-                   Exit 0 if ready, 1 if the configuration is invalid or the
-                   last service run failed, 2 for unsupported arguments
+                   and --json (a single JSON status record on stdout).
+                   Add --require-ready to require a valid configuration,
+                   an active, scheduled timer with no start or enable hint,
+                   a loaded service with rehearsal off, and no warnings.
+                   Exit 0 on success, 1 on invalid configuration, a failed
+                   last service run or an unmet readiness condition under
+                   --require-ready, 2 for unsupported arguments
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
@@ -563,7 +577,7 @@ validate_mode_args() {
 								esac ;;
 						esac ;;
 				esac ;;
-			--with-sources|--with-reasons|--require-kept|--dry-run|--summary-only|--json) flag=$arg ;;
+			--with-sources|--with-reasons|--require-kept|--dry-run|--summary-only|--json|--require-ready) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
 				case "$allowed" in *" standalone "*)
@@ -614,7 +628,7 @@ case "${1:-}" in
 		validate_mode_args '--with-reasons --require-kept --exclude --drop-in' "$@" ;;
 	--status)
 		mode=$1; shift
-		validate_mode_args '--json' "$@"
+		validate_mode_args '--json --require-ready' "$@"
 		set -- "$mode" "$@" ;;
 	*)
 		if [ -n "$has_dry_run" ]; then
@@ -3435,7 +3449,7 @@ generate_rules() {
 # and the timer and service state from systemctl show. It scans no process,
 # previews, removes and records nothing, and needs no root.
 if [ "${1:-}" = --status ]; then
-	status_exit=0
+	status_exit=0 status_warned=0
 	tab=$(printf '\t')
 	# Use NUL-delimited key/value pairs so paths can contain tabs and newlines.
 	status_record() {
@@ -3443,6 +3457,7 @@ if [ "${1:-}" = --status ]; then
 	}
 	# Print "LABEL: VALUE" with every control byte in VALUE shown as ?.
 	status_line() {
+		[ "$1" != warning ] || status_warned=1
 		if [ -n "$status_json" ]; then
 			[ "$1" != warning ] || status_record warning "$2"
 			return
@@ -3648,8 +3663,8 @@ EOF
 			for status_key in $env_allowlist; do
 				eval "[ -z \"\$status_set_$status_key\" ] || { $status_key=\$status_val_$status_key; export $status_key; }"
 			done
-			# Keep the same journal priorities when the JSON report spools stderr.
-			if [ -n "$status_json" ] && [ -n "$warn_tag" ]; then
+			# Keep the same journal priorities when spooling stderr.
+			if [ -n "$status_json$require_ready" ] && [ -n "$warn_tag" ]; then
 				JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/status-diagnostics")
 				export JOURNAL_STREAM
 			fi
@@ -3657,13 +3672,19 @@ EOF
 		)
 	}
 	status_check_config() {
-		if [ -z "$status_json" ]; then
+		if [ -z "$status_json$require_ready" ]; then
 			status_run_check_config
 			return
 		fi
 		status_check_exit=0
 		status_run_check_config 2> "$scratch/status-diagnostics" || status_check_exit=$?
 		cat -- "$scratch/status-diagnostics" >&2
+		if [ -n "$require_ready" ] && LC_ALL=C gawk "$status_warning_awk"'
+			status_warning($0) { found = 1; exit }
+			END { exit !found }
+		' "$scratch/status-diagnostics"; then
+			status_warned=1
+		fi
 		return "$status_check_exit"
 	}
 	# A unit file in a higher-priority directory hides the same name in lower-priority
@@ -3855,6 +3876,9 @@ EOF
 		status_config=invalid
 	fi
 	status_record config_path "$status_conf" config_verdict "$status_config"
+	if [ -n "$require_ready" ] && { [ "$status_config" != valid ] || [ "$status_systemd" != 1 ]; }; then
+		status_exit=1
+	fi
 
 	if [ "$tmpfiles_version" -ge 256 ]; then
 		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup, previews, checks, --check-config and --with-sources)"
@@ -3974,6 +3998,10 @@ EOF
 	fi
 	status_record timer_hint "${status_hint#'; '}"
 	status_line timer "tmpcleaner.timer $unit_state$status_hint"
+	# An inactive loaded timer either has a hint or emits a target warning.
+	if [ -n "$require_ready" ] && { [ "$unit_load" != loaded ] || [ -n "$status_hint" ]; }; then
+		status_exit=1
+	fi
 	if [ "$unit_load" = loaded ]; then
 		case "$unit_last" in
 			''|n/a|0) status_line 'timer last trigger' never ;;
@@ -3983,7 +4011,10 @@ EOF
 		case "$unit_next" in
 			''|n/a|0|infinity)
 				case "$unit_next_boot" in
-					''|n/a|0|infinity) status_line 'timer next run' 'not scheduled' ;;
+					''|n/a|0|infinity)
+						status_line 'timer next run' 'not scheduled'
+						[ -z "$require_ready" ] || status_exit=1
+						;;
 					*) status_record timer_next "$unit_next_boot after boot"; status_line 'timer next run' "$unit_next_boot after boot" ;;
 				esac ;;
 			*) status_record timer_next "$unit_next"; status_line 'timer next run' "$unit_next" ;;
@@ -3999,6 +4030,7 @@ EOF
 	status_record_unit service
 	if [ "$unit_load" != loaded ]; then
 		status_line service "tmpcleaner.service $unit_state"
+		[ -z "$require_ready" ] || exit 1
 		exit "$status_exit"
 	fi
 	status_record service_fragment "$unit_fragment" service_dropins "$unit_dropins" \
@@ -4060,24 +4092,29 @@ EOF
 		'; then
 		status_line warning "TMPCLEANER_CLEANUP_TIMEOUT=${status_cleanup_timeout}s is not shorter than tmpcleaner.service TimeoutStartSec=$unit_timeout_start; systemd may stop the service before cleanup times out"
 	fi
+	status_rehearsal=off
 	if ! env_files_checked; then
+		status_rehearsal=unknown
 		status_record rehearsal_state unknown
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
 	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then
 		if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
+			status_rehearsal=on
 			status_record rehearsal_state on rehearsal_preview "$status_file_preview" \
 				rehearsal_source EnvironmentFile rehearsal_env_file "$env_file"
 			status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs remove nothing"
-		else
-			status_record rehearsal_state off
-			status_line rehearsal off
 		fi
 	elif [ "$status_unit_preview" = 1 ] || [ "$status_unit_preview" = summary ]; then
+		status_rehearsal=on
 		status_record rehearsal_state on rehearsal_preview "$status_unit_preview" rehearsal_source Environment
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_unit_preview in Environment=): timer runs remove nothing"
-	else
+	fi
+	if [ "$status_rehearsal" = off ]; then
 		status_record rehearsal_state off
 		status_line rehearsal off
+	fi
+	if [ -n "$require_ready" ] && { [ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]; }; then
+		status_exit=1
 	fi
 	case "$unit_exit_time" in
 		''|n/a|0) status_when='' ;;

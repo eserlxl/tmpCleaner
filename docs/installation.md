@@ -56,6 +56,12 @@ runs, and whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps
 it rehearsing; see
 [Status and logs](status-and-logs.md).
 
+For Ansible, CI, or monitoring, run `tmpcleaner --status --require-ready`
+after enabling the timer. Exit `0` confirms a valid configuration, an active,
+scheduled timer and a loaded service with rehearsal off, no failed last run
+and no warnings. Add `--env-file=FILE` if the service reads an `EnvironmentFile=`
+and `--json` if the caller needs a structured report.
+
 #### Migrating from a source install
 
 The default source install puts the wrapper at `/usr/local/bin/tmpcleaner`

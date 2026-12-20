@@ -36,7 +36,14 @@ The report compares a loaded `tmpcleaner.timer`'s `Unit=` with
 `tmpcleaner.service` and its reported aliases. A confirmed mismatch adds an
 advisory naming the target and suppresses start and enable hints. A missing,
 empty or unknown `Unit=` property leaves the usual report intact. The advisory
-preserves the exit status and also appears in the JSON `warnings` array.
+appears in the JSON `warnings` array and preserves the default exit status.
+
+Use `tmpcleaner --status --require-ready` as an installation or monitoring
+gate. Exit `0` requires a validated configuration, available systemd, a loaded,
+active and scheduled timer with no start or enable hint or reported target
+mismatch, a loaded service with rehearsal off and no failed last run, and no
+warnings from status or its configuration check. An unmet readiness condition
+exits `1` and appears in the usual report or diagnostics.
 
 The timer schedule and run history come from systemd itself:
 
@@ -48,12 +55,14 @@ journalctl -p warning -u tmpcleaner.service
 
 ## JSON status records
 
-Run `tmpcleaner --status --json` for automated installation and timer checks.
+Run `tmpcleaner --status --json --require-ready` for automated installation
+and live-timer checks. Use `tmpcleaner --status --json` for an advisory report.
 Add `--env-file=FILE` when the service reads an `EnvironmentFile=`.
 When the report is written successfully, the command writes one JSON object on
 one stdout line and uses the same exit status as prose. The `exit_status` field
-reports `0` for ready, `1` for a failed configuration check, failed last service
-run, or setup failure, and `2` for unsupported arguments. Early setup failures
+matches the command's exit status. It reports `1` for a failed configuration
+check, failed last service run, setup failure, or unmet `--require-ready`
+condition, and `2` for unsupported arguments. Early setup failures
 such as an unreadable or malformed `--env-file` or a scratch directory that
 cannot be created exit `1`. Usage errors exit `2`. In both cases, prose leaves
 stdout empty and `--json` still emits a record if it can write the report.

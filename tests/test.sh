@@ -12622,15 +12622,17 @@ printf 'LoadState=loaded\nUnitFileState=static\nActiveState=active\nSubState=wai
 	> "$cfg/st-units/systemd-tmpfiles-clean.timer"
 # Write a freshly installed, never started timer and service running $1, with
 # extra service property lines $2, extra timer property lines $3, and timer
-# Unit= when $4 is supplied.
+# Unit= when $4 is supplied. An empty $1 omits the command.
 st_units() {
 	printf 'LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nSubState=dead\nFragmentPath=%s/st-units/tmpcleaner.timer\nLastTriggerUSec=n/a\nNextElapseUSecRealtime=\nNextElapseUSecMonotonic=infinity\n%s\n' \
 		"$cfg" "${3:-}" > "$cfg/st-units/tmpcleaner.timer"
 	if [ "$#" -ge 4 ]; then
 		printf 'Unit=%s\n' "$4" >> "$cfg/st-units/tmpcleaner.timer"
 	fi
-	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
-		"$cfg" "$1" "$1" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
+	st_exec=
+	[ -z "$1" ] || st_exec="{ path=$1 ; argv[]=$1 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart=%s\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
+		"$cfg" "$st_exec" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
 # Run --status with ARGS and the settings in st_env, st_env2 and st_stdout; a /proc scan, marker
 # walk, cleanup call, metrics write or non-show systemctl call leaves a trace.
@@ -12790,6 +12792,113 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Compare both streams from plain and gated status. In JSON only exit_status
+# may change. Each fixture also checks its exit codes and a reported reason.
+st_ready_check() {
+	st_ready_case=$1 st_ready_rc=$2 st_plain_rc=$3 st_ready_reason=$4
+	shift 4
+	for st_format in prose json; do
+		st_json_arg=
+		[ "$st_format" != json ] || st_json_arg=--json
+		st_run ${st_json_arg:+"$st_json_arg"} "$@"
+		if [ "$st_status" -ne "$st_plain_rc" ] || ! st_untouched; then
+			echo "FAIL: plain --status must keep exit $st_plain_rc ($st_ready_case, $st_format)"
+			fail=1
+		fi
+		cp "$cfg/st.err" "$cfg/st.prose-err"
+		if [ "$st_format" = json ]; then
+			sed "s/^\({\"tmpcleaner\":\"status\",\"exit_status\":\)$st_plain_rc,/\1$st_ready_rc,/" \
+				"$cfg/st.out" > "$cfg/st.expected"
+		else
+			cp "$cfg/st.out" "$cfg/st.expected"
+		fi
+		st_run --require-ready ${st_json_arg:+"$st_json_arg"} "$@"
+		if [ "$st_status" -ne "$st_ready_rc" ] || ! st_untouched ||
+			! cmp -s "$cfg/st.expected" "$cfg/st.out" || ! cmp -s "$cfg/st.prose-err" "$cfg/st.err" ||
+			{ [ "$st_format" = json ] && ! grep -Fq "\"exit_status\":$st_ready_rc," "$cfg/st.out"; } ||
+			{ [ "$st_format" = prose ] && ! grep -Fq -- "$st_ready_reason" "$cfg/st.out" "$cfg/st.err"; }; then
+			echo "FAIL: --status --require-ready must exit $st_ready_rc and preserve the report ($st_ready_case, $st_format)"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+	done
+}
+
+# Use the existing installed command, if any, to avoid shadowing warnings.
+# Omit ExecStart if two distinct commands are installed or an install is broken.
+st_ready_exec="$cfg/st-bin/tmpcleaner"
+mv "$st_ready_exec" "$cfg/st-tmpcleaner"
+for st_copy in /usr/bin/tmpcleaner /usr/local/bin/tmpcleaner; do
+	[ -f "$st_copy" ] || continue
+	if [ ! -x "$st_copy" ] || { [ "$st_ready_exec" != "$cfg/st-bin/tmpcleaner" ] &&
+		[ "$(realpath -- "$st_copy")" != "$(realpath -- "$st_ready_exec")" ]; }; then
+		st_ready_exec=
+		break
+	fi
+	st_ready_exec=$st_copy
+done
+if [ -n "$st_ready_exec" ]; then
+	st_link=$st_ready_exec
+	[ "$st_link" != "$cfg/st-bin/tmpcleaner" ] || st_link=$cfg/st-tmpcleaner
+	ln -s -- "$st_link" "$cfg/st-bin/tmpcleaner"
+fi
+st_live_timer=$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecMonotonic=5h 15min')
+st_units "$st_ready_exec" '' "$st_live_timer" tmpcleaner.service
+st_ready_check live 0 0 'timer next run: 5h 15min after boot'
+if [ -s "$cfg/st.err" ] || ! grep -Fq '"warnings":[]' "$cfg/st.out"; then
+	echo 'FAIL: --status --require-ready must report no warnings for the live installation'
+	fail=1
+fi
+st_units "$st_ready_exec" 'Names=tmpcleaner.service cleaner-alias.service' \
+	"$(printf '%s\nNextElapseUSecMonotonic=infinity\nNextElapseUSecRealtime=Tue 2026-12-15 20:30:01 UTC' "$st_live_timer")" \
+	cleaner-alias.service
+st_ready_check alias 0 0 'timer next run: Tue 2026-12-15 20:30:01 UTC'
+st_units "$st_ready_exec" '' "$st_live_timer" unknown
+st_ready_check unavailable-target 0 0 'timer next run: 5h 15min after boot'
+
+st_units "$st_ready_exec" '' "$(printf '%s\nLoadState=masked' "$st_live_timer")" tmpcleaner.service
+st_ready_check masked-timer 1 0 'timer: tmpcleaner.timer masked'
+st_units "$st_ready_exec" '' "$(printf '%s\nActiveState=inactive' "$st_live_timer")" tmpcleaner.service
+st_ready_check inactive-timer 1 0 'start it with: systemctl start tmpcleaner.timer'
+st_units "$st_ready_exec" '' "$(printf '%s\nUnitFileState=disabled' "$st_live_timer")" tmpcleaner.service
+st_ready_check timer-hint 1 0 'enable it with: systemctl enable tmpcleaner.timer'
+st_units "$st_ready_exec" '' "$(printf '%s\nSubState=elapsed\nNextElapseUSecMonotonic=infinity' "$st_live_timer")" tmpcleaner.service
+st_ready_check unscheduled-timer 1 0 'timer next run: not scheduled'
+st_units "$st_ready_exec" '' "$st_live_timer" other.service
+st_ready_check wrong-target 1 0 'warning: tmpcleaner.timer targets other.service'
+for st_load in masked bad-setting not-found; do
+	st_reason=$st_load
+	[ "$st_load" != not-found ] || st_reason='not installed'
+	st_units "$st_ready_exec" "LoadState=$st_load" "$st_live_timer" tmpcleaner.service
+	st_ready_check "$st_load-service" 1 0 "service: tmpcleaner.service $st_reason"
+done
+st_units "$st_ready_exec" PrivateTmp=yes "$st_live_timer" tmpcleaner.service
+st_ready_check status-warning 1 0 'warning: tmpcleaner.service has PrivateTmp=yes'
+st_units "$st_ready_exec" Result=exit-code "$st_live_timer" tmpcleaner.service
+st_ready_check failed-run 1 1 'last run: failed'
+st_units "$st_ready_exec" 'Environment=TMPCLEANER_PREVIEW=1' "$st_live_timer" tmpcleaner.service
+st_ready_check rehearsal-on 1 0 'rehearsal: on'
+st_units "$st_ready_exec" "$(printf 'Environment=TMPCLEANER_PREVIEW=1\nEnvironmentFiles=%s/st.env (ignore_errors=no)' "$cfg")" \
+	"$st_live_timer" tmpcleaner.service
+st_ready_check rehearsal-unknown 1 0 'rehearsal: unknown'
+printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
+st_ready_check rehearsal-env-file 1 0 'rehearsal: on' "--env-file=$cfg/st.env"
+printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st.env"
+st_ready_check live-env-file 0 0 'rehearsal: off' "--env-file=$cfg/st.env"
+
+st_units "$st_ready_exec" '' "$st_live_timer" tmpcleaner.service
+st_env=SYSTEMCTL_SHIM_FAIL=1
+st_ready_check no-systemd 1 0 'systemd: unavailable'
+st_env='TMPFILES_SHIM_VERSION=systemd 255'
+st_ready_check unchecked-config 1 0 'not checked (--check-config needs systemd-tmpfiles 256 or newer)'
+st_env=TMPCLEANER_PREVIEW=invalid
+st_ready_check invalid-config 1 1 'invalid (errors on stderr)'
+st_env=TMPCLEANER_FULL_PERCENT=50
+st_ready_check child-warning 1 0 'tmpcleaner: pressure mode needs both '
+st_env2="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/st.err")"
+st_ready_check journal-warning 1 0 '<4>tmpcleaner: pressure mode needs both '
+st_env='' st_env2=''
+mv -f -- "$cfg/st-tmpcleaner" "$cfg/st-bin/tmpcleaner"
 st_units "$cfg/st-bin/tmpcleaner"
 
 st_write_error='tmpcleaner: cannot write the --status --json report'
