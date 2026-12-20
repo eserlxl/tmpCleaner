@@ -11018,7 +11018,7 @@ for relative_conf in policy=jobs.conf -jobs.conf; do
 			cd "$cfg" && env -u LC_ALL LANG=C.UTF-8 "$@" TMPCLEANER_CONF="$relative_conf" \
 				sh "$here/tmpcleaner" --print-rules > dropin.out &&
 				IFS= read -r line && [ "$line" = "$stdin_rule" ]
-		) || [ "$(grep -F "$dropin_root" "$cfg/dropin.out")" != "$expected" ]; then
+		) || [ "$(LC_ALL=C grep -F "$dropin_root" "$cfg/dropin.out")" != "$expected" ]; then
 			echo "FAIL: $relative_conf must preserve stdin and print main and drop-in rules in order (age ${override:-configured})"
 			fail=1
 		fi
@@ -11240,8 +11240,8 @@ fi
 status=0
 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D='' \
 	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
-if [ "$status" -ne 0 ] || ! grep -Fxq "# source: $cfg/confd.conf.d/50-default.conf" "$cfg/confd.out" ||
-	! grep -Fxq "x $confd_root/default-kept" "$cfg/confd.out"; then
+if [ "$status" -ne 0 ] || ! LC_ALL=C grep -Fxq "# source: $cfg/confd.conf.d/50-default.conf" "$cfg/confd.out" ||
+	! LC_ALL=C grep -Fxq "x $confd_root/default-kept" "$cfg/confd.out"; then
 	echo 'FAIL: empty TMPCLEANER_CONF_D must read drop-ins from $TMPCLEANER_CONF.d'
 	fail=1
 fi
@@ -11255,27 +11255,31 @@ for confd_val in "$cfg/alt.d" "$cfg/alt.d/"; do
 	status=0
 	env -u LC_ALL LANG=C.UTF-8 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$confd_val" \
 		sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
-	if [ "$status" -ne 0 ] || [ "$(grep -v '^$' "$cfg/confd.out" | sed -n '1,8p')" != "$confd_expected" ] ||
-		grep -Fq 'default-kept' "$cfg/confd.out" || grep -Fq "$confd_root/removed" "$cfg/confd.out"; then
+	if [ "$status" -ne 0 ] ||
+		[ "$(LC_ALL=C grep -v '^$' "$cfg/confd.out" 2> "$cfg/confd.grep.err" | sed -n '1,8p')" != "$confd_expected" ] ||
+		[ -s "$cfg/confd.grep.err" ] ||
+		LC_ALL=C grep -Fq 'default-kept' "$cfg/confd.out" ||
+		LC_ALL=C grep -Fq "$confd_root/removed" "$cfg/confd.out"; then
 		echo "FAIL: TMPCLEANER_CONF_D=$confd_val must load *.conf in C-locale byte order with # source: labels and ignore default .conf.d"
 		fail=1
 	fi
+	rm -f "$cfg/confd.grep.err"
 done
 # Symlink to a valid directory and empty readable directory are accepted.
 ln -s "$cfg/alt.d" "$cfg/alt-link.d"
 status=0
 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt-link.d" \
 	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
-if [ "$status" -ne 0 ] || ! grep -Fxq "# source: $cfg/alt-link.d/50-custom.conf" "$cfg/confd.out" ||
-	! grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
+if [ "$status" -ne 0 ] || ! LC_ALL=C grep -Fxq "# source: $cfg/alt-link.d/50-custom.conf" "$cfg/confd.out" ||
+	! LC_ALL=C grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
 	echo 'FAIL: symlink TMPCLEANER_CONF_D targeting a readable directory must load its drop-ins'
 	fail=1
 fi
 status=0
 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt-empty.d" \
 	sh "$here/tmpcleaner" --print-rules --with-sources > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
-if [ "$status" -ne 0 ] || grep -Fq 'default-kept' "$cfg/confd.out" ||
-	grep -Fq '50-default.conf' "$cfg/confd.out"; then
+if [ "$status" -ne 0 ] || LC_ALL=C grep -Fq 'default-kept' "$cfg/confd.out" ||
+	LC_ALL=C grep -Fq '50-default.conf' "$cfg/confd.out"; then
 	echo 'FAIL: empty readable TMPCLEANER_CONF_D must succeed and ignore default .conf.d'
 	fail=1
 fi
@@ -11285,7 +11289,7 @@ ln -s "$cfg/missing-target" "$cfg/confd.conf.d"
 status=0
 CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/confd.conf" TMPCLEANER_CONF_D="$cfg/alt.d" \
 	sh "$here/tmpcleaner" --print-rules > "$cfg/confd.out" 2> "$cfg/confd.err" || status=$?
-if [ "$status" -ne 0 ] || ! grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
+if [ "$status" -ne 0 ] || ! LC_ALL=C grep -Fxq "x $confd_root/custom-kept" "$cfg/confd.out"; then
 	echo 'FAIL: valid TMPCLEANER_CONF_D must ignore a broken default .conf.d'
 	fail=1
 fi
