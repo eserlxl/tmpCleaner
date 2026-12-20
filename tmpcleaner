@@ -4267,8 +4267,6 @@ cleanup_walk_awk='
 		return ""
 	}
 	# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
-	# For x/X at the same path, systemd-tmpfiles keeps unaged X alongside unaged x
-	# and ignores any later x/X whose aged/unaged state differs from the first.
 	function walk_rule(line, action, f, has_age, root, age_kind) {
 		action = decode_action(line)
 		if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) {
@@ -4294,14 +4292,12 @@ cleanup_walk_awk='
 		}
 		# Glob-capable rules of different types can shadow each other at the
 		# same path. An explicit infinity also differs from an unset age.
-		if (check == "" && action ~ /^[erRxX]/) {
+		if (action ~ /^[erRxX]/) {
 			age_kind = infinite_age(f[6]) ? "infinity" : has_age
 			if ((root in first_glob) && first_glob[root] != age_kind) return
 			first_glob[root] = age_kind
 		}
 		if (action ~ /^[xX]/) {
-			if (!(root in first_keep)) first_keep[root] = has_age
-			if (first_keep[root] != has_age) return
 			# X rules wait for resolve_x, once every owner is known.
 			if (action ~ /^X/) {
 				if (has_age) aged_x_seen[root] = 1

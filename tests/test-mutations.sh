@@ -105,7 +105,8 @@ export-exclusions-live-probe	probe_rules "$scratch/live-rules" rule 1 --dry-run 
 export-exclusions-combined-probe	probe_rules "$scratch/export-probe" rule 1 --dry-run || config_check_failed	probe_rules "$scratch/export-probe" rule 1 --dry-run || :	FAIL: --print-missing-exclusions must withhold output when the combined pending and export probe fails
 config-audit-r	if (action ~ /^r/) { if (check == "" || check == root) record(root, line, 0, "") }	if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }	FAIL: --check-config must warn about a staged literal override (r)
 config-audit-x	if (check == "" || (under(check, root) && check != root)) {	if (under(check, root) && check != root) {	FAIL: --check-config must warn when a literal X inherits a cleanup age
-config-audit-glob-class	if (check == "" && action ~ /^[erRxX]/) {	if (check == "") {	FAIL: --check-config must warn about a staged literal override (d)
+config-audit-glob-class	if (action ~ /^[erRxX]/) {	if (check == "" || action ~ /^[erRxX]/) {	FAIL: --check-config must warn about a staged literal override (d)
+check-source-glob-shadowing	if (action ~ /^[erRxX]/) {	if (check == "" && action ~ /^[erRxX]/) {	FAIL: --check --with-sources must honour first-wins, unaged and root-self d/C/e rules (an aged e rule shadowed by an earlier unaged x rule)
 config-audit-glob-first	if ((root in first_glob) && first_glob[root] != age_kind) return	if (0) return	FAIL: --check-config must stay silent without an active literal override (shadowed-glob)
 config-audit-infinite-age	age_kind = infinite_age(f[6]) ? "infinity" : has_age	age_kind = has_age	FAIL: --check-config must stay silent without an active literal override (infinite-first)
 config-audit-literal-driver	if (!(line in configured_lines)) return	if (0) return	FAIL: --check-config must stay silent without an active literal override (glob-x)

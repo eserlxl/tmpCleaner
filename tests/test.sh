@@ -4112,7 +4112,8 @@ rm -rf "$clean_src_root" "$dir/clean-source-none" "$dir/clean-source-aged-x" "$c
 # The first d/D/v/q/Q/C line for a path wins, as does the first e line, and an
 # unaged one keeps every shallower cleanup root out of the paths below it. Aged
 # d/D/v/q/Q/C/e rules never remove their own root, and only d/D/v/q/Q pass an age
-# on to X. A C rule counts only when its copy source exists. Any other rule outside
+# on to X. Conflicting glob-table rules also shadow later rules at the same path.
+# A C rule counts only when its copy source exists. Any other rule outside
 # boot keeps shallower cleanup roots out as well, and an earlier f/F/L/p/b/c line
 # wins its path over a d/D/v/q/Q/C line, while z/w/h/t lines share it. Each case reads only
 # its own rules; the backend may warn about the duplicate lines, so only those
@@ -4128,6 +4129,8 @@ for clean_shadow_name in dup/old dup-aged/old parent/unaged/old parent/unaged/de
 	printf 'old\n' > "$clean_shadow_root/$clean_shadow_name"
 	touch -d '13 hours ago' "$clean_shadow_root/$clean_shadow_name"
 done
+printf 'young\n' > "$clean_shadow_root/own/young"
+printf 'young\n' > "$clean_shadow_root/parent/unaged/keep-x/young"
 touch -d '13 hours ago' "$clean_shadow_root/own"
 clean_shadow_src=$clean_shadow_root/factory
 clean_shadow_parent=$(printf 'd %s/parent - - - amM:1h\nd %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")
@@ -4149,6 +4152,8 @@ for clean_shadow_case in \
 	"own/old|$(printf 'C %s/own - - - - %s\nd %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_src" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged d rule shadowed by an earlier unaged C rule" \
 	"own/old|$(printf 'd %s/own - - - -\nC %s/own - - - amM:1h %s' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_src")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged C rule shadowed by an earlier unaged d rule" \
 	"own/old|$(printf 'e %s/own - - - -\ne %s/own - - - amM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged e rule shadowed by an earlier unaged e rule" \
+	"own/young|$(printf 'x %s/own\ne %s/own - - - amM:12h\nd %s/own - - - amM:12h' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\ntmpcleaner: cleanup rule: d %s/own - - - amM:12h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_shadow_root" "$clean_shadow_conf")|an aged e rule shadowed by an earlier unaged x rule" \
+	"parent/unaged/keep-x/young|$(printf 'd %s/parent - - - amM:1h\nx %s/parent/unaged/keep-x - - - infinity\nX %s/parent/unaged/keep-x' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_shadow_root" "$clean_shadow_conf")|an unaged X rule shadowed by an earlier infinity x rule" \
 	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nC %s/parent/unaged - - - - %s' "$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_src")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child C rule" \
 	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\ne %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by an unaged child e rule" \
 	"parent/unaged/old|$(printf 'd %s/parent - - - amM:1h\nz %s/parent/unaged - - - -' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|a parent d rule blocked by a child z rule" \
@@ -4216,6 +4221,7 @@ if [ "$clean_shadow_major" -ge 262 ]; then
 			"job/sub/old|$(printf '%s\nR %s/job/sub - - - -' "$clean_shadow_job" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an old file beneath an unaged R rule" \
 			"job/exact-old|$(printf '%s\nR %s/job/exact-old - - - -\nr %s/job/exact-old - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged r rule shadowed by an earlier unaged R rule" \
 			"job/exact-old|$(printf '%s\nr %s/job/exact-old - - - -\nR %s/job/exact-old - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier unaged r rule" \
+			"job/sub/old|$(printf 'e %s/job/sub\nR %s/job/sub - - - amM:12h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier unaged e rule" \
 			"job/tree|$(printf '%s\nR %s/job/tree - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: R %s/job/tree - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an old directory at its own aged R root"; do
 			clean_shadow_target=$clean_shadow_root/${clean_shadow_case%%|*}
 			clean_shadow_rest=${clean_shadow_case#*|}
@@ -7107,11 +7113,12 @@ if [ "$override_backend_major" -ge 262 ]; then
 		fi
 	done
 fi
-# A d rule shadowed by an earlier unaged duplicate, or a parent d rule above an unaged
-# child d rule, cleans nothing below it; the aged x glob still removes the file.
+# A shadowed or blocked rule cleans nothing below it. The aged x glob still
+# removes the file.
 for override_rules in \
 	"$(printf 'd %s/keep/nested - - - -\nd %s/keep/nested - - - amM:12h' "$override_root" "$override_root")|a d rule shadowed by an unaged duplicate" \
-	"$(printf 'd %s/keep - - - amM:12h\nd %s/keep/nested - - - -' "$override_root" "$override_root")|a parent d rule blocked by an unaged child d rule"; do
+	"$(printf 'd %s/keep - - - amM:12h\nd %s/keep/nested - - - -' "$override_root" "$override_root")|a parent d rule blocked by an unaged child d rule" \
+	"$(printf 'x %s/keep/nested - - - infinity\nX %s/keep/nested\nd %s - - - amM:12h' "$override_root" "$override_root" "$override_root")|an unaged X rule shadowed by an earlier infinity x rule"; do
 	printf 'x %s/keep\n%s\nx %s/keep/n* - - - amM:12h\n' "$override_root" "${override_rules%|*}" "$override_root" > "$cfg/check-override.conf"
 	status=0
 	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
