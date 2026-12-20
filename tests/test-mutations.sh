@@ -90,6 +90,7 @@ review-defaults-action	return action SUBSEP f[2]	return f[2]	FAIL: --review-defa
 review-defaults-path-field	return action SUBSEP f[2]	return action SUBSEP simple_path(f[2])	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-source-mask	shown = masked(live)	shown = live	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-missing-status	review_default_exclusions || exit "$errstatus"	review_default_exclusions || :	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-live-controls	if (line ~ /[\000\013\014\015]/) {	if (export_live != "" && line ~ /[\000\013\014\015]/) {	FAIL: --review-defaults must reject raw controls in the live file
 export-exclusions-read-only	--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions=*) cleanup_run=1 ;;	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
 export-exclusions-selector	--print-missing-exclusions=new|--print-missing-exclusions=pacnew)	--print-missing-exclusions=*)	FAIL: --print-missing-exclusions must reject invalid selectors
 export-exclusions-args	validate_mode_args '--drop-in' "$@"	validate_mode_args '--drop-in --prefix' "$@"	FAIL: --print-missing-exclusions must reject unsupported trailing arguments

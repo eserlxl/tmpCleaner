@@ -11740,6 +11740,38 @@ done
 rm -rf "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cc_conf.d" "$cc_conf.new.d" "$cfg/cc-review.custom" \
 	"$cfg/cc-review.imports" "$cfg/cc-review.empty" "$cfg/cc-review.expected" "$cfg/cc.live.before" "$cfg/cc.copy.before" \
 	"$cfg/cc-review-device.conf" "$cfg/cc-review-device.conf.new"
+# Reject raw controls before comparing live declarations, even in comments.
+cc_conf=$(printf '%s/cc-review-controls\t.conf' "$cfg")
+cc_review_shown="$cfg/cc-review-controls?.conf"
+printf 'x %s/keep\n' "$cc_root" > "$cc_conf.new"
+cp "$cc_conf.new" "$cc_conf.pacnew"
+printf 'tmpcleaner: %s:2: raw NUL, CR, FF or VT in rule\n' "$cc_review_shown" > "$cfg/cc-review.expected"
+for cc_control in nul-comment cr-comment ff-comment vt-comment nul-x cr-x-eof cr-x-crlf ff-X vt-X; do
+	{
+		printf 'x %s/keep\r\n' "$cc_root"
+		case "$cc_control" in
+			nul-comment) printf '# \000\n' ;;
+			cr-comment) printf '# \015tail\n' ;;
+			ff-comment) printf '# \014\n' ;;
+			vt-comment) printf '# \013\n' ;;
+			nul-x) printf 'x %s/keep\000tail\n' "$cc_root" ;;
+			cr-x-eof) printf 'x %s/keep\015' "$cc_root" ;;
+			cr-x-crlf) printf 'x %s/keep\015\r\n' "$cc_root" ;;
+			ff-X) printf 'X %s/keep\014tail\n' "$cc_root" ;;
+			vt-X) printf 'X %s/keep\013tail\n' "$cc_root" ;;
+		esac
+	} > "$cc_conf"
+	for cc_suffix in new pacnew; do
+		cc_review_run "$cc_suffix"
+		if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! cmp -s "$cfg/cc-review.expected" "$cfg/cc.err"; then
+			echo "FAIL: --review-defaults must reject raw controls in the live file ($cc_suffix, $cc_control)"
+			sed 's/^/  /' "$cfg/cc.err"
+			fail=1
+		fi
+	done
+done
+cc_review_copy=
+rm -f "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cfg/cc-review.expected" "$cfg/cc.live.before" "$cfg/cc.copy.before"
 # Export the first spelling of each missing declaration, with only CRLF normalized.
 cc_conf=$(printf '%s/cc-export\t.conf' "$cfg")
 cc_export_shown="$cfg/cc-export?.conf"

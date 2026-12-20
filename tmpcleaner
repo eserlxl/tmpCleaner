@@ -4363,14 +4363,12 @@ review_default_exclusions() {
 			if (export_live != "") printf "%s", "" > export_live
 			while ((got = (getline line < live)) > 0) {
 				lineno++
-				if (export_live != "") {
-					if (RT == "\n") sub(/\015$/, "", line)  # Leave a bare CR for the check below.
-					if (line ~ /[\000\013\014\015]/) {
-						printf "%stmpcleaner: %s:%d: raw NUL, CR, FF or VT in rule\n", ENVIRON["ERR_TAG"], shown, lineno > "/dev/stderr"
-						exit 1
-					}
-					print line > export_live
+				if (RT == "\n") sub(/\015$/, "", line)  # Leave a bare CR for the check below.
+				if (line ~ /[\000\013\014\015]/) {
+					printf "%stmpcleaner: %s:%d: raw NUL, CR, FF or VT in rule\n", ENVIRON["ERR_TAG"], shown, lineno > "/dev/stderr"
+					exit 1
 				}
+				if (export_live != "") print line > export_live
 				key = declaration(line)
 				if (key == "" || key in retained) continue
 				if (export_live != "") {
