@@ -648,6 +648,13 @@ cat > "$shimdir/gawk" <<SHIM
 if [ "\${AWK_SHIM_FAIL_STATUS_JSON:-}" = 1 ] && [ -n "\${STATUS_EXIT:-}" ]; then
 	exit 7
 fi
+if [ -n "\${STATUS_EXIT:-}" ] && [ -n "\${AWK_SHIM_STATUS_RECORDS:-}" ]; then
+	for arg do
+		shift
+		case "\$arg" in */status-records) arg=\$AWK_SHIM_STATUS_RECORDS ;; esac
+		set -- "\$@" "\$arg"
+	done
+fi
 if [ "\${AWK_SHIM_FAIL_STATUS_AGE:-}" = 1 ] && [ -n "\${RUN_TIMESTAMP:-}" ]; then
 	exit 7
 fi
@@ -13240,13 +13247,29 @@ if [ "$st_status" -ne 1 ] || ! st_untouched || ! cmp -s "$cfg/st.expected" "$cfg
 fi
 st_stdout='' st_env=AWK_SHIM_FAIL_STATUS_JSON=1
 st_run --json
-st_env='' st_env2=''
 if [ "$st_status" -ne 1 ] || [ -s "$cfg/st.out" ] || ! st_untouched ||
 	! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
 	echo 'FAIL: --status --json must exit 1 with one diagnostic when the formatter fails'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+printf 'version\0%s' 257 > "$cfg/st-records-truncated-value"
+printf 'version\0%s\0usage' 257 > "$cfg/st-records-truncated-key"
+printf 'version\0%s\0usage\0' 257 > "$cfg/st-records-unpaired"
+for st_records_case in truncated-value truncated-key unpaired directory; do
+	st_records=$cfg/st-records-$st_records_case
+	[ "$st_records_case" != directory ] || st_records=$st_scratch
+	st_env="AWK_SHIM_STATUS_RECORDS=$st_records"
+	st_run --json
+	if [ "$st_status" -ne 1 ] || [ -s "$cfg/st.out" ] || ! st_untouched ||
+		! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
+		echo "FAIL: --status --json must exit 1 with one diagnostic and no report for invalid status-records ($st_records_case)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env='' st_env2=''
+rm -f "$cfg/st-records-truncated-value" "$cfg/st-records-truncated-key" "$cfg/st-records-unpaired"
 if ! rmdir "$st_scratch"; then
 	echo 'FAIL: --status --json must remove its scratch directory after a report failure'
 	fail=1

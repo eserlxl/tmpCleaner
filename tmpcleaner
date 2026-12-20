@@ -110,7 +110,7 @@ write_status_json() {
 				string(records[key ".load_state", 1]), string(records[key ".unit_file_state", 1]),
 				string(records[key ".active_state", 1]), string(records[key ".sub_state", 1]))
 		}
-		BEGINFILE { RS = ARGIND == 1 ? "\n" : "\0" }
+		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 }; RS = ARGIND == 1 ? "\n" : "\0" }
 		ARGIND == 1 {
 			if (status_warning($0)) {
 				sub(/^(<4>)?tmpcleaner: (warning: )?/, "")
@@ -118,9 +118,14 @@ write_status_json() {
 			}
 			next
 		}
-		FNR % 2 { key = $0; next }
-		{ records[key, ++count[key]] = $0 }
+		ARGIND == 2 && RT != "\0" { failed = 1; exit 1 }
+		ARGIND == 2 {
+			if (FNR % 2) { key = $0; pending = 1; next }
+			records[key, ++count[key]] = $0
+			pending = 0
+		}
 		END {
+			if (failed || pending) exit 1
 			version = records["version", 1]
 			systemd = records["systemd", 1]
 			distribution_cleaner = "null"

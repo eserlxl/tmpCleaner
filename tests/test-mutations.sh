@@ -236,6 +236,10 @@ status-age-warning-guard	if [ -n "$status_age_reason" ]; then	if true; then	FAIL
 status-age-warning	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"	:	FAIL: --status --max-run-age must exit 1 and give the expected report (over-limit, prose)
 status-age-warning-exit	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"	status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"; exit "$status_exit"	FAIL: --status --max-run-age must exit 1 and give the expected report (over-limit, prose)
 status-json-report	if [ -n "$status_json" ] && ! write_status_json; then	if false; then	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-records-open	BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 }; RS = ARGIND == 1 ? "\n" : "\0" }	BEGINFILE { RS = ARGIND == 1 ? "\n" : "\0" }	FAIL: --status --json must exit 1 with one diagnostic and no report for invalid status-records (directory)
+status-json-records-terminator	ARGIND == 2 && RT != "\0" { failed = 1; exit 1 }	0 { failed = 1; exit 1 }	FAIL: --status --json must exit 1 with one diagnostic and no report for invalid status-records (truncated-value)
+status-json-records-failed	if (failed || pending) exit 1	if (pending) exit 1	FAIL: --status --json must exit 1 with one diagnostic and no report for invalid status-records (truncated-key)
+status-json-records-pending	if (failed || pending) exit 1	if (failed) exit 1	FAIL: --status --json must exit 1 with one diagnostic and no report for invalid status-records (unpaired)
 status-json-flush	if (fflush("/dev/stdout") != 0) exit 1	exit 0	FAIL: --status --json must exit 1 with one diagnostic when stdout is full
 status-json-failure-exit	[ "$exit_status" -ne 0 ] || exit_status=1	:	FAIL: --status --json must exit 1 with one diagnostic when the formatter fails
 status-json-preserve-exit	[ "$exit_status" -ne 0 ] || exit_status=1	exit_status=1	FAIL: --status --json must preserve the usage exit status and diagnostic when the formatter fails
