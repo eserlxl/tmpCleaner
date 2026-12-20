@@ -312,6 +312,8 @@ Options:
                    accepts trailing --prefix=PATH, --exclude-prefix=PATH,
                    --exclude-from0=FILE filters, --env-file=FILE and
                    repeatable --drop-in=[NAME=]FILE
+                   --review-defaults=new|pacnew checks a pending default
+                   copy and reports missing live unaged x declarations
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
   --status         Report the systemd-tmpfiles version and what it supports,
                    the --check-config verdict, /tmp usage, the distribution's
@@ -523,6 +525,8 @@ validate_mode_args() {
 	dup_dropin_name=
 	env_file=
 	env_file_count=0
+	review_defaults=
+	review_defaults_count=0
 	for arg do
 		flag=
 		case "$arg" in
@@ -531,6 +535,10 @@ validate_mode_args() {
 				env_file=${arg#--env-file=}
 				env_file_count=$((env_file_count + 1))
 				continue ;;
+			--review-defaults=new|--review-defaults=pacnew)
+				flag=--review-defaults
+				review_defaults=${arg#--review-defaults=}
+				review_defaults_count=$((review_defaults_count + 1)) ;;
 			# Rule roots are absolute and included() compares them literally, so a
 			# relative prefix or a .. component could never select one; . goes too.
 			--prefix=/*)
@@ -579,6 +587,10 @@ validate_mode_args() {
 		echo "${err_tag}tmpcleaner: --env-file may only be specified once" >&2
 		exit 2
 	fi
+	if [ "$review_defaults_count" -gt 1 ]; then
+		echo "${err_tag}tmpcleaner: --review-defaults may only be specified once" >&2
+		exit 2
+	fi
 }
 env_file=
 case "${1:-}" in
@@ -587,7 +599,7 @@ case "${1:-}" in
 		case "$mode" in
 			--print-rules) validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in' "$@" ;;
 			--print-removable0) validate_mode_args '--prefix --exclude --exclude-from0=- --drop-in' "$@" ;;
-			--check-config) validate_mode_args '--prefix --exclude --exclude-from0=- --drop-in' "$@" ;;
+			--check-config) validate_mode_args '--prefix --exclude --exclude-from0=- --drop-in --review-defaults' "$@" ;;
 			--suggest-exclusions) validate_mode_args '--exclude --exclude-from0=- --drop-in' "$@" ;;
 		esac
 		set -- "$mode" "$@" ;;
@@ -1637,6 +1649,18 @@ conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 conf_d=${TMPCLEANER_CONF_D:-$conf.d}
 # --status left the configuration to its --check-config child.
 if [ "${1:-}" != --status ]; then
+	if [ -n "$review_defaults" ]; then
+		live_conf=$conf
+		conf=$live_conf.$review_defaults
+		if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then
+			printf '%s\n' "${err_tag}tmpcleaner: no pending default copy: $(mask_controls "$conf")" >&2
+			exit "$errstatus"
+		fi
+		[ -f "$live_conf" ] && [ -r "$live_conf" ] || {
+			printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$live_conf")" >&2
+			exit "$errstatus"
+		}
+	fi
 	{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
 	dropins
 fi
@@ -2647,7 +2671,13 @@ emit_config_file() {
 }
 
 configured_rules() {
-	emit_config_file "$conf" && dropins emit_config_file || return 1
+	if [ -n "$review_defaults" ]; then
+		# Keep the same declarations for comparison before adding package exclusions.
+		{ emit_config_file "$conf" && dropins emit_config_file; } > "$scratch/review-rules" || return 1
+		cat -- "$scratch/review-rules" || return 1
+	else
+		emit_config_file "$conf" && dropins emit_config_file || return 1
+	fi
 	# Packages ship their own /tmp exclusions in tmpfiles.d (display-manager
 	# X auth files, PrivateTmp). Keep the lines verbatim so specifiers and X
 	# keep their meaning; skip a bare /tmp so no rule can exclude the whole tree.
@@ -4186,6 +4216,39 @@ cleanup_walk_awk='
 		}
 	}'
 
+review_default_exclusions() {
+	LIVE_CONF=$live_conf ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
+		function declaration(line, action, f) {
+			sub(/\015$/, "", line)
+			action = decode_action(line)
+			if (action !~ /^x[-!=~^+$?]*$/) return ""
+			split_rule_fields(line, f)
+			if (f[2] == "" || rule_age(f[6]) != "") return ""
+			return action SUBSEP f[2]
+		}
+		{
+			key = declaration($0)
+			if (key != "") retained[key] = 1
+		}
+		END {
+			live = ENVIRON["LIVE_CONF"]
+			shown = masked(live)
+			while ((got = (getline line < live)) > 0) {
+				lineno++
+				key = declaration(line)
+				if (key == "" || key in retained) continue
+				printf "%stmpcleaner: %s:%d: unaged x declaration missing from pending configuration\n", ENVIRON["WARN_TAG"], shown, lineno > "/dev/stderr"
+				missing = 1
+			}
+			if (got < 0 || close(live) != 0) {
+				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot read " shown > "/dev/stderr"
+				exit 1
+			}
+			if (missing) exit 1
+		}
+	' "$scratch/review-rules"
+}
+
 # --check-config validates what every mode reads: configuration, drop-ins,
 # imported exclusions, filters and mounts, the scope of every cleanup root,
 # and the syntax of every rule. The scratch directory and explicit exclusions
@@ -4238,6 +4301,9 @@ if [ "${1:-}" = --check-config ]; then
 		{ walk_rule($0) }
 		END { resolve_x() }
 	' "$scratch/rules-raw" "$scratch/rules" || :
+	if [ -n "$review_defaults" ]; then
+		review_default_exclusions || exit "$errstatus"
+	fi
 	exit 0
 fi
 

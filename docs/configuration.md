@@ -56,6 +56,26 @@ task:
 `validate: 'env TMPCLEANER_CONF=%s TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d tmpcleaner --check-config'`)
 or to validate a candidate drop-in directory in CI against the shipped main
 file (`TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D=/path/to/candidate.conf.d tmpcleaner --check-config`).
+
+Before merging upgrade defaults, run `tmpcleaner --check-config --review-defaults=new`
+for a source install or `tmpcleaner --check-config --review-defaults=pacnew`
+for an Arch package upgrade. Keep `TMPCLEANER_CONF` pointed at the live main
+file. The review validates its `.new` or `.pacnew` sibling with the live
+drop-in directory (`TMPCLEANER_CONF_D` when set and non-empty, otherwise
+`<live-config>.d`).
+
+The review compares declarations. Each unaged lowercase `x` declaration in
+the live main file needs a match in the pending file or the effective drop-ins,
+including any staged drop-ins. The decoded action, including modifiers, and
+the exact path field must match. Keep the same quoting, escapes and glob
+spelling. One matching declaration covers duplicates. A finite-age rule,
+uppercase `X`, package exclusion or temporary filter cannot stand in for the
+declaration. The review does not expand paths or globs for this comparison
+or determine which rule wins at runtime. It reports each missing declaration
+by live file and line number on stderr and exits `1`. It reads the configuration
+files without merging them, running a cleanup preview or exporting a list of
+protected paths.
+
 To validate or preview one or more staged drop-in files alongside the live main
 configuration and existing sibling drop-ins without copying them into a
 temporary directory or editing `/etc/tmpcleaner/tmpcleaner.conf.d/`, pass

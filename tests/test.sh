@@ -11552,12 +11552,14 @@ cc_run() {
 	cc_status=0
 	env TMPCLEANER_FULL_AGE=1h TMPCLEANER_METRICS="$cfg/cc.prom" \
 		FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
-		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_CONF="$cfg/cc.conf" \
+		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_CONF="${cc_conf:-$cfg/cc.conf}" \
 		"${cc_env:-TMPCLEANER_LIST=}" sh "$here/tmpcleaner" --check-config "$@" < "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
 }
 cc_untouched() {
 	[ ! -s "$cfg/cc.out" ] && [ ! -e "$cfg/cc.proc" ] && [ ! -e "$cfg/cc.clean" ] && [ ! -e "$cfg/cc.prom" ] &&
-		! grep -q '^[{]' "$cfg/cc.err" && [ -f "$cc_root/old.txt" ] && [ -f "$cc_root/job/old.txt" ]
+		! grep -q '^[{]' "$cfg/cc.err" && [ -f "$cc_root/old.txt" ] && [ -f "$cc_root/job/old.txt" ] &&
+		{ [ -z "${cc_review_copy:-}" ] ||
+			{ cmp -s "$cc_conf" "$cfg/cc.live.before" && cmp -s "$cc_review_copy" "$cfg/cc.copy.before"; }; }
 }
 for cc_case in plain prefix exclude-prefix exclude-from0 strict pressure summary; do
 	cc_env=
@@ -11579,6 +11581,148 @@ for cc_case in plain prefix exclude-prefix exclude-from0 strict pressure summary
 		fail=1
 	fi
 done
+# Review the pending main file against declarations in the live main file.
+cc_conf=$(printf '%s/cc-review\t.conf' "$cfg")
+cc_review_shown="$cfg/cc-review?.conf"
+{
+	printf '# Live exclusions\n"x" "%s/space name"\n' "$cc_root"
+	printf 'x %s/cache/*\nx %s/cache/*\n' "$cc_root" "$cc_root"
+	printf 'x %s/age\nx- %s/modifier\nX %s/upper\nx %s/live-aged - - - amM:1h\n' \
+		"$cc_root" "$cc_root" "$cc_root" "$cc_root"
+} > "$cc_conf"
+printf 'x "%s/space name"\nx %s/cache/*\nx %s/age - - - infinity\nx- %s/modifier\n' \
+	"$cc_root" "$cc_root" "$cc_root" "$cc_root" > "$cc_conf.new"
+{
+	printf "x '%s/space name'\n" "$cc_root"
+	printf 'x %s/cache\nx %s/age - - - amM:1h\nx %s/modifier\n' "$cc_root" "$cc_root" "$cc_root"
+} > "$cc_conf.pacnew"
+cc_review_run() {
+	cc_review_suffix=$1
+	shift
+	cc_review_copy=$cc_conf.$cc_review_suffix
+	cp "$cc_conf" "$cfg/cc.live.before"
+	cp "$cc_review_copy" "$cfg/cc.copy.before"
+	TMPCLEANER_FULL_PERCENT=1 cc_run "--review-defaults=$cc_review_suffix" "$@"
+}
+# A candidate-named drop-in directory is never selected, even if the live default is absent.
+mkdir "$cc_conf.new.d"
+printf 'z /tmp - - - invalid-mode\n' > "$cc_conf.new.d/50-invalid.conf"
+cc_review_run new
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --review-defaults=new must match decoded unaged x declarations without a live drop-in directory'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+# Neither a temporary exclusion nor a package exclusion counts as a declaration.
+printf '# /usr/lib/tmpfiles.d/cc-review.conf\nx %s/cache/*\n' "$cc_root" > "$cfg/cc-review.imports"
+: > "$cfg/cc.err"
+cc_env="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/cc.err")"
+CAT_SHIM_OUT=$cfg/cc-review.imports cc_review_run pacnew "--exclude-prefix=$cc_root"
+cc_env=
+for cc_line in 2 3 4 5 6; do
+	printf '<4>tmpcleaner: %s:%s: unaged x declaration missing from pending configuration\n' "$cc_review_shown" "$cc_line"
+done > "$cfg/cc-review.expected"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! cmp -s "$cfg/cc-review.expected" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+mkdir "$cc_conf.d" "$cfg/cc-review.custom"
+cp "$cc_conf.new" "$cc_conf.d/50-keep.conf"
+cc_review_run pacnew
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --review-defaults=pacnew must keep the live default drop-in directory'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+mv "$cc_conf.d/50-keep.conf" "$cfg/cc-review.custom/50-keep.conf"
+cc_env="TMPCLEANER_CONF_D=$cfg/cc-review.custom"
+cc_review_run pacnew
+if [ "$cc_status" -ne 0 ] || ! cc_untouched; then
+	echo 'FAIL: --review-defaults=pacnew must use the custom live drop-in directory'
+	fail=1
+fi
+: > "$cfg/cc-review.empty"
+cc_review_run pacnew "--drop-in=50-keep.conf=$cfg/cc-review.empty"
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: $cc_review_shown:3: unaged x declaration missing from pending configuration" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults must compare the staged drop-in set after named replacements'
+	fail=1
+fi
+cc_env=
+printf 'z /tmp - - - invalid-mode\n' >> "$cc_conf.new"
+cc_review_run new
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'tmpcleaner: cannot parse rule: z /tmp - - - invalid-mode' "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=new must validate the pending candidate rule syntax'
+	fail=1
+fi
+cc_review_copy=
+rm "$cc_conf.pacnew"
+cc_run --review-defaults=pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: no pending default copy: $cc_review_shown.pacnew" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=pacnew must name a missing pending default copy'
+	fail=1
+fi
+mkdir "$cc_conf.pacnew"
+cc_run --review-defaults=pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: cannot read $cc_review_shown.pacnew" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=pacnew must reject a non-regular candidate'
+	fail=1
+fi
+ln -s /dev/null "$cfg/cc-review-device.conf"
+: > "$cfg/cc-review-device.conf.new"
+cc_conf="$cfg/cc-review-device.conf" cc_run --review-defaults=new
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq "tmpcleaner: cannot read $cfg/cc-review-device.conf" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=new must reject a non-regular live main file'
+	fail=1
+fi
+if [ "$dac_enforced" = 1 ]; then
+	: > "$cc_conf.new"
+	for cc_secret in "$cc_conf" "$cc_conf.new" "$cc_conf.d/50-secret.conf"; do
+		[ -e "$cc_secret" ] || : > "$cc_secret"
+		chmod 000 "$cc_secret"
+		cc_status=0
+		dac_run env TMPCLEANER_CONF="$cc_conf" sh "$here/tmpcleaner" --check-config --review-defaults=new \
+			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fq 'tmpcleaner: cannot read ' "$cfg/cc.err"; then
+			echo 'FAIL: --review-defaults must reject unreadable live, candidate and drop-in files'
+			fail=1
+		fi
+		chmod 600 "$cc_secret"
+	done
+fi
+for cc_selector in --review-defaults --review-defaults= --review-defaults=default --review-defaults=../new; do
+	cc_run "$cc_selector"
+	if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: unsupported argument: $cc_selector" "$cfg/cc.err"; then
+		echo "FAIL: --check-config must reject an invalid --review-defaults selector ($cc_selector)"
+		fail=1
+	fi
+done
+cc_run --review-defaults=new --review-defaults=pacnew
+if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
+	! grep -Fxq 'tmpcleaner: --review-defaults may only be specified once' "$cfg/cc.err"; then
+	echo 'FAIL: --check-config must reject repeated --review-defaults selectors'
+	fail=1
+fi
+for cc_other_mode in --dry-run --print-rules --status; do
+	cc_status=0
+	MKTEMP_SHIM_FAIL=both TMPCLEANER_CONF="$cc_conf" sh "$here/tmpcleaner" "$cc_other_mode" --review-defaults=new \
+		> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+	if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
+		! grep -Fxq 'tmpcleaner: unsupported argument: --review-defaults=new' "$cfg/cc.err"; then
+		echo "FAIL: $cc_other_mode must reject --review-defaults outside --check-config"
+		fail=1
+	fi
+done
+rm -rf "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cc_conf.d" "$cc_conf.new.d" "$cfg/cc-review.custom" \
+	"$cfg/cc-review.imports" "$cfg/cc-review.empty" "$cfg/cc-review.expected" "$cfg/cc.live.before" "$cfg/cc.copy.before" \
+	"$cfg/cc-review-device.conf" "$cfg/cc-review-device.conf.new"
+cc_conf=
 # Literal overrides are advisory, even if neither configured path exists yet.
 cc_override_warning() {
 	printf '%stmpcleaner: warning: %s is excluded, but the cleanup rule for %s still cleans it\n' "${3:-}" "$1" "$2"

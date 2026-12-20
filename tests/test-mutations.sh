@@ -75,6 +75,21 @@ prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0)
 tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
 tmpfiles-version-255	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 254 ]; then	FAIL: with-sources-254 on systemd 254 must name the version it needs before the in-use scan
 check-config-every-rule	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe"	cat -- "$scratch/excl" > "$scratch/config-probe"	FAIL: --check-config must reject an invalid rule and name it
+review-defaults-mode	--print-rules) validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in'	--print-rules) validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in --review-defaults'	FAIL: --print-rules must reject --review-defaults outside --check-config
+review-defaults-selector	--review-defaults=new|--review-defaults=pacnew)	--review-defaults=*)	FAIL: --check-config must reject an invalid --review-defaults selector
+review-defaults-repeat	if [ "$review_defaults_count" -gt 1 ]; then	if false; then	FAIL: --check-config must reject repeated --review-defaults selectors
+review-defaults-suffix	conf=$live_conf.$review_defaults	conf=$live_conf.new	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-pending	if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then	if false; then	FAIL: --review-defaults=pacnew must name a missing pending default copy
+review-defaults-live-input	[ -f "$live_conf" ] && [ -r "$live_conf" ] || {	[ -r "$live_conf" ] || {	FAIL: --review-defaults=new must reject a non-regular live main file
+review-defaults-live-dropins	conf=$live_conf.$review_defaults	conf=$live_conf.$review_defaults; conf_d=${TMPCLEANER_CONF_D:-$conf.d}	FAIL: --review-defaults=pacnew must keep the live default drop-in directory
+review-defaults-probe-copy	cat -- "$scratch/review-rules" || return 1	cat -- "$live_conf" || return 1	FAIL: --review-defaults=new must validate the pending candidate rule syntax
+review-defaults-local-rules	' "$scratch/review-rules"	' "$scratch/rules-raw"	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-lowercase	if (action !~ /^x[-!=~^+$?]*$/) return ""	if (action !~ /^[xX][-!=~^+$?]*$/) return ""	FAIL: --review-defaults=new must match decoded unaged x declarations without a live drop-in directory
+review-defaults-unaged	if (f[2] == "" || rule_age(f[6]) != "") return ""	if (f[2] == "") return ""	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-action	return action SUBSEP f[2]	return f[2]	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-path-field	return action SUBSEP f[2]	return action SUBSEP simple_path(f[2])	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-source-mask	shown = masked(live)	shown = live	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-missing-status	review_default_exclusions || exit "$errstatus"	review_default_exclusions || :	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 config-audit-r	if (action ~ /^r/) { if (check == "" || check == root) record(root, line, 0, "") }	if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }	FAIL: --check-config must warn about a staged literal override (r)
 config-audit-x	if (check == "" || (under(check, root) && check != root)) {	if (under(check, root) && check != root) {	FAIL: --check-config must warn when a literal X inherits a cleanup age
 config-audit-glob-class	if (check == "" && action ~ /^[erRxX]/) {	if (check == "") {	FAIL: --check-config must warn about a staged literal override (d)

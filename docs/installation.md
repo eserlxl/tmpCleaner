@@ -22,6 +22,10 @@ From a checkout of this repository, `aurgen local` builds and installs a local t
 It conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
 The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically.
 
+Before merging a `.pacnew` copy, run `tmpcleaner --check-config --review-defaults=pacnew`.
+It validates the pending defaults with the live drop-ins and points to any
+missing unaged `x` declarations in the live main file. See [Configuration](configuration.md#exclusion-rules).
+
 You can adjust `/etc/tmpcleaner/tmpcleaner.conf` before the first preview.
 After generation succeeds, the commands append the suggested rules to
 `50-keep.conf` and open it in `sudoedit`. Remove suggestions for paths you
@@ -130,6 +134,11 @@ Staged installs skip all service actions with either value.
 `make install` checks the destination paths and generates the service unit before updating the configuration. Run `sudo make install-conf` to update the configuration alone.
 
 On reinstall, both targets replace `/etc/tmpcleaner/tmpcleaner.conf` if it matches the shipped file or the saved `tmpcleaner.conf.default`. Otherwise they keep the live policy and write the new defaults to `tmpcleaner.conf.new` for merging. This also preserves local edits on installations that predate `.default`.
+
+Before merging a `.new` copy, run `tmpcleaner --check-config --review-defaults=new`.
+If you installed with a custom `CONFDIR`, set `TMPCLEANER_CONF` to the live
+configuration path. The review checks the pending file with the live drop-ins
+and reports missing unaged `x` declarations without editing either file.
 
 The installer finishes writing the new policy and its `.default` copy to temporary files in the configuration directory before renaming either into place. A timer firing during an upgrade reads either the complete previous policy or the complete new one. An interrupted copy or failed unit generation leaves the previous exclusions in place.
 
