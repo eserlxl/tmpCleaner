@@ -254,6 +254,23 @@ status-json-journal-priority	JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/statu
 status-json-string-escapes	if (c in escapes) out = out escapes[c]	if (c in escapes) out = out c	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
 status-json-invalid-utf8	} else out = out "\\ufffd"	} else out = out c	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
 status-json-systemd-unavailable	if (systemd) {	if (systemd != "") {	FAIL: --status --json must report unavailable systemd and usage with exit 0 and null fields
+status-json-last-core	[ "$unit_code" != 3 ] || status_core=1	:	FAIL: --status --json must report ExecMainCode=3 as last_run signal 11 with core_dumped true
+status-json-last-core-false	status_core=0	status_core=	FAIL: --status --json must report ExecMainCode=2 as last_run signal 9 with core_dumped false
+status-json-last-signal	status_record last_signal "$unit_status" last_core "$status_core" ;;	status_record last_exit "$unit_status" last_core "$status_core" ;;	FAIL: --status --json must report ExecMainCode=2 as last_run signal 9 with core_dumped false
+status-json-last-signal-codes	2|3)	3)	FAIL: --status --json must report ExecMainCode=2 as last_run signal 9 with core_dumped false
+status-json-last-running	status_last_state=running	status_last_state=succeeded	FAIL: --status --json must report last_run state running with exit 0 while tmpcleaner.service is activating
+status-json-backend-cleanup-249	(version >= 249)),	(version >= 250)),	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 249
+status-json-backend-cleanup-248	(version >= 249)),	(version >= 248)),	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 248
+status-json-backend-with-sources-255	(version >= 255))	(version >= 256))	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 255
+status-json-backend-with-sources-254	(version >= 255))	(version >= 254))	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 254
+status-json-backend-preview-256	(version >= 256)),	(version >= 257)),	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 256
+status-json-backend-preview-255	(version >= 256)),	(version >= 255)),	FAIL: --status --json must report the backend capabilities of systemd-tmpfiles 255
+status-json-distribution-checked	status_record distribution_checked 1	:	FAIL: --status --json must report both the d and the e /tmp age rules in distribution_cleaner
+status-json-distribution-null	if (records["distribution_checked", 1]) {	if (1) {	FAIL: --status --json must report distribution_cleaner null when --cat-config fails
+status-json-distribution-separator	distribution_cleaner = distribution_cleaner (i == 1 ? "" : ",")	distribution_cleaner = distribution_cleaner (i == 1 ? "" : "")	FAIL: --status --json must report both the d and the e /tmp age rules in distribution_cleaner
+status-json-config-dropin	status_record config_dropin "$status_entry"	:	FAIL: --status --json must list active *.conf drop-ins in C-locale order in config.drop_ins
+status-json-service-command	status_record service_command "$exec_argv"	:	FAIL: --status --json must list every ExecStart= command in order in service.commands
+status-json-rehearsal-unknown	status_record rehearsal_state unknown	:	FAIL: --status --json must report rehearsal state unknown while an unread EnvironmentFile= may set it
 status-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command
 status-rehearsal-env-file	if ! env_files_checked; then	if [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then	FAIL: --status must keep rehearsal unknown when --env-file does not match the service EnvironmentFile=
 summary-preview-real-run-guard	summary|1)	1)	FAIL: env-summary (default) must omit info lines

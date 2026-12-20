@@ -13513,6 +13513,14 @@ if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	echo 'FAIL: --status must call a rehearsal unknown while an unread EnvironmentFile= may set it'
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! grep -Fq '"exit_status":0' "$cfg/st.out" ||
+	! grep -Fq "\"environment_files\":\"$cfg/st.env (ignore_errors=no)\"}" "$cfg/st.out" ||
+	! grep -Fq '"rehearsal":{"state":"unknown","preview":null,"source":null,"env_file":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report rehearsal state unknown while an unread EnvironmentFile= may set it'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_run "--env-file=$cfg/st.env"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	! st_has "rehearsal: on (TMPCLEANER_PREVIEW=1 in $cfg/st.env): timer runs remove nothing"; then
@@ -14358,6 +14366,13 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq "\"config\":{\"path\":\"$cfg/st.conf\",\"verdict\":\"valid\",\"drop_ins\":[\"$cfg/st.conf.d/10-Z.conf\",\"$cfg/st.conf.d/10-a.conf\",\"$cfg/st.conf.d/20-link.conf\"]}" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must list active *.conf drop-ins in C-locale order in config.drop_ins'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 # TMPCLEANER_CONF_D overrides the default $status_conf.d from caller env or service Environment=,
 # and an empty TMPCLEANER_CONF_D= falls back to $status_conf.d.
 mkdir -p "$cfg/st-custom.d"
@@ -14501,6 +14516,27 @@ if [ "$st_status" -ne 0 ] || ! st_untouched ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# The JSON backend capabilities follow the same version thresholds as the prose line:
+# cleanup from 249, with_sources from 255 and preview from 256.
+for st_ver in 248 249 254 255 256 unknown; do
+	case "$st_ver" in
+		248) st_backend='{"version":248,"cleanup":false,"preview":false,"with_sources":false}' st_verdict=unchecked ;;
+		249|254) st_backend="{\"version\":$st_ver,\"cleanup\":true,\"preview\":false,\"with_sources\":false}" st_verdict=unchecked ;;
+		255) st_backend='{"version":255,"cleanup":true,"preview":false,"with_sources":true}' st_verdict=unchecked ;;
+		256) st_backend='{"version":256,"cleanup":true,"preview":true,"with_sources":true}' st_verdict=valid ;;
+		*) st_backend='{"version":null,"cleanup":null,"preview":null,"with_sources":null}' st_verdict=valid ;;
+	esac
+	st_env="TMPFILES_SHIM_VERSION=systemd $st_ver"
+	[ "$st_ver" != unknown ] || st_env='TMPFILES_SHIM_VERSION=unknown'
+	st_run --json
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched ||
+		! grep -Fq "{\"tmpcleaner\":\"status\",\"exit_status\":0,\"backend\":$st_backend,\"config\":{\"path\":\"$cfg/st.conf\",\"verdict\":\"$st_verdict\"," "$cfg/st.out"; then
+		echo "FAIL: --status --json must report the backend capabilities of systemd-tmpfiles $st_ver"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 # systemd-tmpfiles 249-254 reports cleanup-only support, < 249 reports unsupported,
 # and an unknown version still runs --check-config.
 st_units "$cfg/st-bin/tmpcleaner"
@@ -14548,6 +14584,33 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_env='CAT_SHIM_FAIL=1' st_env2='TMPFILES_SHIM_VERSION=systemd 255'
+st_run --json
+st_env='' st_env2=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"distribution_cleaner":null,"systemd_available":true,' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report distribution_cleaner null when --cat-config fails'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# Both the first /tmp age rule and the first e /tmp rule are reported, in that order.
+printf 'e /tmp - - - 5d\nd /tmp 1777 root root 10d\n' > "$cfg/st.cat"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'distribution cleaner: systemd-tmpfiles-clean.timer removes /tmp entries older than 10d, kept paths included: d /tmp 1777 root root 10d' \
+		'distribution cleaner: systemd-tmpfiles-clean.timer removes /tmp entries older than 5d, kept paths included: e /tmp - - - 5d'; then
+	echo 'FAIL: --status must report both the d and the e /tmp age rules of the distribution cleaner'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"distribution_cleaner":[{"age":"10d","rule":"d /tmp 1777 root root 10d"},{"age":"5d","rule":"e /tmp - - - 5d"}],"systemd_available":true,' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report both the d and the e /tmp age rules in distribution_cleaner'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+: > "$cfg/st.cat"
 st_env='CAT_SHIM_FAIL=1'
 st_run
 st_env=''
@@ -14656,6 +14719,15 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"exit_status":0' "$cfg/st.out" ||
+	! grep -Fq '"active_state":"activating"' "$cfg/st.out" ||
+	! grep -Fq '"last_run":{"state":"running","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report last_run state running with exit 0 while tmpcleaner.service is activating'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_units "$cfg/st-bin/tmpcleaner" 'ExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC'
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -14735,6 +14807,13 @@ if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! grep -Fq '"exit_status":1' "$cfg/st.out" ||
+	! grep -Fq '"last_run":{"state":"failed","result":"oom-kill","exit_code":null,"signal":9,"core_dumped":false,"timestamp":"Tue 2026-12-15 20:30:01 UTC"}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report ExecMainCode=2 as last_run signal 9 with core_dumped false'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_units "$cfg/st-bin/tmpcleaner" \
 	"$(printf 'ActiveState=failed\nResult=core-dump\nExecMainCode=3\nExecMainStatus=11\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')"
 st_run
@@ -14742,6 +14821,13 @@ if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! st_has 'last run: failed (core-dump, signal 11, core dumped) at Tue 2026-12-15 20:30:01 UTC' ||
 	grep -Fq 'exit status 11' "$cfg/st.out"; then
 	echo 'FAIL: --status must report ExecMainCode=3 as signal with core dumped'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! grep -Fq '"exit_status":1' "$cfg/st.out" ||
+	! grep -Fq '"last_run":{"state":"failed","result":"core-dump","exit_code":null,"signal":11,"core_dumped":true,"timestamp":"Tue 2026-12-15 20:30:01 UTC"}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report ExecMainCode=3 as last_run signal 11 with core_dumped true'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -14754,12 +14840,26 @@ if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"last_run":{"state":"failed","result":"signal","exit_code":null,"signal":null,"core_dumped":false,"timestamp":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report a null last_run signal with core_dumped false for ExecMainCode=2 with empty ExecMainStatus'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_units "$cfg/st-bin/tmpcleaner" \
 	"$(printf 'ActiveState=failed\nResult=core-dump\nExecMainCode=3\nExecMainStatus=')"
 st_run
 if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! st_has 'last run: failed (core-dump, signal unknown, core dumped)'; then
 	echo 'FAIL: --status must report signal unknown with core dumped for ExecMainCode=3 with empty ExecMainStatus'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"last_run":{"state":"failed","result":"core-dump","exit_code":null,"signal":null,"core_dumped":true,"timestamp":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report a null last_run signal with core_dumped true for ExecMainCode=3 with empty ExecMainStatus'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -14778,6 +14878,13 @@ st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! st_has 'last run: succeeded (signal 15) at Tue 2026-12-15 20:30:01 UTC'; then
 	echo 'FAIL: --status must format ExecMainCode=2 as signal on succeeded runs too'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! grep -Fq '"exit_status":0' "$cfg/st.out" ||
+	! grep -Fq '"last_run":{"state":"succeeded","result":"success","exit_code":null,"signal":15,"core_dumped":false,"timestamp":"Tue 2026-12-15 20:30:01 UTC"}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report ExecMainCode=2 as last_run signal 15 on succeeded runs too'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -15039,6 +15146,14 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		"service command: $cfg/st-units/other-tmpcleaner --check-config" \
 		"warning: tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner"; then
 	echo 'FAIL: --status must report and check every ExecStart= command when multiple ExecStart= lines are present'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq "\"commands\":[\"$cfg/st-bin/tmpcleaner\",\"$cfg/st-units/other-tmpcleaner --check-config\"],\"environment\":null," "$cfg/st.out" ||
+	! grep -Fq "\"tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner\"" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must list every ExecStart= command in order in service.commands'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
