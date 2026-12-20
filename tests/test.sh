@@ -634,6 +634,9 @@ SHIM
 cat > "$shimdir/gawk" <<SHIM
 #!/bin/sh
 [ -z "\${AWK_SHIM_MARKER:-}" ] || printf '.\n' >> "\$AWK_SHIM_MARKER"
+if [ "\${AWK_SHIM_FAIL_STATUS_JSON:-}" = 1 ] && [ -n "\${STATUS_EXIT:-}" ]; then
+	exit 7
+fi
 if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
@@ -12407,7 +12410,7 @@ st_units() {
 	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
 		"$cfg" "$1" "$1" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
-# Run --status with ARGS and the settings in st_env and st_env2; a /proc scan, marker
+# Run --status with ARGS and the settings in st_env, st_env2 and st_stdout; a /proc scan, marker
 # walk, cleanup call, metrics write or non-show systemctl call leaves a trace.
 # Set st_caller_env=0 to omit the default caller TMPCLEANER_* variables so service
 # Environment= values can be tested without caller overrides.
@@ -12421,14 +12424,14 @@ st_run() {
 			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
 			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
 			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
-			sh "$here/tmpcleaner" --status "$@" < /dev/null > "$cfg/st.out" 2> "$cfg/st.err" || st_status=$?
+			sh "$here/tmpcleaner" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
 	else
 		env PATH="$cfg/st-bin:$PATH" SYSTEMCTL_SHIM_LOG="$cfg/st.log" SYSTEMCTL_SHIM_UNITS="$cfg/st-units" \
 			SYSTEMD_UNIT_PATH="${st_unit_dirs:-$cfg/st-units}" \
 			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
 			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
 			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
-			sh "$here/tmpcleaner" --status "$@" < /dev/null > "$cfg/st.out" 2> "$cfg/st.err" || st_status=$?
+			sh "$here/tmpcleaner" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
 	fi
 }
 st_untouched() {
@@ -12442,7 +12445,7 @@ st_has() {
 		grep -Fxq -- "$st_want" "$cfg/st.out" || return 1
 	done
 }
-st_env='' st_env2='' st_caller_env=1 st_unit_dirs=''
+st_env='' st_env2='' st_stdout='' st_caller_env=1 st_unit_dirs=''
 st_units "$cfg/st-bin/tmpcleaner"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -12481,6 +12484,29 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
 	echo 'FAIL: --status --json must emit one fixed-schema readiness record with exit 0'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_write_error='tmpcleaner: cannot write the --status --json report'
+printf '%s\n' "$st_write_error" > "$cfg/st.expected"
+st_scratch=$(mktemp -d "$cfg/st-scratch.XXXXXX")
+st_stdout=/dev/full st_env2="TMPDIR=$st_scratch"
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || ! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
+	echo 'FAIL: --status --json must exit 1 with one diagnostic when stdout is full'
+	sed 's/^/  /' "$cfg/st.err"
+	fail=1
+fi
+st_stdout='' st_env=AWK_SHIM_FAIL_STATUS_JSON=1
+st_run --json
+st_env='' st_env2=''
+if [ "$st_status" -ne 1 ] || [ -s "$cfg/st.out" ] || ! st_untouched ||
+	! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
+	echo 'FAIL: --status --json must exit 1 with one diagnostic when the formatter fails'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+if ! rmdir "$st_scratch"; then
+	echo 'FAIL: --status --json must remove its scratch directory after a report failure'
 	fail=1
 fi
 
@@ -14158,6 +14184,16 @@ for st_case in setup usage; do
 		! grep -Fq "{\"tmpcleaner\":\"status\",\"exit_status\":$st_want," "$cfg/st.out" ||
 		! grep -Fq '"systemd_available":null,"distribution_timer":null,"timer":null,"service":null' "$cfg/st.out"; then
 		echo "FAIL: --status --json must report the exit status before probes on a $st_case error"
+		fail=1
+	fi
+	st_env=AWK_SHIM_FAIL_STATUS_JSON=1
+	st_run --json "$st_arg"
+	st_env=''
+	printf '%s\n' "$st_write_error" >> "$cfg/st.prose-err"
+	if [ "$st_status" -ne "$st_want" ] || [ -s "$cfg/st.out" ] || [ -e "$cfg/st.log" ] ||
+		! st_untouched || ! cmp -s "$cfg/st.prose-err" "$cfg/st.err"; then
+		echo "FAIL: --status --json must preserve the $st_case exit status and diagnostic when the formatter fails"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 		fail=1
 	fi
 done

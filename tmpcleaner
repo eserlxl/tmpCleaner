@@ -148,8 +148,9 @@ write_status_json() {
 				string(records["rehearsal_state", 1]), string(records["rehearsal_preview", 1]),
 				string(records["rehearsal_source", 1]), string(records["rehearsal_env_file", 1])
 			printf ",\"last_run\":%s,\"warnings\":%s}\n", last_run, array("warning")
+			if (fflush("/dev/stdout") != 0) exit 1
 		}
-	' "$status_diagnostics" "$status_records"
+	' "$status_diagnostics" "$status_records" 2>/dev/null
 }
 failure_category() {
 	case "$exit_status:$failure" in
@@ -162,7 +163,10 @@ finish() {
 	exit_status=$?
 	trap - EXIT
 	trap '' HUP INT TERM
-	[ -z "$status_json" ] || write_status_json || :
+	if [ -n "$status_json" ] && ! write_status_json; then
+		printf '%stmpcleaner: cannot write the --status --json report\n' "${err_tag:-}" >&2 || :
+		[ "$exit_status" -ne 0 ] || exit_status=1
+	fi
 	if [ -n "$scratch" ] && [ -f "$scratch/partial-protection-walk" ]; then
 		metric_partial_protection_walk=1
 	fi

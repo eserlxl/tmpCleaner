@@ -168,7 +168,10 @@ status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n
 status-arg-refusal	validate_mode_args '--json' "$@"	validate_mode_args '--json --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
 status-json-requires-status	if [ -n "$has_json" ] && [ -z "$status_json" ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --json requires --status'
 status-json-allow	validate_mode_args '--json' "$@"	validate_mode_args '' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
-status-json-report	[ -z "$status_json" ] || write_status_json || :	:	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-report	if [ -n "$status_json" ] && ! write_status_json; then	if false; then	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-flush	if (fflush("/dev/stdout") != 0) exit 1	exit 0	FAIL: --status --json must exit 1 with one diagnostic when stdout is full
+status-json-failure-exit	[ "$exit_status" -ne 0 ] || exit_status=1	:	FAIL: --status --json must exit 1 with one diagnostic when the formatter fails
+status-json-preserve-exit	[ "$exit_status" -ne 0 ] || exit_status=1	exit_status=1	FAIL: --status --json must preserve the usage exit status and diagnostic when the formatter fails
 status-json-prose-guard	if [ -n "$status_json" ]; then	if [ -n "$status_json" ] || { [ -n "$env_file" ] && [ "${status_val_TMPCLEANER_SUMMARY:-}" = json ]; }; then	FAIL: --status must preserve prose when the service EnvironmentFile= sets TMPCLEANER_SUMMARY=json
 status-json-warning-collection	[ "$1" != warning ] || status_record warning "$2"	:	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
 status-json-child-warnings	records["warning", ++count["warning"]] = $0	key = ""	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8

@@ -43,12 +43,15 @@ journalctl -p warning -u tmpcleaner.service
 
 Run `tmpcleaner --status --json` for automated installation and timer checks.
 Add `--env-file=FILE` when the service reads an `EnvironmentFile=`.
-The command writes one JSON object on one stdout line and uses the same exit
-status as prose. The `exit_status` field reports `0` for ready, `1` for a
-failed configuration check, failed last service run, or setup failure, and `2`
-for unsupported arguments. The latter two can leave fields unknown when the
-command exits before probing. `TMPCLEANER_SUMMARY=json` applies to cleanup
-and previews. Interactive status uses prose unless `--json` is passed.
+The command writes one JSON object on one stdout line. When the report is
+written successfully, the command uses the same exit status as prose. The
+`exit_status` field reports `0` for ready, `1` for a failed configuration check,
+failed last service run, or setup failure, and `2` for unsupported arguments.
+Fields can be unknown when the command exits before probing. If formatting or
+writing the report fails, the command prints a diagnostic to stderr and exits
+1 after a successful probe. An existing nonzero exit status takes precedence.
+`TMPCLEANER_SUMMARY=json` applies to cleanup and previews. Interactive status
+uses prose unless `--json` is passed.
 
 ```json
 {"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"15min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":null,"active_state":"inactive","sub_state":null,"fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
