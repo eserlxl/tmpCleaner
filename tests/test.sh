@@ -12378,7 +12378,7 @@ rm -rf "$cc_root" "$di_root" "$cfg/di-prev.conf" "$cfg/di-prev.conf.d" \
 	"$cfg/cc.prom" "$cfg/cc.prom.want" "$cfg/cc.lck" "$cfg/cc.mountinfo"
 # --status reports the backend, the --check-config verdict, /tmp usage, the distribution's
 # /tmp age limit and the units from a read-only systemctl show, without root, a /proc scan,
-# a preview, a removal, or a metrics or JSON record. A PATH shim stands in for systemctl.
+# a preview, a removal, or a metrics record. A PATH shim stands in for systemctl.
 st_root=$(mktemp -d "$dir/status.XXXXXX")
 touch "$st_root/old.txt"
 old "$st_root/old.txt"
@@ -12465,6 +12465,48 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# Other installed copies can add advisories to both formats on the test host.
+st_installed_warnings=$(LC_ALL=C gawk '
+	/^warning: another tmpcleaner is installed at \/usr\/(local\/)?bin\/tmpcleaner; / {
+		sub(/^warning: /, "")
+		printf "%s\"%s\"", sep, $0
+		sep = ","
+	}
+' "$cfg/st.out")
+st_run --json
+cat > "$cfg/st.expected" <<EOF
+{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":null,"active_state":"inactive","sub_state":null,"fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[$st_installed_warnings]}
+EOF
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must emit one fixed-schema readiness record with exit 0'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+
+# Importing a service EnvironmentFile= with TMPCLEANER_SUMMARY=json leaves prose intact.
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)"
+st_caller_env=0 st_env="TMPCLEANER_CONF=$cfg/st.conf"
+: > "$cfg/st.env"
+st_run "--env-file=$cfg/st.env"
+cp "$cfg/st.out" "$cfg/st.prose"
+printf 'TMPCLEANER_SUMMARY=json\n' > "$cfg/st.env"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! cmp -s "$cfg/st.prose" "$cfg/st.out" || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must preserve prose when the service EnvironmentFile= sets TMPCLEANER_SUMMARY=json'
+	fail=1
+fi
+printf 'TMPCLEANER_PREVIEW=summary\n' >> "$cfg/st.env"
+st_run "--env-file=$cfg/st.env" --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq "\"rehearsal\":{\"state\":\"on\",\"preview\":\"summary\",\"source\":\"EnvironmentFile\",\"env_file\":\"$cfg/st.env\"}" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report rehearsal from a matching --env-file'
+	fail=1
+fi
+st_caller_env=1 st_env=
+st_units "$cfg/st-bin/tmpcleaner"
+
 # The --check-config child passes advisory diagnostics through to status.
 printf 'x %s/keep\nd %s/keep/cache - - - amM:12h\n' "$st_root" "$st_root" >> "$cfg/st.conf"
 st_run
@@ -12474,6 +12516,42 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has "config: $cfg/st.conf: v
 	echo 'FAIL: --status must relay literal exclusion override warnings and report a valid configuration'
 	fail=1
 fi
+
+# Keep configuration advisories on stderr with their journal priority and
+# collect them ahead of the status warnings, including unit reload and sandbox warnings.
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'NeedDaemonReload=yes\nProtectSystem=strict')" 'NeedDaemonReload=yes'
+mkdir "$cfg/st.conf.d"
+st_ignored=$(printf 'ignore"\\\001\011\012\033\037\177\303\251\360\237\222\251\300\257\355\240\200\364\220\200\200\377.note')
+: > "$cfg/st.conf.d/$st_ignored"
+: > "$cfg/st.err"
+st_env="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/st.err")"
+st_run
+cp "$cfg/st.err" "$cfg/st.prose-err"
+st_run --json
+st_env=
+cc_override_warning "$st_root/keep" "$st_root/keep/cache" '<4>' > "$cfg/st.expected"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! cmp -s "$cfg/st.expected" "$cfg/st.prose-err" ||
+	! cmp -s "$cfg/st.prose-err" "$cfg/st.err"; then
+	echo 'FAIL: --status --json must preserve configuration diagnostics and journal priority on stderr'
+	fail=1
+fi
+st_escaped=$(printf '%s\303\251\360\237\222\251%s' \
+	'ignore\"\\\u0001\u0009\u000a\u001b\u001f\u007f' \
+	'\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd.note')
+st_warnings=$(printf '"%s","%s","%s","%s","%s"' \
+	"$st_root/keep is excluded, but the cleanup rule for $st_root/keep/cache still cleans it" \
+	"$cfg/st.conf.d/$st_escaped is ignored; only *.conf drop-ins are read" \
+	'tmpcleaner.timer changed on disk; run: systemctl daemon-reload' \
+	'tmpcleaner.service changed on disk; run: systemctl daemon-reload' \
+	'tmpcleaner.service has ProtectSystem=strict without ReadWritePaths= covering /tmp; cleanup cannot remove entries')
+if [ "$(wc -l < "$cfg/st.out")" -ne 1 ] ||
+	! grep -Fq "\"warnings\":[$st_warnings${st_installed_warnings:+,$st_installed_warnings}]}" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -r -- "$cfg/st.conf.d"
 printf 'd %s - - - amM:12h\n' "$st_root" > "$cfg/st.conf"
 # A scheduled timer, a rehearsal, a shadowed command and a failed last run, with
 # control bytes in an echoed value.
@@ -12493,6 +12571,16 @@ if [ "$st_status" -ne 1 ] || ! st_untouched ||
 	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
 	echo 'FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes and exit 1 after a failed run'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+cp "$cfg/st.err" "$cfg/st.prose-err"
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || ! cmp -s "$cfg/st.prose-err" "$cfg/st.err" ||
+	! grep -Fq '"exit_status":1' "$cfg/st.out" ||
+	! grep -Fq '"last_run":{"state":"failed","result":"exit-code","exit_code":1,"signal":null,"core_dumped":null,"timestamp":"Tue 2026-12-15 20:30:01 UTC"}' "$cfg/st.out" ||
+	! grep -Fq '"rehearsal":{"state":"on","preview":"1","source":"Environment","env_file":null}' "$cfg/st.out" ||
+	! grep -Fq 'tmpcleaner\u001b[2J\u007f.service"' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report a failed last run and service rehearsal with exit 1'
 	fail=1
 fi
 # An EnvironmentFile= stays unknown until --env-file names it.
@@ -13427,6 +13515,14 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2='DF_SHIM_STATUS=1'
+st_run --json
+st_env='' st_env2=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"tmp_usage":{"percent":null,"blocks_percent":null,"inodes_percent":null},"distribution_cleaner":[],"systemd_available":false,"distribution_timer":null,"timer":null,"service":null,"rehearsal":{"state":null,"preview":null,"source":null,"env_file":null},"last_run":null,"warnings":[]}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report unavailable systemd and usage with exit 0 and null fields'
+	fail=1
+fi
 # When systemd is unavailable, caller configuration errors still fail --status.
 st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2='TMPCLEANER_AGE=6 hours'
 st_run
@@ -13436,6 +13532,17 @@ if [ "$st_status" -ne 1 ] || ! st_untouched ||
 	! st_has "config: $cfg/st.conf: invalid (errors on stderr)" 'systemd: unavailable'; then
 	echo 'FAIL: --status without systemd must still fail on invalid caller configuration'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+cp "$cfg/st.err" "$cfg/st.prose-err"
+st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2='TMPCLEANER_AGE=6 hours'
+st_run --json
+st_env='' st_env2=''
+if [ "$st_status" -ne 1 ] || ! st_untouched || ! cmp -s "$cfg/st.prose-err" "$cfg/st.err" ||
+	! grep -Fq '"exit_status":1' "$cfg/st.out" ||
+	! grep -Fq '"verdict":"invalid"' "$cfg/st.out" ||
+	! grep -Fq '"warnings":[]}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must fail on invalid configuration and keep errors on stderr'
 	fail=1
 fi
 # systemd 255 runs cleanup but cannot check the configuration.
@@ -14033,6 +14140,27 @@ for st_bad_env in \
 	fi
 done
 rm -f "$cfg/st-bad.env" "$st_ef_canary"
+for st_case in setup usage; do
+	case "$st_case" in
+		setup)
+			st_arg="--env-file=$cfg/st-missing.env" st_want=1
+			st_message="--env-file requires a readable regular file: $cfg/st-missing.env" ;;
+		usage)
+			st_arg=--dry-run st_want=2
+			st_message='unsupported argument: --dry-run' ;;
+	esac
+	st_run "$st_arg"
+	cp "$cfg/st.err" "$cfg/st.prose-err"
+	st_run --json "$st_arg"
+	if [ "$st_status" -ne "$st_want" ] || [ -e "$cfg/st.log" ] || ! st_untouched ||
+		! cmp -s "$cfg/st.prose-err" "$cfg/st.err" || ! grep -Fq -- "$st_message" "$cfg/st.err" ||
+		[ "$(wc -l < "$cfg/st.out")" -ne 1 ] ||
+		! grep -Fq "{\"tmpcleaner\":\"status\",\"exit_status\":$st_want," "$cfg/st.out" ||
+		! grep -Fq '"systemd_available":null,"distribution_timer":null,"timer":null,"service":null' "$cfg/st.out"; then
+		echo "FAIL: --status --json must report the exit status before probes on a $st_case error"
+		fail=1
+	fi
+done
 for st_arg in --dry-run --bogus "--exclude-prefix=$st_root" --exclude-from0=- "--prefix=$st_root" \
 	--env-file=relative.env "--drop-in=$cfg/st.conf" --with-sources positional dup-env-file; do
 	set -- "$st_arg"

@@ -39,6 +39,34 @@ journalctl -u tmpcleaner.service
 journalctl -p warning -u tmpcleaner.service
 ```
 
+## JSON status records
+
+Run `tmpcleaner --status --json` for automated installation and timer checks.
+Add `--env-file=FILE` when the service reads an `EnvironmentFile=`.
+The command writes one JSON object on one stdout line and uses the same exit
+status as prose. The `exit_status` field reports `0` for ready, `1` for a
+failed configuration check, failed last service run, or setup failure, and `2`
+for unsupported arguments. The latter two can leave fields unknown when the
+command exits before probing. `TMPCLEANER_SUMMARY=json` applies to cleanup
+and previews. Interactive status uses prose unless `--json` is passed.
+
+```json
+{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"15min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":null,"active_state":"inactive","sub_state":null,"fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+```
+
+Every top-level key and every key within an object is present. Unavailable
+values are `null`. Lists with no reported entries are `[]`.
+
+- `backend` gives the numeric `systemd-tmpfiles` version and capability booleans. `preview` covers previews, checks, and configuration validation.
+- `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
+- `tmp_usage` contains integer percentages. `percent` is the larger of block and inode usage. `distribution_cleaner` is an array of age and rule pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
+- `systemd_available` is a boolean once queried. The unit objects are `null` when systemd is unavailable. A queried unit that is missing has `load_state:"not-found"`. The timer's trigger and next run are systemd timestamp strings or `null` when absent. A relative next run ends in ` after boot`. The service's `commands` lists command lines, and its drop-in and environment properties are systemd display strings.
+- `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"` or `"EnvironmentFile"`. `env_file` gives the path for the latter source.
+- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's result and timestamp where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. `last_run` is `null` if the service could not be inspected.
+- `warnings` contains advisory messages in the order they appear in prose, including warnings from `--check-config`. Configuration diagnostics still go to stderr with their original severity. The JSON record escapes control bytes and encodes each malformed UTF-8 byte as `\ufffd`.
+
+## Cleanup and rehearsal logs
+
 With `TMPCLEANER_PREVIEW=1` in the service environment, each scheduled run
 logs this notice followed by the usual `--dry-run` paths, removal estimates
 and per-entry breakdown:
@@ -175,7 +203,7 @@ including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
 [preview record](#preview-records) instead; `--check`, `--check0`,
 `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
-record.
+record in response to `TMPCLEANER_SUMMARY=json`.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
 statuses unchanged. Any value other than `json` or empty stops the run before

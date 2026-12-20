@@ -43,7 +43,7 @@ expect 0 'EnvironmentFile=' --help
 expect 0 '--print-expired-markers0' --help
 expect 0 'TMPCLEANER_CONF_D' --help
 expect 0 '--status         Report the systemd-tmpfiles version' --help
-expect 0 'accepts only a trailing' --help
+expect 0 '--json (a single JSON status record on stdout)' --help
 expect 0 '--summary-only           Omit per-path preview lines' --help
 expect 0 'summary for the same preview' --help
 if ! LC_ALL=C gawk '
@@ -78,6 +78,14 @@ expect 2 'tmpcleaner: --summary-only requires --dry-run' --check-config TMPCLEAN
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --print-rules TMPCLEANER_CONF="$here/tmpcleaner.conf"
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --help
+extra_arg=
+expect 2 'tmpcleaner: --json requires --status' --json
+extra_arg=--json
+for mode in -h --help --dry-run --print-rules --print-in-use0 --print-holders0 \
+	--print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions \
+	--check --check0 --check-config; do
+	expect 2 'tmpcleaner: --json requires --status' "$mode"
+done
 extra_arg=
 expect 1 'invalid TMPCLEANER_PREVIEW (expected 1, summary or empty)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_PREVIEW=bogus
 expect 1 "cannot read $home/missing.conf" --print-rules TMPCLEANER_CONF="$home/missing.conf"
@@ -120,7 +128,9 @@ expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --pri
 extra_arg=
 expect 1 "cannot read $home/missing.conf" --print-expired-markers0 TMPCLEANER_CONF="$home/missing.conf"
 expect 1 'invalid TMPCLEANER_MARKER_AGE: bogus' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_MARKER_AGE=bogus
-# --status accepts only --env-file=FILE and refuses anything else, or a missing file, before any probe.
+# --status accepts --env-file=FILE and --json; reject bad options or a missing file before any probe.
+extra_arg=--json=true
+expect 2 'unsupported argument: --json=true' --status
 extra_arg=--dry-run
 expect 2 'unsupported argument: --dry-run' --status TMPCLEANER_CONF="$here/tmpcleaner.conf"
 extra_arg=--exclude-prefix=/tmp/tmpcleaner-check-package

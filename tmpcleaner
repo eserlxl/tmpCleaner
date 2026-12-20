@@ -17,12 +17,14 @@ has_dry_run=
 with_sources=
 with_reasons=
 summary_only=
+has_json=
 for arg do
 	case "$arg" in
 		--dry-run) has_dry_run=1 ;;
 		--with-sources) with_sources=1 ;;
 		--with-reasons) with_reasons=1 ;;
 		--summary-only) summary_only=1 ;;
+		--json) has_json=1 ;;
 	esac
 done
 # The first argument alone decides whether this is a cleanup run, real or
@@ -31,6 +33,8 @@ cleanup_run=1
 case "${1:-}" in
 	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
 esac
+status_json=
+[ "${1:-}" != --status ] || status_json=$has_json
 previewing=1
 if [ "$cleanup_run" = 1 ] && [ -z "$has_dry_run" ]; then
 	case "${TMPCLEANER_PREVIEW:-}" in
@@ -54,6 +58,99 @@ resolve_path() {
 }
 scratch='' metrics_ready='' config_before='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 dry_run_mode='' preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
+write_status_json() {
+	status_records=/dev/null status_diagnostics=/dev/null
+	if [ -n "$scratch" ]; then
+		[ ! -f "$scratch/status-records" ] || status_records=$scratch/status-records
+		[ ! -f "$scratch/status-diagnostics" ] || status_diagnostics=$scratch/status-diagnostics
+	fi
+	STATUS_EXIT=$exit_status LC_ALL=C gawk '
+		BEGIN {
+			for (i = 0; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\u%04x", i)
+			escapes["\177"] = "\\u007f"
+			escapes["\""] = "\\\""
+			escapes["\\"] = "\\\\"
+		}
+		function quoted(s,    out, i, c) {
+			out = "\""
+			for (i = 1; i <= length(s); i++) {
+				c = substr(s, i, 1)
+				if (c in escapes) out = out escapes[c]
+				else if (c ~ /[ -~]/) out = out c
+				# Copy well-formed UTF-8, excluding overlong sequences, surrogates and values above U+10FFFF.
+				else if (match(substr(s, i, 4), /^([\302-\337][\200-\277]|\340[\240-\277][\200-\277]|[\341-\354\356-\357][\200-\277]{2}|\355[\200-\237][\200-\277]|\360[\220-\277][\200-\277]{2}|[\361-\363][\200-\277]{3}|\364[\200-\217][\200-\277]{2})/)) {
+					out = out substr(s, i, RLENGTH)
+					i += RLENGTH - 1
+				} else out = out "\\ufffd"
+			}
+			return out "\""
+		}
+		function string(s) { return s == "" ? "null" : quoted(s) }
+		function number(s) { return s ~ /^[0-9]+$/ ? sprintf("%.0f", s + 0) : "null" }
+		function boolean(s) { return s == "" ? "null" : (s ? "true" : "false") }
+		function array(key,    out, i) {
+			out = "["
+			for (i = 1; i <= count[key]; i++) out = out (i == 1 ? "" : ",") quoted(records[key, i])
+			return out "]"
+		}
+		function unit_states(key) {
+			return sprintf("\"load_state\":%s,\"unit_file_state\":%s,\"active_state\":%s,\"sub_state\":%s",
+				string(records[key ".load_state", 1]), string(records[key ".unit_file_state", 1]),
+				string(records[key ".active_state", 1]), string(records[key ".sub_state", 1]))
+		}
+		BEGINFILE { RS = ARGIND == 1 ? "\n" : "\0" }
+		ARGIND == 1 {
+			if (/^<4>tmpcleaner: / ||
+				/^tmpcleaner: (warning: |pressure mode needs both |age override skipped for: |exclusion exceeds the tmpfiles path limit, )/) {
+				sub(/^(<4>)?tmpcleaner: (warning: )?/, "")
+				records["warning", ++count["warning"]] = $0
+			}
+			next
+		}
+		FNR % 2 { key = $0; next }
+		{ records[key, ++count[key]] = $0 }
+		END {
+			version = records["version", 1]
+			systemd = records["systemd", 1]
+			distribution_cleaner = "null"
+			if (records["distribution_checked", 1]) {
+				distribution_cleaner = "["
+				for (i = 1; i <= count["distribution_age"]; i++)
+					distribution_cleaner = distribution_cleaner (i == 1 ? "" : ",") sprintf("{\"age\":%s,\"rule\":%s}",
+						quoted(records["distribution_age", i]), quoted(records["distribution_rule", i]))
+				distribution_cleaner = distribution_cleaner "]"
+			}
+			distribution_timer = timer = service = "null"
+			if (systemd) {
+				distribution_timer = "{" unit_states("distribution_timer") "}"
+				timer = sprintf("{%s,\"last_trigger\":%s,\"next_run\":%s,\"hint\":%s}", unit_states("timer"),
+					string(records["timer_last", 1]), string(records["timer_next", 1]), string(records["timer_hint", 1]))
+				service = sprintf("{%s,\"fragment_path\":%s,\"drop_in_paths\":%s,\"commands\":%s,\"environment\":%s,\"environment_files\":%s}",
+					unit_states("service"), string(records["service_fragment", 1]), string(records["service_dropins", 1]),
+					array("service_command"), string(records["service_environment", 1]), string(records["service_env_files", 1]))
+			}
+			last_run = "null"
+			if (count["last_state"])
+				last_run = sprintf("{\"state\":%s,\"result\":%s,\"exit_code\":%s,\"signal\":%s,\"core_dumped\":%s,\"timestamp\":%s}",
+					string(records["last_state", 1]), string(records["last_result", 1]), number(records["last_exit", 1]),
+					number(records["last_signal", 1]), boolean(records["last_core", 1]), string(records["last_timestamp", 1]))
+			printf "{\"tmpcleaner\":\"status\",\"exit_status\":%d", ENVIRON["STATUS_EXIT"]
+			printf ",\"backend\":{\"version\":%s,\"cleanup\":%s,\"preview\":%s,\"with_sources\":%s}",
+				number(version), boolean(version == "" ? "" : (version >= 249)),
+				boolean(version == "" ? "" : (version >= 256)), boolean(version == "" ? "" : (version >= 255))
+			printf ",\"config\":{\"path\":%s,\"verdict\":%s,\"drop_ins\":%s}",
+				string(records["config_path", 1]), string(records["config_verdict", 1]), array("config_dropin")
+			printf ",\"tmp_usage\":{\"percent\":%s,\"blocks_percent\":%s,\"inodes_percent\":%s}",
+				number(records["usage", 1]), number(records["block_use", 1]), number(records["inode_use", 1])
+			printf ",\"distribution_cleaner\":%s,\"systemd_available\":%s,\"distribution_timer\":%s,\"timer\":%s,\"service\":%s",
+				distribution_cleaner, boolean(systemd), distribution_timer, timer, service
+			printf ",\"rehearsal\":{\"state\":%s,\"preview\":%s,\"source\":%s,\"env_file\":%s}",
+				string(records["rehearsal_state", 1]), string(records["rehearsal_preview", 1]),
+				string(records["rehearsal_source", 1]), string(records["rehearsal_env_file", 1])
+			printf ",\"last_run\":%s,\"warnings\":%s}\n", last_run, array("warning")
+		}
+	' "$status_diagnostics" "$status_records"
+}
 failure_category() {
 	case "$exit_status:$failure" in
 		0:*) failure_class='' ;;
@@ -65,6 +162,7 @@ finish() {
 	exit_status=$?
 	trap - EXIT
 	trap '' HUP INT TERM
+	[ -z "$status_json" ] || write_status_json || :
 	if [ -n "$scratch" ] && [ -f "$scratch/partial-protection-walk" ]; then
 		metric_partial_protection_walk=1
 	fi
@@ -121,6 +219,10 @@ if [ -n "${JOURNAL_STREAM:-}" ] &&
 	warn_tag='<4>'
 fi
 
+if [ -n "$has_json" ] && [ -z "$status_json" ]; then
+	echo "${err_tag}tmpcleaner: --json requires --status" >&2
+	exit 2
+fi
 if [ -n "$with_sources" ] && [ "${1:-}" != --print-rules ] && [ "${1:-}" != --check ]; then
 	echo "${err_tag}tmpcleaner: --with-sources requires --print-rules or --check" >&2
 	exit 2
@@ -204,8 +306,8 @@ Options:
                    own /tmp age limit, and the tmpcleaner.timer,
                    tmpcleaner.service and systemd-tmpfiles-clean.timer state
                    (read-only systemctl show); removes, scans and records
-                   nothing, needs no root; accepts only a trailing
-                   --env-file=FILE
+                   nothing, needs no root; accepts trailing --env-file=FILE
+                   and --json (a single JSON status record on stdout)
                    Exit 0 if ready, 1 if the configuration is invalid or the
                    last service run failed, 2 for unsupported arguments
 
@@ -441,7 +543,7 @@ validate_mode_args() {
 								esac ;;
 						esac ;;
 				esac ;;
-			--with-sources|--with-reasons|--dry-run|--summary-only) flag=$arg ;;
+			--with-sources|--with-reasons|--dry-run|--summary-only|--json) flag=$arg ;;
 			--exclude-from0=-) flag=$arg from0_stdin=$((from0_stdin + 1)) ;;
 			--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0)
 				case "$allowed" in *" standalone "*)
@@ -488,7 +590,7 @@ case "${1:-}" in
 		validate_mode_args '--with-reasons --exclude --drop-in' "$@" ;;
 	--status)
 		mode=$1; shift
-		validate_mode_args '' "$@"
+		validate_mode_args '--json' "$@"
 		set -- "$mode" "$@" ;;
 	*)
 		if [ -n "$has_dry_run" ]; then
@@ -3293,8 +3395,16 @@ generate_rules() {
 if [ "${1:-}" = --status ]; then
 	status_exit=0
 	tab=$(printf '\t')
+	# Use NUL-delimited key/value pairs so paths can contain tabs and newlines.
+	status_record() {
+		[ -z "$status_json" ] || printf '%s\0' "$@" >> "$scratch/status-records"
+	}
 	# Print "LABEL: VALUE" with every control byte in VALUE shown as ?.
 	status_line() {
+		if [ -n "$status_json" ]; then
+			[ "$1" != warning ] || status_record warning "$2"
+			return
+		fi
 		printf '%s: %s\n' "$1" "$(mask_controls "$2")"
 	}
 	# Succeed when $1 and $2 name the same existing file.
@@ -3379,6 +3489,10 @@ EOF
 			not-found) unit_state='not installed' ;;
 			*) unit_state=${unit_load:-unknown} ;;
 		esac
+	}
+	status_record_unit() {
+		status_record "$1.load_state" "$unit_load" "$1.unit_file_state" "$unit_file" \
+			"$1.active_state" "$unit_active" "$1.sub_state" "$unit_sub"
 	}
 	# Split a systemd C-quoted word list into out[1..count] and return count.
 	systemd_words_awk='
@@ -3489,8 +3603,23 @@ EOF
 			for status_key in $env_allowlist; do
 				eval "[ -z \"\$status_set_$status_key\" ] || { $status_key=\$status_val_$status_key; export $status_key; }"
 			done
+			# Keep the same journal priorities when the JSON report spools stderr.
+			if [ -n "$status_json" ] && [ -n "$warn_tag" ]; then
+				JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/status-diagnostics")
+				export JOURNAL_STREAM
+			fi
 			exec sh "$0" --check-config > /dev/null
 		)
+	}
+	status_check_config() {
+		if [ -z "$status_json" ]; then
+			status_run_check_config
+			return
+		fi
+		status_check_exit=0
+		status_run_check_config 2> "$scratch/status-diagnostics" || status_check_exit=$?
+		cat -- "$scratch/status-diagnostics" >&2
+		return "$status_check_exit"
 	}
 	# A unit file in a higher-priority directory hides the same name in lower-priority
 	# directories; name each hidden file once, even when /lib links to /usr/lib.
@@ -3661,6 +3790,7 @@ EOF
 	}
 
 	status_systemd=0
+	[ "$tmpfiles_version" -le 0 ] || status_record version "$tmpfiles_version"
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
 		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload &&
@@ -3669,14 +3799,16 @@ EOF
 		load_unit tmpcleaner.service
 		[ "$unit_load" != loaded ] || status_fill_unit_env
 	fi
+	status_record systemd "$status_systemd"
 	status_conf=${status_val_TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}
 	status_conf_d=${status_val_TMPCLEANER_CONF_D:-$status_conf.d}
 	status_config=valid
 	if [ "$tmpfiles_version" -gt 0 ] && [ "$tmpfiles_version" -lt 256 ]; then
 		status_config=unchecked
-	elif ! status_run_check_config; then
+	elif ! status_check_config; then
 		status_config=invalid
 	fi
+	status_record config_path "$status_conf" config_verdict "$status_config"
 
 	if [ "$tmpfiles_version" -ge 256 ]; then
 		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup, previews, checks, --check-config and --with-sources)"
@@ -3702,6 +3834,7 @@ EOF
 		for status_entry in "${status_conf_d%/}"/*.conf; do
 			[ -f "$status_entry" ] || continue
 			status_dropins=${status_dropins:+$status_dropins }$status_entry
+			status_record config_dropin "$status_entry"
 		done
 		[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"
 		for status_entry in "${status_conf_d%/}"/*; do
@@ -3737,6 +3870,7 @@ EOF
 		fi
 	fi
 	if tmp_usage 2>/dev/null; then
+		status_record usage "$usage" block_use "$block_use" inode_use "$inode_use"
 		status_line '/tmp usage' "$usage% (blocks $block_use%, inodes $inode_use%)"
 	else
 		status_line '/tmp usage' unavailable
@@ -3746,8 +3880,10 @@ EOF
 	fi
 	if parsed_tmpfiles --cat-config > "$scratch/cat" 2>/dev/null &&
 		tmp_age_rule "$scratch/cat" report > "$scratch/tmp-age" 2>/dev/null; then
+		status_record distribution_checked 1
 		if [ -s "$scratch/tmp-age" ]; then
 			while IFS="$tab" read -r status_age status_rule; do
+				status_record distribution_age "$status_age" distribution_rule "$status_rule"
 				status_line 'distribution cleaner' "systemd-tmpfiles-clean.timer removes /tmp entries older than $status_age, kept paths included: $status_rule"
 			done < "$scratch/tmp-age"
 		else
@@ -3763,9 +3899,11 @@ EOF
 	fi
 
 	load_unit systemd-tmpfiles-clean.timer
+	status_record_unit distribution_timer
 	status_line 'distribution timer' "systemd-tmpfiles-clean.timer $unit_state"
 
 	load_unit tmpcleaner.timer
+	status_record_unit timer
 	status_hint=
 	if [ "$unit_load" = loaded ]; then
 		case "$unit_file" in
@@ -3779,30 +3917,34 @@ EOF
 				fi ;;
 		esac
 	fi
+	status_record timer_hint "${status_hint#'; '}"
 	status_line timer "tmpcleaner.timer $unit_state$status_hint"
 	if [ "$unit_load" = loaded ]; then
 		case "$unit_last" in
 			''|n/a|0) status_line 'timer last trigger' never ;;
-			*) status_line 'timer last trigger' "$unit_last" ;;
+			*) status_record timer_last "$unit_last"; status_line 'timer last trigger' "$unit_last" ;;
 		esac
 		# OnBootSec= and OnUnitActiveSec= schedule on the monotonic clock, as time since boot.
 		case "$unit_next" in
 			''|n/a|0|infinity)
 				case "$unit_next_boot" in
 					''|n/a|0|infinity) status_line 'timer next run' 'not scheduled' ;;
-					*) status_line 'timer next run' "$unit_next_boot after boot" ;;
+					*) status_record timer_next "$unit_next_boot after boot"; status_line 'timer next run' "$unit_next_boot after boot" ;;
 				esac ;;
-			*) status_line 'timer next run' "$unit_next" ;;
+			*) status_record timer_next "$unit_next"; status_line 'timer next run' "$unit_next" ;;
 		esac
 		warn_shadowed_unit tmpcleaner.timer
 		warn_need_reload tmpcleaner.timer
 	fi
 
 	load_unit tmpcleaner.service
+	status_record_unit service
 	if [ "$unit_load" != loaded ]; then
 		status_line service "tmpcleaner.service $unit_state"
 		exit "$status_exit"
 	fi
+	status_record service_fragment "$unit_fragment" service_dropins "$unit_dropins" \
+		service_environment "$unit_env" service_env_files "$unit_env_files"
 	status_line service "tmpcleaner.service from ${unit_fragment:-an unknown file}"
 	[ -z "$unit_dropins" ] || status_line 'service drop-ins' "$unit_dropins"
 	warn_shadowed_unit tmpcleaner.service
@@ -3828,6 +3970,7 @@ EOF
 		exec_path=${exec_path%%' ; argv[]='*}
 		exec_argv=${status_exec#*' ; argv[]='}
 		exec_argv=${exec_argv%%' ; ignore_errors='*}
+		status_record service_command "$exec_argv"
 		status_line 'service command' "$exec_argv"
 		if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then
 			status_line warning "the service runs $exec_path, which is missing or not executable"
@@ -3860,16 +4003,22 @@ EOF
 		status_line warning "TMPCLEANER_CLEANUP_TIMEOUT=${status_cleanup_timeout}s is not shorter than tmpcleaner.service TimeoutStartSec=$unit_timeout_start; systemd may stop the service before cleanup times out"
 	fi
 	if ! env_files_checked; then
+		status_record rehearsal_state unknown
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
 	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then
 		if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
+			status_record rehearsal_state on rehearsal_preview "$status_file_preview" \
+				rehearsal_source EnvironmentFile rehearsal_env_file "$env_file"
 			status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_file_preview in $env_file): timer runs remove nothing"
 		else
+			status_record rehearsal_state off
 			status_line rehearsal off
 		fi
 	elif [ "$status_unit_preview" = 1 ] || [ "$status_unit_preview" = summary ]; then
+		status_record rehearsal_state on rehearsal_preview "$status_unit_preview" rehearsal_source Environment
 		status_line rehearsal "on (TMPCLEANER_PREVIEW=$status_unit_preview in Environment=): timer runs remove nothing"
 	else
+		status_record rehearsal_state off
 		status_line rehearsal off
 	fi
 	case "$unit_exit_time" in
@@ -3883,14 +4032,30 @@ EOF
 	esac
 	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then
 		status_line 'last run' "failed (${unit_result:-failed}, ${status_term:-exit status ${unit_status:-unknown}})$status_when"
+		status_last_state=failed
 		status_exit=1
 	elif [ "$unit_active" = activating ]; then
 		status_line 'last run' 'running now'
+		status_last_state=running
 	elif [ -n "$status_when" ]; then
 		status_line 'last run' "succeeded (${status_term:-exit status ${unit_status:-0}})$status_when"
+		status_last_state=succeeded
 	else
 		status_line 'last run' 'none recorded'
+		status_last_state=none
 	fi
+	status_record last_state "$status_last_state"
+	case "$status_last_state" in
+		failed|succeeded)
+			status_record last_result "$unit_result" last_timestamp "${status_when#' at '}"
+			case "$unit_code" in
+				2|3)
+					status_core=0
+					[ "$unit_code" != 3 ] || status_core=1
+					status_record last_signal "$unit_status" last_core "$status_core" ;;
+				*) status_record last_exit "$unit_status" ;;
+			esac ;;
+	esac
 	exit "$status_exit"
 fi
 

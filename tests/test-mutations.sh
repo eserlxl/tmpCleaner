@@ -165,7 +165,17 @@ real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomp
 real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
-status-arg-refusal	validate_mode_args '' "$@"	validate_mode_args '--exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-arg-refusal	validate_mode_args '--json' "$@"	validate_mode_args '--json --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
+status-json-requires-status	if [ -n "$has_json" ] && [ -z "$status_json" ]; then	if false; then	rc 2, want 2 and 'tmpcleaner: --json requires --status'
+status-json-allow	validate_mode_args '--json' "$@"	validate_mode_args '' "$@"	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-report	[ -z "$status_json" ] || write_status_json || :	:	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-json-prose-guard	if [ -n "$status_json" ]; then	if [ -n "$status_json" ] || { [ -n "$env_file" ] && [ "${status_val_TMPCLEANER_SUMMARY:-}" = json ]; }; then	FAIL: --status must preserve prose when the service EnvironmentFile= sets TMPCLEANER_SUMMARY=json
+status-json-warning-collection	[ "$1" != warning ] || status_record warning "$2"	:	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
+status-json-child-warnings	records["warning", ++count["warning"]] = $0	key = ""	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
+status-json-journal-priority	JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/status-diagnostics")	JOURNAL_STREAM=	FAIL: --status --json must preserve configuration diagnostics and journal priority on stderr
+status-json-string-escapes	if (c in escapes) out = out escapes[c]	if (c in escapes) out = out c	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
+status-json-invalid-utf8	} else out = out "\\ufffd"	} else out = out c	FAIL: --status --json must collect ordered warnings and escape quotes, backslashes, control bytes and malformed UTF-8
+status-json-systemd-unavailable	if (systemd) {	if (systemd != "") {	FAIL: --status --json must report unavailable systemd and usage with exit 0 and null fields
 status-failed-run	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then	if false; then	FAIL: --status must report the schedule, a rehearsal and a shadowed command
 status-rehearsal-env-file	if ! env_files_checked; then	if [ -n "$unit_env_files" ] && [ -z "$env_file" ]; then	FAIL: --status must keep rehearsal unknown when --env-file does not match the service EnvironmentFile=
 summary-preview-real-run-guard	summary|1)	1)	FAIL: env-summary (default) must omit info lines
