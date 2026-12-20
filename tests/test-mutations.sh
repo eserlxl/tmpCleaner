@@ -604,6 +604,8 @@ status-sandbox-path-whole-component	return target == entry || substr(target, 1, 
 status-sandbox-tmp-protect-system	} else if (ps == "strict" && tmp_rw == 0) {	} else if (0 && ps == "strict" && tmp_rw == 0) {	FAIL: --status must warn when ProtectSystem=strict lacks ReadWritePaths= covering /tmp ()
 status-sandbox-tmp-readonly-paths	if (tmp_ro > tmp_rw) {	if (0 && tmp_ro > tmp_rw) {	FAIL: --status must warn when ReadOnlyPaths=/tmp covers /tmp without ReadWritePaths=
 status-sandbox-metrics-protect-system	} else if (ps_ro > mdir_rw) {	} else if (0 && ps_ro > mdir_rw) {	FAIL: --status must warn when ProtectSystem=strict blocks metrics directory (/tmp)
+status-sandbox-metrics-protect-system-tmp	if (!path_covers("/dev", mdir) &&	if (!path_covers("/tmp", mdir) && !path_covers("/dev", mdir) &&	FAIL: --status must warn when ProtectSystem=strict blocks metrics directory /tmp without ReadWritePaths=
+status-sandbox-metrics-private-tmp	if (ENVIRON["UNIT_PRIVATE_TMP"] != "" && ENVIRON["UNIT_PRIVATE_TMP"] != "no") {	if (0) {	FAIL: --status must not report PrivateTmp=yes metrics under /tmp as blocked by ProtectSystem=strict
 status-sandbox-metrics-protect-system-full	} else if (ps == "full") {	} else if (0 && ps == "full") {	FAIL: --status must warn when ProtectSystem=full blocks metrics directory under /etc
 status-sandbox-metrics-protect-system-yes	} else if (ps == "yes") {	} else if (0 && ps == "yes") {	FAIL: --status must warn when ProtectSystem=yes blocks metrics directory under /usr
 status-sandbox-metrics-readonly-paths	if (mdir_ro > mdir_rw) {	if (0 && mdir_ro > mdir_rw) {	FAIL: --status must warn when ReadOnlyPaths= blocks metrics directory

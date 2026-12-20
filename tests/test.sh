@@ -13443,10 +13443,11 @@ st_ignored=$(printf 'ignore"\\\001\011\012\033\037\177\303\251\360\237\222\251\3
 : > "$cfg/st.conf.d/$st_ignored"
 : > "$cfg/st.err"
 st_env="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/st.err")"
+st_env2='TMPCLEANER_METRICS='
 st_run
 cp "$cfg/st.err" "$cfg/st.prose-err"
 st_run --json
-st_env=
+st_env='' st_env2=''
 cc_override_warning "$st_root/keep" "$st_root/keep/cache" '<4>' > "$cfg/st.expected"
 cc_override_warning "$st_root/keep/cache" "$st_root/keep/cache" '<4>' >> "$cfg/st.expected"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||
@@ -13944,6 +13945,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	fail=1
 fi
 # ProtectSystem=strict or ReadOnlyPaths= covering /tmp without a covering ReadWritePaths= warns.
+st_env='TMPCLEANER_METRICS='
 for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub'; do
 	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_miss")"
 	st_run
@@ -13955,6 +13957,7 @@ for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub'; do
 		fail=1
 	fi
 done
+st_env=''
 for st_rw_hit in '/tmp' '/tmp/' '-/tmp' '+/tmp' ':/tmp' '-+:/tmp' '"/tmp"' '/'; do
 	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_hit")"
 	st_run
@@ -14006,6 +14009,28 @@ done
 # Effective valid TMPCLEANER_METRICS collector directory blocked by ProtectSystem=,
 # ReadOnlyPaths=, or ProtectHome= warns with exit 0; ReadWritePaths= (with modifiers
 # and C-quoting), *Directory= paths, and API filesystems satisfy coverage.
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=')"
+st_env='TMPCLEANER_METRICS=/tmp/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service ProtectSystem=strict blocks writes to metrics directory /tmp; allow the directory with ReadWritePaths='; then
+	echo 'FAIL: --status must warn when ProtectSystem=strict blocks metrics directory /tmp without ReadWritePaths='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# PrivateTmp= gives the service a writable private /tmp, so metrics there are not blocked.
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=\nPrivateTmp=yes')"
+st_env='TMPCLEANER_METRICS=/tmp/m.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: tmpcleaner.service has PrivateTmp=yes; the service cleans a private /tmp instead of the real /tmp' ||
+	grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+	echo 'FAIL: --status must not report PrivateTmp=yes metrics under /tmp as blocked by ProtectSystem=strict'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_sb_mdir=/var/lib/node_exporter/textfile_collector
 st_sb_prom=$st_sb_mdir/tmpcleaner.prom
 for st_sb_rw in '/tmp' "/tmp $st_sb_prom" '/tmp /var/lib/node_exporter/textfile'; do
