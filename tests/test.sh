@@ -553,6 +553,17 @@ fi
 # Rule validation uses --create.
 case "\$*" in
 	"--create --dry-run -"|"--create -")
+		if [ -n "\${KEEP_SHIM_REJECT_PAIR:-}" ]; then
+			exec "$(command -v gawk)" '
+				/^# export candidate$/ { candidate = 1 }
+				/\/export-new$/ { exported = 1 }
+				END {
+					if (candidate && exported) {
+						print "<3><stdin>:2: combined probe rejected" > "/dev/stderr"
+						exit 65
+					}
+				}'
+		fi
 		[ -z "\${KEEP_SHIM_ERR:-}" ] || printf '%s\n' "\$KEEP_SHIM_ERR" >&2
 		[ -z "\${KEEP_SHIM_STATUS:-}" ] || exit "\$KEEP_SHIM_STATUS"
 		if [ -n "\${KEEP_SHIM_SIGNAL:-}" ]; then
@@ -11548,7 +11559,7 @@ mkdir "$cfg/cc.conf.d"
 printf 'R %s/job - - - amM:12h\ne %s/keep - - - amM:12h\nd %s - - - amM:1h\n' "$cc_root" "$cc_root" "$cc_root" \
 	> "$cfg/cc.conf.d/10-good.conf"
 printf '%s\0' "$cc_root/job" > "$cfg/cc.in"
-# Run --check-config with ARGS and the setting in cc_env; a /proc scan, marker walk,
+# Run the config mode with ARGS and the setting in cc_env; a /proc scan, marker walk,
 # /tmp usage read, cleanup call or metrics write fails the run or leaves a file behind.
 cc_run() {
 	rm -f "$cfg/cc.proc" "$cfg/cc.clean" "$cfg/cc.prom"
@@ -11556,10 +11567,14 @@ cc_run() {
 	env TMPCLEANER_FULL_AGE=1h TMPCLEANER_METRICS="$cfg/cc.prom" \
 		FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
 		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_CONF="${cc_conf:-$cfg/cc.conf}" \
-		"${cc_env:-TMPCLEANER_LIST=}" sh "$here/tmpcleaner" --check-config "$@" < "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		"${cc_env:-TMPCLEANER_LIST=}" sh "$here/tmpcleaner" "${cc_mode:---check-config}" "$@" \
+		< "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
 }
 cc_untouched() {
-	[ ! -s "$cfg/cc.out" ] && [ ! -e "$cfg/cc.proc" ] && [ ! -e "$cfg/cc.clean" ] && [ ! -e "$cfg/cc.prom" ] &&
+	[ ! -s "$cfg/cc.out" ] && cc_no_cleanup
+}
+cc_no_cleanup() {
+	[ ! -e "$cfg/cc.proc" ] && [ ! -e "$cfg/cc.clean" ] && [ ! -e "$cfg/cc.prom" ] &&
 		! grep -q '^[{]' "$cfg/cc.err" && [ -f "$cc_root/old.txt" ] && [ -f "$cc_root/job/old.txt" ] &&
 		{ [ -z "${cc_review_copy:-}" ] ||
 			{ cmp -s "$cc_conf" "$cfg/cc.live.before" && cmp -s "$cc_review_copy" "$cfg/cc.copy.before"; }; }
@@ -11725,6 +11740,142 @@ done
 rm -rf "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cc_conf.d" "$cc_conf.new.d" "$cfg/cc-review.custom" \
 	"$cfg/cc-review.imports" "$cfg/cc-review.empty" "$cfg/cc-review.expected" "$cfg/cc.live.before" "$cfg/cc.copy.before" \
 	"$cfg/cc-review-device.conf" "$cfg/cc-review-device.conf.new"
+# Export the first spelling of each missing declaration, with only CRLF normalized.
+cc_conf=$(printf '%s/cc-export\t.conf' "$cfg")
+cc_export_shown="$cfg/cc-export?.conf"
+mkdir "$cc_conf.d"
+printf 'x %s/retained\n' "$cc_root" > "$cc_conf.d/40-keep.conf"
+printf "# export candidate\nx '%s/covered'\nx %s/cache\nx %s/modifier\n" \
+	"$cc_root" "$cc_root" "$cc_root" > "$cc_conf.pacnew"
+printf '\t"x" "%s/space name" - - - -\t\nx %s/cache/*\nx- %s/modifier\nx %s/export-new\n' \
+	"$cc_root" "$cc_root" "$cc_root" "$cc_root" > "$cfg/cc-export.expected"
+{
+	printf '# live configuration\nx \047%s/covered\047\nx %s/retained\n' "$cc_root" "$cc_root"
+	printf '\t"x" "%s/space name" - - - -\t\r\nx %s/cache/*\nx %s/cache/* - - - -\n' \
+		"$cc_root" "$cc_root" "$cc_root"
+	printf 'x- %s/modifier\nX %s/uppercase\nx %s/aged - - - amM:1h\nx %s/export-new' \
+		"$cc_root" "$cc_root" "$cc_root" "$cc_root"
+} > "$cc_conf"
+cp "$cc_conf" "$cfg/cc.live.before"
+cp "$cc_conf.pacnew" "$cfg/cc.copy.before"
+cp "$cc_conf.pacnew" "$cc_conf.new"
+cat "$cfg/cc-export.expected" >> "$cc_conf.new"
+cc_export() {
+	cc_export_suffix=$1
+	shift
+	cc_mode="--print-missing-exclusions=$cc_export_suffix" TMPCLEANER_FULL_PERCENT=1 cc_run "$@"
+}
+cc_env=TMPCLEANER_PREVIEW=summary
+cc_review_copy=$cc_conf.pacnew
+cc_export pacnew
+if [ "$cc_status" -ne 0 ] || ! cc_no_cleanup || [ -s "$cfg/cc.err" ] ||
+	! cmp -s "$cfg/cc-export.expected" "$cfg/cc.out"; then
+	echo 'FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+mv "$cfg/cc.out" "$cfg/cc-exported.conf"
+TMPCLEANER_FULL_PERCENT=1 cc_run --review-defaults=pacnew "--drop-in=50-local.conf=$cfg/cc-exported.conf"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --print-missing-exclusions output must pass review when staged as a named drop-in'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_review_copy=
+cc_env=
+cc_export new
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --print-missing-exclusions=new must succeed with empty stdout when every declaration is retained'
+	fail=1
+fi
+mv "$cc_conf.d" "$cfg/cc-export.custom"
+printf 'TMPCLEANER_CONF_D="%s"\n' "$cfg/cc-export.custom" > "$cfg/cc-export.env"
+cc_export pacnew "--env-file=$cfg/cc-export.env" "--drop-in=50-local.conf=$cfg/cc-exported.conf"
+if [ "$cc_status" -ne 0 ] || ! cc_untouched || [ -s "$cfg/cc.err" ]; then
+	echo 'FAIL: --print-missing-exclusions must compare the effective drop-ins and accept --env-file'
+	fail=1
+fi
+mv "$cfg/cc-export.custom" "$cc_conf.d"
+KEEP_SHIM_REJECT_PAIR=1 cc_export pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'combined probe rejected' "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must withhold output when the combined pending and export probe fails'
+	fail=1
+fi
+printf 'z /tmp - - - invalid-mode\n' >> "$cc_conf.new"
+cc_export new
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq 'cannot parse rule: z /tmp - - - invalid-mode' "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must reject invalid pending rules before printing'
+	fail=1
+fi
+cp "$cfg/cc.live.before" "$cc_conf"
+printf '\nx %s/bad invalid-mode\n' "$cc_root" >> "$cc_conf"
+cc_export pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fq "cannot parse rule: x $cc_root/bad invalid-mode" "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must reject invalid live rules before printing'
+	fail=1
+fi
+printf 'x\n' > "$cc_conf"
+cc_export pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fq 'tmpcleaner: cannot parse rule: x' "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must validate the live main file even with no exportable rules'
+	fail=1
+fi
+for cc_control in '\000tail\n' '\015tail\n' '\014tail\n' '\013tail\n' '\015\015\n' '\015'; do
+	printf 'x %s/valid\nx %s/bad%b' "$cc_root" "$cc_root" "$cc_control" > "$cc_conf"
+	cc_export pacnew
+	if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: $cc_export_shown:2: raw NUL, CR, FF or VT in rule" "$cfg/cc.err"; then
+		echo "FAIL: --print-missing-exclusions must reject raw controls in the live file ($cc_control)"
+		fail=1
+	fi
+done
+cp "$cfg/cc.live.before" "$cc_conf"
+TMPFILES_SHIM_VERSION='systemd 255' cc_export pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched ||
+	! grep -Fxq 'tmpcleaner: --print-missing-exclusions needs systemd-tmpfiles 256 or newer (found 255)' "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must require systemd-tmpfiles 256 before probing'
+	fail=1
+fi
+for cc_selector in '' = =default =../new; do
+	cc_mode="--print-missing-exclusions$cc_selector" cc_run
+	if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: unsupported argument: --print-missing-exclusions$cc_selector" "$cfg/cc.err"; then
+		echo "FAIL: --print-missing-exclusions must reject invalid selectors ($cc_selector)"
+		fail=1
+	fi
+done
+for cc_extra in --prefix=/tmp --exclude-prefix=/tmp --review-defaults=new --print-missing-exclusions=new; do
+	cc_export pacnew "$cc_extra"
+	if [ "$cc_status" -ne 2 ] || ! cc_untouched ||
+		! grep -Fxq "tmpcleaner: unsupported argument: $cc_extra" "$cfg/cc.err"; then
+		echo "FAIL: --print-missing-exclusions must reject unsupported trailing arguments ($cc_extra)"
+		fail=1
+	fi
+done
+if [ "$dac_enforced" = 1 ]; then
+	for cc_secret in "$cc_conf" "$cc_conf.pacnew" "$cc_conf.d/40-keep.conf"; do
+		chmod 000 "$cc_secret"
+		cc_status=0
+		dac_run env TMPCLEANER_CONF="$cc_conf" sh "$here/tmpcleaner" --print-missing-exclusions=pacnew \
+			> "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fq 'tmpcleaner: cannot read ' "$cfg/cc.err"; then
+			echo 'FAIL: --print-missing-exclusions must reject unreadable live, pending and drop-in files'
+			fail=1
+		fi
+		chmod 600 "$cc_secret"
+	done
+fi
+rm "$cc_conf"
+cc_export pacnew
+if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fxq "tmpcleaner: cannot read $cc_export_shown" "$cfg/cc.err"; then
+	echo 'FAIL: --print-missing-exclusions must reject a missing live file'
+	fail=1
+fi
+rm -rf "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cc_conf.d" "$cfg/cc-export.env" \
+	"$cfg/cc-export.expected" "$cfg/cc-exported.conf" "$cfg/cc.live.before" "$cfg/cc.copy.before"
 cc_conf=
 # Literal overrides are advisory, even if neither configured path exists yet.
 cc_override_warning() {

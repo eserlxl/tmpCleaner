@@ -90,6 +90,17 @@ review-defaults-action	return action SUBSEP f[2]	return f[2]	FAIL: --review-defa
 review-defaults-path-field	return action SUBSEP f[2]	return action SUBSEP simple_path(f[2])	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-source-mask	shown = masked(live)	shown = live	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-missing-status	review_default_exclusions || exit "$errstatus"	review_default_exclusions || :	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+export-exclusions-read-only	--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions=*) cleanup_run=1 ;;	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
+export-exclusions-selector	--print-missing-exclusions=new|--print-missing-exclusions=pacnew)	--print-missing-exclusions=*)	FAIL: --print-missing-exclusions must reject invalid selectors
+export-exclusions-args	validate_mode_args '--drop-in' "$@"	validate_mode_args '--drop-in --prefix' "$@"	FAIL: --print-missing-exclusions must reject unsupported trailing arguments
+export-exclusions-version	--print-missing-exclusions) dry_run_mode=$1 ;;	--print-missing-exclusions) dry_run_mode= ;;	FAIL: --print-missing-exclusions must require systemd-tmpfiles 256 before probing
+export-exclusions-pressure	|| [ "${1:-}" = --print-missing-exclusions ]; }; then	|| false; }; then	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
+export-exclusions-crlf	if (RT == "\n") sub(/\015$/, "", line)  # Leave a bare CR for the check below.	sub(/\015$/, "", line)	FAIL: --print-missing-exclusions must reject raw controls in the live file (\015)
+export-exclusions-controls	if (line ~ /[\000\013\014\015]/) {	if (0) {	FAIL: --print-missing-exclusions must reject raw controls in the live file
+export-exclusions-deduplicate	retained[key]++	delete retained[key]	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
+export-exclusions-staging	review_default_exclusions "$scratch/live-rules" > "$scratch/missing-exclusions" || config_check_failed	review_default_exclusions "$scratch/live-rules" > "$scratch/missing-exclusions" || :	FAIL: --print-missing-exclusions must reject raw controls in the live file
+export-exclusions-live-probe	probe_rules "$scratch/live-rules" rule 1 --dry-run || config_check_failed	probe_rules "$scratch/live-rules" rule 1 --dry-run || :	FAIL: --print-missing-exclusions must validate the live main file even with no exportable rules
+export-exclusions-combined-probe	probe_rules "$scratch/export-probe" rule 1 --dry-run || config_check_failed	probe_rules "$scratch/export-probe" rule 1 --dry-run || :	FAIL: --print-missing-exclusions must withhold output when the combined pending and export probe fails
 config-audit-r	if (action ~ /^r/) { if (check == "" || check == root) record(root, line, 0, "") }	if (action ~ /^r/) { if (check == root) record(root, line, 0, "") }	FAIL: --check-config must warn about a staged literal override (r)
 config-audit-x	if (check == "" || (under(check, root) && check != root)) {	if (under(check, root) && check != root) {	FAIL: --check-config must warn when a literal X inherits a cleanup age
 config-audit-glob-class	if (check == "" && action ~ /^[erRxX]/) {	if (check == "") {	FAIL: --check-config must warn about a staged literal override (d)
@@ -158,7 +169,7 @@ check-keep-rule-x-ancestor	if (type ~ /^X/ && p != target) {	if (0 && type ~ /^X
 check-x-ancestor-record	print i > ENVIRON["ANCESTOR_X"]	0	FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers
 check-nested-mount-precedence	'tmpcleaner: kept by an explicit --exclude-from0 entry') ;;	'tmpcleaner: kept by an explicit --exclude-from0 entry'|[0-9]*|desc-excluded*) ;;	FAIL: --check must keep nested_root precedence over configuration rules
 check-desc-excluded-counterfactual	desc-excluded*)	desc-excluded-disabled*)	FAIL: --check must not blame an earlier-sorted existing descendant --exclude-prefix when a young entry keeps the directory
-check-config-skip-df	if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then	if false; then	FAIL: --check-config must accept a valid configuration with drop-ins silently and without scans (pressure)
+check-config-skip-df	{ [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; }; then	{ [ "${1:-}" = --print-missing-exclusions ]; }; then	FAIL: --check-config must accept a valid configuration with drop-ins silently and without scans (pressure)
 pressure-block-dash-zero	[ "$block_use" != - ] || block_use=0	:	FAIL: '-' blocks and '-' inodes should count as 0 and keep the configured age
 pressure-inode-precedence	[ "$inode_use" -le "$usage" ] || usage=$inode_use	:	FAIL: pressure mode should switch to 30m for df line ' 50%   95%'
 pressure-threshold-ge	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then	if [ "$usage" -gt "$TMPCLEANER_FULL_PERCENT" ]; then	FAIL: pressure mode should switch to 30m for df line ' 90%     -'

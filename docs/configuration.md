@@ -72,16 +72,33 @@ spelling. One matching declaration covers duplicates. A finite-age rule,
 uppercase `X`, package exclusion or temporary filter cannot stand in for the
 declaration. The review does not expand paths or globs for this comparison
 or determine which rule wins at runtime. It reports each missing declaration
-by live file and line number on stderr and exits `1`. It reads the configuration
-files without merging them, running a cleanup preview or exporting a list of
-protected paths.
+by live file and line number on stderr and exits `1`.
+
+Use `tmpcleaner --print-missing-exclusions=new` or
+`tmpcleaner --print-missing-exclusions=pacnew` to export those rules into a
+staged drop-in. The export preserves the first missing line for each
+declaration, including quoting and indentation, with LF line endings.
+It validates the live file and the pending defaults with their effective
+drop-ins, then validates the pending rules and export together before writing
+stdout. Exit `0` with empty stdout means all declarations are already retained.
+The export writes only to scratch and stdout. It skips the cleanup preview,
+process scan, marker walk and `df` call.
+
+Stage the export and check it alongside the pending defaults before
+installing it in the live drop-in directory.
+
+```sh
+tmpcleaner --print-missing-exclusions=pacnew > /path/to/local-exclusions.tmp &&
+  tmpcleaner --check-config --review-defaults=pacnew \
+    --drop-in=50-local.conf=/path/to/local-exclusions.tmp
+```
 
 To validate or preview one or more staged drop-in files alongside the live main
 configuration and existing sibling drop-ins without copying them into a
 temporary directory or editing `/etc/tmpcleaner/tmpcleaner.conf.d/`, pass
-repeatable `--drop-in=[NAME=]FILE` to `--check-config` or any read-only preview
-or check mode (`--dry-run`, `--print-rules`, `--print-removable0`,
-`--suggest-exclusions`, `--check`, or `--check0`):
+repeatable `--drop-in=[NAME=]FILE` to `--check-config` or another read-only
+mode (`--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`,
+`--check`, `--check0`, or `--print-missing-exclusions=new|pacnew`):
 `--drop-in=NAME=FILE` replaces an existing `NAME` or inserts `FILE` at `NAME`'s
 `C`-locale byte-order position among the `*.conf` drop-ins (`NAME` must be a
 valid `*.conf` basename without `/` or a leading `.`), and `--drop-in=FILE`
@@ -199,7 +216,7 @@ tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
 tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 ```
 
-`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 18 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
+`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 18 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
 
 ## Environment variables
 

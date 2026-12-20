@@ -4,7 +4,7 @@ Requirements, AUR and source installs, Makefile variables, and uninstalling.
 
 ## Requirements
 
-Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1`, `TMPCLEANER_PREVIEW=summary` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports which of these the installed version supports).
+Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config`, `--print-missing-exclusions=new|pacnew` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1`, `TMPCLEANER_PREVIEW=summary` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports the backend version).
 GNU coreutils >= 8.32, GNU findutils, gawk, grep, sed, and util-linux (`flock`, `mount`, `unshare`). diffutils is optional for a source install: only the merge notice's diff output needs it.
 
 ## Install
@@ -24,7 +24,10 @@ The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/syste
 
 Before merging a `.pacnew` copy, run `tmpcleaner --check-config --review-defaults=pacnew`.
 It validates the pending defaults with the live drop-ins and points to any
-missing unaged `x` declarations in the live main file. See [Configuration](configuration.md#exclusion-rules).
+missing unaged `x` declarations in the live main file.
+Use `tmpcleaner --print-missing-exclusions=pacnew` to export those rules to a
+staging file, then review it as a drop-in before merging the new defaults.
+See [Configuration](configuration.md#exclusion-rules).
 
 You can adjust `/etc/tmpcleaner/tmpcleaner.conf` before the first preview.
 After generation succeeds, the commands append the suggested rules to
@@ -145,6 +148,8 @@ Before merging a `.new` copy, run `tmpcleaner --check-config --review-defaults=n
 If you installed with a custom `CONFDIR`, set `TMPCLEANER_CONF` to the live
 configuration path. The review checks the pending file with the live drop-ins
 and reports missing unaged `x` declarations without editing either file.
+Use `tmpcleaner --print-missing-exclusions=new` to export the missing rules to a
+staging file for [review as a drop-in](configuration.md#exclusion-rules).
 
 The installer finishes writing the new policy and its `.default` copy to temporary files in the configuration directory before renaming either into place. A timer firing during an upgrade reads either the complete previous policy or the complete new one. An interrupted copy or failed unit generation leaves the previous exclusions in place.
 

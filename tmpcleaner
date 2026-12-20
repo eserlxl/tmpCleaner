@@ -38,6 +38,7 @@ done
 cleanup_run=1
 case "${1:-}" in
 	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
+	--print-missing-exclusions=*) cleanup_run=0 ;;
 esac
 status_json=
 [ "${1:-}" != --status ] || status_json=$has_json
@@ -331,6 +332,12 @@ Options:
                    --review-defaults=new|pacnew checks a pending default
                    copy and reports missing live unaged x declarations
                    Exit 0 if valid, 1 if not, 2 for unsupported arguments
+  --print-missing-exclusions=new|pacnew
+                   Print validated, unique unaged x rules from the live main
+                   file that are missing from the pending copy and drop-ins
+                   Accepts --env-file=FILE and repeatable --drop-in=[NAME=]FILE
+                   Exit 0 on success (empty output if none are missing),
+                   1 for validation failures, 2 for unsupported arguments
   --status         Report the systemd-tmpfiles version and what it supports,
                    the --check-config verdict, /tmp usage, the distribution's
                    own /tmp age limit, and the tmpcleaner.timer,
@@ -364,15 +371,16 @@ Cleanup options (any other argument is rejected with exit 2):
                            regular file FILE without shell evaluation (also
                            accepted after --print-rules, --print-removable0,
                            --suggest-exclusions, --check, --check0,
-                           --check-config, --status; explicit environment
+                           --check-config, --print-missing-exclusions=new|pacnew,
+                           --status; explicit environment
                            variables take precedence; pairs with systemd
                            EnvironmentFile=)
   --drop-in=[NAME=]FILE    Stage a drop-in FILE alongside existing drop-ins
                            (repeatable; appends FILE, or replaces/inserts at
                            *.conf NAME in C-locale order; accepted only with
                            --dry-run, --print-rules, --print-removable0,
-                           --suggest-exclusions, --check, --check0 and
-                           --check-config)
+                           --suggest-exclusions, --check, --check0,
+                           --check-config and --print-missing-exclusions=new|pacnew)
 
 A regular .tmpcleaner-keep file in /tmp/<dir> or /tmp/<dir>/<subdir> keeps that directory
 (TMPCLEANER_MARKER_DEPTH extends this to deeper directories).
@@ -683,6 +691,11 @@ case "${1:-}" in
 			--suggest-exclusions) validate_mode_args '--exclude --exclude-from0=- --drop-in' "$@" ;;
 		esac
 		set -- "$mode" "$@" ;;
+	--print-missing-exclusions=new|--print-missing-exclusions=pacnew)
+		mode=$1; shift
+		validate_mode_args '--drop-in' "$@"
+		review_defaults=${mode#*=}
+		set -- --print-missing-exclusions "$@" ;;
 	--check)
 		errstatus=2 cr=$(printf '\r') check_one=1
 		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || check_error 'requires one absolute path under /tmp'
@@ -705,7 +718,7 @@ case "${1:-}" in
 esac
 
 # The mode that previews through systemd-tmpfiles --dry-run (--clean, or
-# --create for --check-config), which needs systemd 256; probe_backend
+# --create for configuration validation), which needs systemd 256; probe_backend
 # refuses it on an older backend.
 if [ -n "$check_one$check0" ]; then
 	dry_run_mode=$check_mode
@@ -716,6 +729,7 @@ elif [ "$cleanup_run" = 1 ] && [ "${TMPCLEANER_PREVIEW:-}" = summary ]; then
 else
 	case "${1:-}" in
 		--print-removable0|--suggest-exclusions|--check-config) dry_run_mode=$1 ;;
+		--print-missing-exclusions) dry_run_mode=$1 ;;
 	esac
 fi
 
@@ -1797,7 +1811,8 @@ tmp_usage() {
 	[ "$inode_use" -le "$usage" ] || usage=$inode_use
 }
 failure=''
-if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] && [ "${1:-}" = --check-config ]; then
+if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] &&
+	{ [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; }; then
 	# Both pressure values are valid; a configuration check never reads /tmp usage.
 	:
 elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
@@ -3417,6 +3432,8 @@ probe_without_parse_errors() {
 
 # Probe $1 with console-prefixed systemd-tmpfiles --create for rule kind $2;
 # when $3 is 1, status 73 without a parse error is an unreadable path.
+probe_rule_source=$scratch/rules-raw
+probe_rule_extra=$scratch/excl
 probe_rules() {
 	probe_in=$1 probe_kind=$2 probe_allow_73=$3; shift 3
 	probe_status=0
@@ -3427,7 +3444,7 @@ probe_rules() {
 		{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ] && probe_without_parse_errors "$scratch/probe-errors"; }; then
 		return 0
 	fi
-	report_parse_errors "$scratch/rules-raw" "$scratch/excl" "$scratch/probe-errors" "$probe_kind"
+	report_parse_errors "$probe_rule_source" "$probe_rule_extra" "$scratch/probe-errors" "$probe_kind"
 	report_backend_signal "$probe_status" "systemd-tmpfiles --create${*:+ $*}"
 	return 1
 }
@@ -4326,7 +4343,7 @@ cleanup_walk_awk='
 	}'
 
 review_default_exclusions() {
-	LIVE_CONF=$live_conf ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
+	LIVE_CONF=$live_conf EXPORT_LIVE=${1:-} ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$tmpfiles_fields_awk"'
 		function declaration(line, action, f) {
 			sub(/\015$/, "", line)
 			action = decode_action(line)
@@ -4342,10 +4359,25 @@ review_default_exclusions() {
 		END {
 			live = ENVIRON["LIVE_CONF"]
 			shown = masked(live)
+			export_live = ENVIRON["EXPORT_LIVE"]
+			if (export_live != "") printf "%s", "" > export_live
 			while ((got = (getline line < live)) > 0) {
 				lineno++
+				if (export_live != "") {
+					if (RT == "\n") sub(/\015$/, "", line)  # Leave a bare CR for the check below.
+					if (line ~ /[\000\013\014\015]/) {
+						printf "%stmpcleaner: %s:%d: raw NUL, CR, FF or VT in rule\n", ENVIRON["ERR_TAG"], shown, lineno > "/dev/stderr"
+						exit 1
+					}
+					print line > export_live
+				}
 				key = declaration(line)
 				if (key == "" || key in retained) continue
+				if (export_live != "") {
+					print line
+					retained[key]++
+					continue
+				}
 				printf "%stmpcleaner: %s:%d: unaged x declaration missing from pending configuration\n", ENVIRON["WARN_TAG"], shown, lineno > "/dev/stderr"
 				missing = 1
 			}
@@ -4353,6 +4385,7 @@ review_default_exclusions() {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot read " shown > "/dev/stderr"
 				exit 1
 			}
+			if (export_live != "" && (close(export_live) != 0 || fflush() != 0)) exit 1
 			if (missing) exit 1
 		}
 	' "$scratch/review-rules"
@@ -4363,7 +4396,7 @@ review_default_exclusions() {
 # and the syntax of every rule. The scratch directory and explicit exclusions
 # stand in for the protected set, so neither the in-use scan nor the marker
 # walk runs, and nothing is previewed, removed or recorded in metrics.
-if [ "${1:-}" = --check-config ]; then
+if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; then
 	config_check_failed() {
 		echo "${err_tag}tmpcleaner: configuration check failed" >&2
 		exit "$errstatus"
@@ -4381,6 +4414,20 @@ if [ "${1:-}" = --check-config ]; then
 	if ! probe_rules "$scratch/config-probe" rule 1 --dry-run; then
 		echo "${err_tag}tmpcleaner: a rule failed to parse" >&2
 		config_check_failed
+	fi
+	if [ "$1" = --print-missing-exclusions ]; then
+		# Validate the same live snapshot used for comparison, including rules
+		# that are already retained or cannot be exported.
+		review_default_exclusions "$scratch/live-rules" > "$scratch/missing-exclusions" || config_check_failed
+		probe_rule_source=$scratch/live-rules probe_rule_extra=/dev/null \
+			probe_rules "$scratch/live-rules" rule 1 --dry-run || config_check_failed
+		if [ -s "$scratch/missing-exclusions" ]; then
+			cat -- "$scratch/review-rules" "$scratch/missing-exclusions" > "$scratch/export-probe" || config_check_failed
+			probe_rule_source=$scratch/export-probe probe_rule_extra=/dev/null \
+				probe_rules "$scratch/export-probe" rule 1 --dry-run || config_check_failed
+			cat -- "$scratch/missing-exclusions" || config_check_failed
+		fi
+		exit 0
 	fi
 	# Only configured exclusions can warrant advice. Only retained rules can
 	# start cleanup, and a child boundary cannot stop an independent root.

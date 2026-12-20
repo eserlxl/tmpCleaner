@@ -37,6 +37,7 @@ expect 0 'Cleanup options' --help
 expect 0 '(exit 1, or 2 with --check/--check0)' --help
 expect 0 "owned by that process's" --help
 expect 0 '--check-config   Validate the configuration' --help
+expect 0 '--print-missing-exclusions=new|pacnew' --help
 expect 0 '--drop-in=[NAME=]FILE' --help
 expect 0 '--env-file=FILE' --help
 expect 0 'EnvironmentFile=' --help
@@ -130,6 +131,14 @@ expect 1 'invalid TMPCLEANER_CLEANUP_TIMEOUT: 0' --check-config TMPCLEANER_CONF=
 expect 1 'invalid TMPCLEANER_CLEANUP_TIMEOUT: 1s' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_CLEANUP_TIMEOUT=1s
 expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_METRICS=relative.prom
 expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_METRICS="$home/metrics.txt"
+# Export mode accepts staged inputs but requires a pending copy before probing.
+printf 'x /tmp/keep\n' > "$home/live.conf"
+printf 'TMPCLEANER_CONF=%s/live.conf\n' "$home" > "$home/export.env"
+extra_arg="--env-file=$home/export.env"
+expect 1 "no pending default copy: $home/live.conf.pacnew" --print-missing-exclusions=pacnew
+extra_arg="--drop-in=50-missing.conf=$home/missing.conf"
+expect 1 "--drop-in requires a readable regular file: $home/missing.conf" --print-missing-exclusions=new
+extra_arg=
 # --print-expired-markers0 refuses extra arguments, a missing file and invalid settings before any scan.
 extra_arg=--dry-run
 expect 2 'tmpcleaner: --print-expired-markers0 accepts no other arguments' --print-expired-markers0 TMPCLEANER_CONF="$here/tmpcleaner.conf"
