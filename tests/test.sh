@@ -12477,10 +12477,14 @@ chmod +x "$cfg/st-bin/systemctl" "$cfg/st-bin/tmpcleaner" "$cfg/st-units/other-t
 printf 'LoadState=loaded\nUnitFileState=static\nActiveState=active\nSubState=waiting\n' \
 	> "$cfg/st-units/systemd-tmpfiles-clean.timer"
 # Write a freshly installed, never started timer and service running $1, with
-# extra service property lines $2 and optional extra timer property lines $3.
+# extra service property lines $2, extra timer property lines $3, and timer
+# Unit= when $4 is supplied.
 st_units() {
 	printf 'LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nSubState=dead\nFragmentPath=%s/st-units/tmpcleaner.timer\nLastTriggerUSec=n/a\nNextElapseUSecRealtime=\nNextElapseUSecMonotonic=infinity\n%s\n' \
 		"$cfg" "${3:-}" > "$cfg/st-units/tmpcleaner.timer"
+	if [ "$#" -ge 4 ]; then
+		printf 'Unit=%s\n' "$4" >> "$cfg/st-units/tmpcleaner.timer"
+	fi
 	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart={ path=%s ; argv[]=%s ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
 		"$cfg" "$1" "$1" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
@@ -12507,6 +12511,10 @@ st_run() {
 			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
 			sh "$here/tmpcleaner" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
 	fi
+	st_show_count=0
+	if [ -f "$cfg/st.log" ]; then
+		st_show_count=$(grep -c '^show --property=' "$cfg/st.log") || :
+	fi
 }
 st_untouched() {
 	[ ! -e "$cfg/st.proc" ] && [ ! -e "$cfg/st.clean" ] && [ ! -e "$cfg/st.prom" ] &&
@@ -12523,7 +12531,7 @@ st_env='' st_env2='' st_stdout='' st_caller_env=1 st_unit_dirs=''
 st_units "$cfg/st-bin/tmpcleaner"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	[ "$(grep -c '^show --property=' "$cfg/st.log")" -ne 3 ] ||
+	[ "$st_show_count" -ne 3 ] ||
 	! grep -Eq '^show --property=.*FragmentPath.* tmpcleaner\.timer$' "$cfg/st.log" ||
 	! grep -Eq '^show --property=.*PrivateTmp.* tmpcleaner\.service$' "$cfg/st.log" ||
 	! st_has 'backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)' \
@@ -12550,6 +12558,7 @@ st_installed_warnings=$(LC_ALL=C gawk '
 		sep = ","
 	}
 ' "$cfg/st.out")
+cp "$cfg/st.out" "$cfg/st.prose"
 st_run --json
 cat > "$cfg/st.expected" <<EOF
 {"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":null,"active_state":"inactive","sub_state":null,"fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[$st_installed_warnings]}
@@ -12560,6 +12569,85 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+
+# Read the target and aliases in the existing queries, even when neither
+# property is present in the response.
+if ! grep -Eq '^show --property=([^ ]*,)?Unit(,[^ ]*)? -- tmpcleaner\.timer$' "$cfg/st.log" ||
+	! grep -Eq '^show --property=([^ ]*,)?Names(,[^ ]*)? -- tmpcleaner\.service$' "$cfg/st.log"; then
+	echo 'FAIL: --status must query Unit for tmpcleaner.timer and Names for tmpcleaner.service'
+	fail=1
+fi
+
+for st_target in tmpcleaner.service cleaner-alias.service '' unknown n/a; do
+	st_names=
+	if [ "$st_target" = cleaner-alias.service ]; then
+		st_names='Names=tmpcleaner.service cleaner-alias.service second-alias.service'
+	fi
+	st_units "$cfg/st-bin/tmpcleaner" "$st_names" '' "$st_target"
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! cmp -s "$cfg/st.prose" "$cfg/st.out"; then
+		echo "FAIL: --status must preserve prose for the expected timer target, an alias or an unavailable target ($st_target)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_run --json
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
+		echo "FAIL: --status --json must preserve the record for the expected timer target, an alias or an unavailable target ($st_target)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+
+st_target_warning='tmpcleaner.timer targets other.service (expected tmpcleaner.service)'
+st_target_service=$(printf 'Names=tmpcleaner.service prefix-other.service\nExecMainExitTimestamp=Tue 2026-12-15 20:30:01 UTC')
+for st_timer_state in enabled:active disabled:inactive enabled:inactive disabled:active; do
+	st_ufs=${st_timer_state%:*}
+	st_active=${st_timer_state#*:}
+	case "$st_active" in
+		active) st_sub=waiting; st_next='5h 15min' ;;
+		inactive) st_sub=dead; st_next=infinity ;;
+	esac
+	st_units "$cfg/st-bin/tmpcleaner" "$st_target_service" \
+		"$(printf 'UnitFileState=%s\nActiveState=%s\nSubState=%s\nNextElapseUSecMonotonic=%s' \
+			"$st_ufs" "$st_active" "$st_sub" "$st_next")" other.service
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$st_show_count" -ne 3 ] ||
+		! st_has "warning: $st_target_warning" \
+			'last run: succeeded (exit status 0) at Tue 2026-12-15 20:30:01 UTC'; then
+		echo "FAIL: --status must warn about a different timer target with exit 0 ($st_timer_state)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	if ! st_has "timer: tmpcleaner.timer $st_ufs, $st_active ($st_sub)"; then
+		echo "FAIL: --status must omit the hint for a timer targeting a different unit ($st_timer_state)"
+		sed 's/^/  /' "$cfg/st.out"
+		fail=1
+	fi
+	st_run --json
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		[ "$st_show_count" -ne 3 ] ||
+		! grep -Fq "\"warnings\":[\"$st_target_warning\"${st_installed_warnings:+,$st_installed_warnings}]}" "$cfg/st.out" ||
+		! grep -Fq '"hint":null' "$cfg/st.out"; then
+		echo "FAIL: --status --json must collect the timer target warning and omit the hint with exit 0 ($st_timer_state)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+
+st_units "$cfg/st-bin/tmpcleaner" '' 'LoadState=not-found' other.service
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'timer: tmpcleaner.timer not installed' ||
+	grep -Fxq "warning: $st_target_warning" "$cfg/st.out"; then
+	echo 'FAIL: --status must ignore the target when the timer is not loaded'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner"
+
 st_write_error='tmpcleaner: cannot write the --status --json report'
 printf '%s\n' "$st_write_error" > "$cfg/st.expected"
 st_scratch=$(mktemp -d "$cfg/st-scratch.XXXXXX")

@@ -516,6 +516,12 @@ check-multi-driver-subset-retained	elif [ "$retained_count" -gt 1 ]; then	elif f
 config-fingerprint-stat-deref	LC_ALL=C stat -L --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	LC_ALL=C stat --printf '%d:%i:%s:%y:%z:%n\0' -- "$@" 2>/dev/null	FAIL: real run must refuse cleanup when configuration changes during preparation (edit-link-dropin)
 config-fingerprint-conf-d-dir	set -- "$@" "$conf_d"	:	FAIL: real run must refuse cleanup when configuration changes during preparation (remove-confd-env)
 status-timer-need-reload	warn_need_reload tmpcleaner.timer	:	FAIL: --status must warn with exit 0 when tmpcleaner.timer has NeedDaemonReload=yes
+status-timer-target-loaded	loaded:*)	*)	FAIL: --status must ignore the target when the timer is not loaded
+status-timer-target-known	loaded:|loaded:n/a|loaded:unknown) ;;	loaded:) ;;	FAIL: --status must preserve prose for the expected timer target, an alias or an unavailable target (unknown)
+status-timer-target-aliases	case " tmpcleaner.service $status_service_names " in	case " tmpcleaner.service " in	FAIL: --status must preserve prose for the expected timer target, an alias or an unavailable target (cleaner-alias.service)
+status-timer-target-exact	*" $unit_target "*)	*"$unit_target"*)	FAIL: --status must warn about a different timer target with exit 0 (enabled:active)
+status-timer-target-hint	if [ "$unit_load" = loaded ] && [ -z "$status_timer_target" ]; then	if [ "$unit_load" = loaded ]; then	FAIL: --status must omit the hint for a timer targeting a different unit (disabled:inactive)
+status-timer-target-warning	if [ -n "$status_timer_target" ]; then	if false; then	FAIL: --status --json must collect the timer target warning and omit the hint with exit 0 (enabled:active)
 status-service-need-reload	warn_need_reload tmpcleaner.service	:	FAIL: --status must warn with exit 0 when tmpcleaner.service has NeedDaemonReload=yes
 status-sandbox-path-modifier-colon	sub(/^[-+:]+/, "", p)	sub(/^[-+]+/, "", p)	FAIL: --status must accept ReadWritePaths=:/tmp as covering /tmp under ProtectSystem=strict
 status-sandbox-path-modifier-minus	sub(/^[-+:]+/, "", p)	sub(/^[+:]+/, "", p)	FAIL: --status must accept ReadWritePaths=-/tmp as covering /tmp under ProtectSystem=strict

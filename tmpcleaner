@@ -3446,6 +3446,7 @@ EOF
 	# its state in unit_state. Multi-valued properties keep one value per line.
 	load_unit() {
 		unit_load='' unit_file='' unit_active='' unit_sub='' unit_last='' unit_next='' unit_next_boot=''
+		unit_target='' unit_names=''
 		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files='' unit_env_paths=''
 		unit_private_tmp='' unit_need_reload='' unit_protect_system='' unit_rw_paths='' unit_ro_paths=''
 		unit_protect_home='' unit_user='' unit_dynamic_user=''
@@ -3455,6 +3456,8 @@ EOF
 			unit_value=${unit_line#*=}
 			case "$unit_line" in
 				LoadState=*) unit_load=$unit_value ;;
+				Unit=*) unit_target=$unit_value ;;
+				Names=*) unit_names=$unit_value ;;
 				UnitFileState=*) unit_file=$unit_value ;;
 				ActiveState=*) unit_active=$unit_value ;;
 				SubState=*) unit_sub=$unit_value ;;
@@ -3805,10 +3808,11 @@ EOF
 	[ "$tmpfiles_version" -le 0 ] || status_record version "$tmpfiles_version"
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
-		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload &&
-		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory; then
+		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload,Unit &&
+		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
 		status_systemd=1
 		load_unit tmpcleaner.service
+		status_service_names=$unit_names
 		[ "$unit_load" != loaded ] || status_fill_unit_env
 	fi
 	status_record systemd "$status_systemd"
@@ -3916,8 +3920,17 @@ EOF
 
 	load_unit tmpcleaner.timer
 	status_record_unit timer
+	status_timer_target=
+	case "$unit_load:$unit_target" in
+		loaded:|loaded:n/a|loaded:unknown) ;;
+		loaded:*)
+			case " tmpcleaner.service $status_service_names " in
+				*" $unit_target "*) ;;
+				*) status_timer_target=$unit_target ;;
+			esac ;;
+	esac
 	status_hint=
-	if [ "$unit_load" = loaded ]; then
+	if [ "$unit_load" = loaded ] && [ -z "$status_timer_target" ]; then
 		case "$unit_file" in
 			enabled|enabled-runtime|linked|linked-runtime|static|generated|transient)
 				[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer' ;;
@@ -3947,6 +3960,9 @@ EOF
 		esac
 		warn_shadowed_unit tmpcleaner.timer
 		warn_need_reload tmpcleaner.timer
+	fi
+	if [ -n "$status_timer_target" ]; then
+		status_line warning "tmpcleaner.timer targets $status_timer_target (expected tmpcleaner.service)"
 	fi
 
 	load_unit tmpcleaner.service

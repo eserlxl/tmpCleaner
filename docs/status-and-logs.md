@@ -30,8 +30,15 @@ whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it
 rehearsing, and how its last run ended (distinguishing exit statuses from
 signal kills and core dumps). It exits
 `1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
-[CLI reference](cli-reference.md) for every line. The timer schedule and run
-history come from systemd itself:
+[CLI reference](cli-reference.md) for every line.
+
+The report compares a loaded `tmpcleaner.timer`'s `Unit=` with
+`tmpcleaner.service` and its reported aliases. A confirmed mismatch adds an
+advisory naming the target and suppresses start and enable hints. A missing,
+empty or unknown `Unit=` property leaves the usual report intact. The advisory
+preserves the exit status and also appears in the JSON `warnings` array.
+
+The timer schedule and run history come from systemd itself:
 
 ```sh
 systemctl list-timers tmpcleaner.timer
