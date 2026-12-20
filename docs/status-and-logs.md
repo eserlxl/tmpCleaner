@@ -43,13 +43,18 @@ journalctl -p warning -u tmpcleaner.service
 
 Run `tmpcleaner --status --json` for automated installation and timer checks.
 Add `--env-file=FILE` when the service reads an `EnvironmentFile=`.
-The command writes one JSON object on one stdout line. When the report is
-written successfully, the command uses the same exit status as prose. The
-`exit_status` field reports `0` for ready, `1` for a failed configuration check,
-failed last service run, or setup failure, and `2` for unsupported arguments.
-Fields can be unknown when the command exits before probing. If formatting or
-writing the report fails, the command prints a diagnostic to stderr and exits
-1 after a successful probe. An existing nonzero exit status takes precedence.
+When the report is written successfully, the command writes one JSON object on
+one stdout line and uses the same exit status as prose. The `exit_status` field
+reports `0` for ready, `1` for a failed configuration check, failed last service
+run, or setup failure, and `2` for unsupported arguments. Early setup failures
+such as an unreadable or malformed `--env-file` or a scratch directory that
+cannot be created exit `1`. Usage errors exit `2`. In both cases, prose leaves
+stdout empty and `--json` still emits a record if it can write the report.
+Both formats print the error diagnostic to stderr. Unprobed values remain
+unknown. For example, `systemd_available` and the unit objects are `null`.
+If formatting or writing the report fails, the command prints a diagnostic
+to stderr and changes an otherwise successful exit status to `1`.
+An existing nonzero exit status takes precedence.
 `TMPCLEANER_SUMMARY=json` applies to cleanup and previews. Interactive status
 uses prose unless `--json` is passed.
 
