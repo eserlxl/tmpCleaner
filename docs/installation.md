@@ -5,6 +5,7 @@ Requirements, AUR and source installs, Makefile variables, and uninstalling.
 ## Requirements
 
 Linux with systemd (`systemd-tmpfiles`: systemd >= 249 for the service, >= 256 for `--check-config`, `--print-missing-exclusions=new|pacnew` and the previews: `--dry-run` (also run by `TMPCLEANER_PREVIEW=1`, `TMPCLEANER_PREVIEW=summary` and `make preview`), `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions`; >= 255 for `--with-sources`; `tmpcleaner --status` reports the backend version).
+`--status --max-run-age=DURATION` requires systemd >= 251 for `systemctl --timestamp=unix`.
 GNU coreutils >= 8.32, GNU findutils, gawk, grep, sed, and util-linux (`flock`, `mount`, `unshare`). diffutils is optional for a source install: only the merge notice's diff output needs it.
 
 ## Install

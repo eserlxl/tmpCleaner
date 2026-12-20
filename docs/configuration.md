@@ -228,9 +228,9 @@ tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN`: Set to `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
-- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
-- `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; previews, `--check`/`--check0`, `--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
-- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100; empty or invalid stops the run like `TMPCLEANER_AGE=`); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs (`--check-config` skips `df`; `--status` reports `unavailable` instead).
+- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; previews, `--check`/`--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100; empty or invalid stops the run like `TMPCLEANER_AGE=`); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs. `--check-config` and `--print-missing-exclusions=new|pacnew` skip `df`. `--status` reports `unavailable` on a `df` error.
 - `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT` (empty or invalid stops the run like `TMPCLEANER_AGE=`).
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).
 - `TMPCLEANER_TOP`: Set to `bytes` to rank the `--dry-run`, `TMPCLEANER_LIST=top`, and `--suggest-exclusions` breakdowns by summed apparent bytes and show each group's byte total (unset, empty or `entries`: rank by entry count; any other value stops before cleaning).
@@ -570,9 +570,10 @@ With `TMPCLEANER_SUMMARY=json`, the run and preview records carry the same
 decision as `"pressure_active":true` or `false`.
 
 If `df` fails or its output cannot be parsed in pressure mode, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
-mode that uses `/tmp` usage for pressure-age selection, and nothing is removed. `-h`/`--help` and
-`--check-config` never run `df`; `--check-config` only validates both pressure
-variables. `--status` reads `/tmp` usage with `df` to report `/tmp usage: ...`,
+mode that uses `/tmp` usage for pressure-age selection, and nothing is removed.
+`-h`/`--help`, `--check-config` and `--print-missing-exclusions=new|pacnew` skip
+`df`. Both `--check-config` and `--print-missing-exclusions=new|pacnew` validate
+the pressure variables. `--status` reads `/tmp` usage with `df` to report `/tmp usage: ...`,
 prints `/tmp usage: unavailable` without aborting if `df` fails or its output
 cannot be parsed, and validates both pressure variables via `--check-config`.
 

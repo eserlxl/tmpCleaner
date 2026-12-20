@@ -47,9 +47,10 @@ exits `1` and appears in the usual report or diagnostics.
 
 Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling
-delays. The check asks systemd for the service completion timestamp in Unix
-seconds and compares it with the current time. A successful completion exactly
-at the limit passes. A stale or failed run, an absent successful completion,
+delays. The check requires systemd >= 251. It uses `systemctl --timestamp=unix`
+to read the service completion timestamp in Unix seconds and compares it with
+the current time. A successful completion exactly at the limit passes. A stale
+or failed run, an absent successful completion,
 unavailable systemd, an unloaded service, or a missing, invalid, or future
 timestamp produces a warning with the cause and limit and exits `1`.
 The check also works with `--require-ready` and `--env-file=FILE`.
@@ -234,9 +235,10 @@ escalation) and `failure="backend"` while still running post-cleanup
 accounting and emitting the completion record and Prometheus metrics. Preview, check and status modes emit no completion record,
 including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
 `TMPCLEANER_PREVIEW=summary` runs emit a
-[preview record](#preview-records) instead; `--check`, `--check0`,
-`--check-config`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
+[preview record](#preview-records) instead. `--check`, `--check0`,
+`--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`,
+`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`,
+`--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
 record in response to `TMPCLEANER_SUMMARY=json`.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
@@ -280,8 +282,9 @@ for the Prometheus `node_exporter` textfile collector. Preview, check and status
 (`--dry-run`, including `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary`,
 `--print-rules`, `--print-in-use0`, `--print-holders0`,
 `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`, `--check0`,
-`--check-config`, `--status`, `--suggest-exclusions`) never touch the file, and a write
-failure logs one line to stderr without changing the run's exit status.
+`--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`,
+`--suggest-exclusions`) never touch the file. A write failure logs one line to
+stderr without changing the run's exit status.
 
 Publication serializes concurrent runs on a persistent sibling `<name>.lck`
 directory in the textfile collector directory (for example `tmpcleaner.lck`
