@@ -13056,20 +13056,24 @@ printf 'LoadState=loaded\nUnitFileState=static\nActiveState=active\nSubState=wai
 	> "$cfg/st-units/systemd-tmpfiles-clean.timer"
 # Write a freshly installed, never started timer and service running $1, with
 # extra service property lines $2, extra timer property lines $3, and timer
-# Unit= when $4 is supplied. An empty $1 omits the command.
+# Unit= when $4 is supplied. An empty $1 omits the command. $5 replaces the argv of
+# $1, which is $1 alone by default, and $6 is the argv of a second ExecStart= command.
 st_units() {
 	printf 'LoadState=loaded\nUnitFileState=disabled\nActiveState=inactive\nSubState=dead\nFragmentPath=%s/st-units/tmpcleaner.timer\nLastTriggerUSec=n/a\nNextElapseUSecRealtime=\nNextElapseUSecMonotonic=infinity\n%s\n' \
 		"$cfg" "${3:-}" > "$cfg/st-units/tmpcleaner.timer"
 	if [ "$#" -ge 4 ]; then
 		printf 'Unit=%s\n' "$4" >> "$cfg/st-units/tmpcleaner.timer"
 	fi
-	st_exec=
-	[ -z "$1" ] || st_exec="{ path=$1 ; argv[]=$1 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+	st_exec='' st_exec_end=' ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }'
+	[ -z "$1" ] || st_exec="{ path=$1 ; argv[]=${5:-$1}$st_exec_end"
+	[ -z "${6:-}" ] || st_exec="$st_exec
+ExecStart={ path=${6%% *} ; argv[]=$6$st_exec_end"
 	printf 'LoadState=loaded\nUnitFileState=static\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart=%s\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
 		"$cfg" "$st_exec" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
 # Run --status with ARGS and the settings in st_env, st_env2 and st_stdout; a /proc scan, marker
 # walk, cleanup call, metrics write or non-show systemctl call leaves a trace.
+# st_script names a script to run instead of the tree's tmpcleaner.
 # Set st_caller_env=0 to omit the default caller TMPCLEANER_* variables so service
 # Environment= values can be tested without caller overrides.
 st_run() {
@@ -13082,14 +13086,14 @@ st_run() {
 			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
 			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
 			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
-			sh "$here/tmpcleaner" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
+			sh "${st_script:-$here/tmpcleaner}" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
 	else
 		env PATH="$cfg/st-bin:$PATH" SYSTEMCTL_SHIM_LOG="$cfg/st.log" SYSTEMCTL_SHIM_UNITS="$cfg/st-units" \
 			SYSTEMD_UNIT_PATH="${st_unit_dirs:-$cfg/st-units}" \
 			FIND_SHIM_PROC_LOG="$cfg/st.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp \
 			CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/st.clean" CAT_SHIM_OUT="$cfg/st.cat" DF_SHIM_OUT="$cfg/st.df" \
 			TMPFILES_SHIM_VERSION='systemd 257' "${st_env:-ST_UNUSED=1}" "${st_env2:-ST_UNUSED=1}" \
-			sh "$here/tmpcleaner" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
+			sh "${st_script:-$here/tmpcleaner}" --status "$@" < /dev/null > "${st_stdout:-$cfg/st.out}" 2> "$cfg/st.err" || st_status=$?
 	fi
 	st_show_count=0
 	if [ -f "$cfg/st.log" ]; then
@@ -13107,7 +13111,7 @@ st_has() {
 		grep -Fxq -- "$st_want" "$cfg/st.out" || return 1
 	done
 }
-st_env='' st_env2='' st_stdout='' st_caller_env=1 st_unit_dirs=''
+st_env='' st_env2='' st_stdout='' st_caller_env=1 st_unit_dirs='' st_script=''
 st_units "$cfg/st-bin/tmpcleaner"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -15262,20 +15266,80 @@ st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	[ "$(grep -Fc 'service command:' "$cfg/st.out")" -ne 2 ] ||
 	! st_has "service command: $cfg/st-bin/tmpcleaner" \
-		"service command: $cfg/st-units/other-tmpcleaner --check-config" \
-		"warning: tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner"; then
+		"service command: $cfg/st-units/other-tmpcleaner --check-config"; then
 	echo 'FAIL: --status must report and check every ExecStart= command when multiple ExecStart= lines are present'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
 st_run --json
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	! grep -Fq "\"commands\":[\"$cfg/st-bin/tmpcleaner\",\"$cfg/st-units/other-tmpcleaner --check-config\"],\"environment\":null," "$cfg/st.out" ||
-	! grep -Fq "\"tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner\"" "$cfg/st.out"; then
+	! grep -Fq "\"commands\":[\"$cfg/st-bin/tmpcleaner\",\"$cfg/st-units/other-tmpcleaner --check-config\"],\"environment\":null," "$cfg/st.out"; then
 	echo 'FAIL: --status --json must list every ExecStart= command in order in service.commands'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# An ExecStart= that wraps the PATH copy or accompanies it runs that copy, so it is no
+# shadowed command. A script copy with fixture paths for the two installed copies keeps
+# these cases independent of the copies installed on the test host.
+st_copies=$cfg/st-copies
+mkdir "$st_copies" "$st_copies/local" "$st_copies/pkg" "$st_copies/lock" "$st_copies/dir" "$st_copies/dir/tmpcleaner"
+sed "s|in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do|in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do|" \
+	"$here/tmpcleaner" > "$st_copies/script"
+if [ "$(grep -Fc "in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do" "$st_copies/script")" -ne 1 ]; then
+	echo 'FAIL: the --status fixture must replace the installed copy paths exactly once'
+	fail=1
+fi
+for st_copy in flock true; do
+	printf '#!/bin/sh\nexit 0\n' > "$st_copies/$st_copy"
+	chmod +x "$st_copies/$st_copy"
+done
+: > "$st_copies/lock/tmpcleaner"
+st_wrap="$st_copies/flock -n $st_copies/lock/tmpcleaner env -C $st_copies/dir/tmpcleaner"
+st_script=$st_copies/script
+# Expect the ExecStart= commands $2 and the warnings $3 as JSON array members (case $1).
+st_exec_check() {
+	st_run --json
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! grep -Fq "\"commands\":[$2],\"environment\":null," "$cfg/st.out" ||
+		! grep -Fq "\"warnings\":[$3]}" "$cfg/st.out"; then
+		echo "FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it ($1)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+}
+st_units "$st_copies/flock" '' "$st_live_timer" tmpcleaner.service "$st_wrap $cfg/st-bin/tmpcleaner --quiet"
+st_exec_check wrapper "\"$st_wrap $cfg/st-bin/tmpcleaner --quiet\"" ''
+st_ready_check exec-wrapper 0 0 "service command: $st_wrap $cfg/st-bin/tmpcleaner --quiet"
+st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" tmpcleaner.service '' "$st_copies/true --after"
+st_exec_check second-command "\"$cfg/st-bin/tmpcleaner\",\"$st_copies/true --after\"" ''
+st_ready_check exec-second-command 0 0 "service command: $st_copies/true --after"
+st_units "$st_copies/true" '' "$st_live_timer" tmpcleaner.service '' "$cfg/st-bin/tmpcleaner"
+st_exec_check first-command "\"$st_copies/true\",\"$cfg/st-bin/tmpcleaner\"" ''
+st_ready_check exec-first-command 0 0 "service command: $st_copies/true"
+# Without a command there is no copy to compare, and a copy with another name is named as
+# the first program.
+st_units '' '' "$st_live_timer" tmpcleaner.service
+st_exec_check no-command '' ''
+st_units "$cfg/st-units/other-tmpcleaner" '' "$st_live_timer" tmpcleaner.service '' "$st_copies/true"
+st_exec_check renamed-copy "\"$cfg/st-units/other-tmpcleaner\",\"$st_copies/true\"" \
+	"\"tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $cfg/st-units/other-tmpcleaner\""
+# A service that runs another copy keeps one warning per copy it does not run, naming the
+# copy it does run rather than the wrapper, its arguments or the other command.
+for st_copy in local pkg; do
+	printf '#!/bin/sh\nexit 0\n' > "$st_copies/$st_copy/tmpcleaner"
+	chmod +x "$st_copies/$st_copy/tmpcleaner"
+done
+st_other_warnings="\"tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $st_copies/local/tmpcleaner\",\"another tmpcleaner is installed at $st_copies/pkg/tmpcleaner; the service runs $st_copies/local/tmpcleaner\""
+st_units "$st_copies/local/tmpcleaner" '' "$st_live_timer" tmpcleaner.service
+st_exec_check other-copy "\"$st_copies/local/tmpcleaner\"" "$st_other_warnings"
+st_ready_check exec-other-copy 1 0 "warning: tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $st_copies/local/tmpcleaner"
+st_units "$st_copies/true" '' "$st_live_timer" tmpcleaner.service '' "$st_wrap $st_copies/local/tmpcleaner"
+st_exec_check wrapped-other-copy "\"$st_copies/true\",\"$st_wrap $st_copies/local/tmpcleaner\"" "$st_other_warnings"
+st_units "$st_copies/local/tmpcleaner" '' "$st_live_timer" tmpcleaner.service '' "$st_copies/pkg/tmpcleaner"
+st_exec_check two-other-copies "\"$st_copies/local/tmpcleaner\",\"$st_copies/pkg/tmpcleaner\"" \
+	"\"tmpcleaner on PATH is $cfg/st-bin/tmpcleaner, but the service runs $st_copies/local/tmpcleaner\""
+st_script=''
+rm -r -- "$st_copies"
 # A trailing colon in SYSTEMD_UNIT_PATH still checks the configured unit directories before defaults.
 st_unit_dirs="$cfg/st-shadow/etc:$cfg/st-shadow/usr-lib:"
 st_units "$cfg/st-bin/tmpcleaner" \

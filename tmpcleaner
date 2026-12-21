@@ -3516,6 +3516,16 @@ if [ "${1:-}" = --status ]; then
 		same_file_first=$resolved_path
 		resolve_path -e -- "$2" && [ "$resolved_path" = "$same_file_first" ]
 	}
+	# Succeed when a service command is the tmpcleaner copy $1 or names it as an
+	# absolute argument, as a flock or nice wrapper does.
+	service_runs() {
+		while IFS= read -r exec_file; do
+			! same_file "$1" "$exec_file" || return 0
+		done <<EOF
+$exec_files
+EOF
+		return 1
+	}
 	# Succeed when every service EnvironmentFile= entry matches --env-file.
 	env_files_checked() {
 		[ -n "$unit_env_files" ] || return 0
@@ -4147,6 +4157,9 @@ EOF
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
 	case "$path_copy" in /*) ;; *) path_copy= ;; esac
+	# exec_files collects every program and absolute argument, one per line. The copy
+	# warnings name the first tmpcleaner among them, or else the first program.
+	exec_files='' exec_first='' exec_copy=''
 	while IFS= read -r status_exec; do
 		case "$status_exec" in *'path='*' ; argv[]='*) ;; *) continue ;; esac
 		exec_path=${status_exec#*path=}
@@ -4158,19 +4171,38 @@ EOF
 		if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then
 			status_line warning "the service runs $exec_path, which is missing or not executable"
 		fi
-		if [ -n "$path_copy" ] && ! same_file "$path_copy" "$exec_path"; then
-			status_line warning "tmpcleaner on PATH is $path_copy, but the service runs $exec_path"
-		fi
-		# A source install in /usr/local/bin and a package in /usr/bin shadow each other.
-		for status_copy in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do
-			if [ -f "$status_copy" ] && ! same_file "$status_copy" "$exec_path" &&
-				{ [ -z "$path_copy" ] || ! same_file "$status_copy" "$path_copy"; }; then
-				status_line warning "another tmpcleaner is installed at $status_copy; the service runs $exec_path"
-			fi
+		exec_files=$exec_files$exec_path$nl
+		[ -n "$exec_first" ] || exec_first=$exec_path
+		exec_words="$exec_argv "
+		while [ -n "$exec_words" ]; do
+			exec_word=${exec_words%% *}
+			exec_words=${exec_words#* }
+			case "$exec_word" in /*) exec_files=$exec_files$exec_word$nl ;; *) continue ;; esac
+			case "$exec_word" in
+				*/tmpcleaner)
+					if [ -z "$exec_copy" ] && [ -f "$exec_word" ] && [ -x "$exec_word" ]; then
+						exec_copy=$exec_word
+					fi ;;
+			esac
 		done
 	done <<EOF
 $unit_exec
 EOF
+	# A wrapper or an accompanying command is not another copy: warn once, and only
+	# about a copy that no command runs.
+	if [ -n "$exec_first" ]; then
+		exec_copy=${exec_copy:-$exec_first}
+		if [ -n "$path_copy" ] && ! service_runs "$path_copy"; then
+			status_line warning "tmpcleaner on PATH is $path_copy, but the service runs $exec_copy"
+		fi
+		# A source install in /usr/local/bin and a package in /usr/bin shadow each other.
+		for status_copy in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do
+			if [ -f "$status_copy" ] && ! service_runs "$status_copy" &&
+				{ [ -z "$path_copy" ] || ! same_file "$status_copy" "$path_copy"; }; then
+				status_line warning "another tmpcleaner is installed at $status_copy; the service runs $exec_copy"
+			fi
+		done
+	fi
 	[ -z "$unit_env" ] || status_line 'service environment' "$unit_env"
 	[ -z "$unit_env_files" ] || status_line 'service environment files' "$unit_env_files"
 	status_cleanup_timeout=${status_val_TMPCLEANER_CLEANUP_TIMEOUT:-}
