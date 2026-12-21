@@ -92,6 +92,10 @@ review-defaults-action	return action SUBSEP f[2]	return f[2]	FAIL: --review-defa
 review-defaults-path-field	return action SUBSEP f[2]	return action SUBSEP simple_path(f[2])	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-source-mask	shown = masked(live)	shown = live	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
 review-defaults-missing-status	review_default_exclusions || exit "$errstatus"	review_default_exclusions || :	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
+review-defaults-live-dash	live_file = live ~ /^\// ? live : "./" live	live_file = live	FAIL: --review-defaults=new must read a live file named - literally and name it as given
+review-defaults-live-dash-shown	shown = masked(live)	shown = masked(live ~ /^\// ? live : "./" live)	FAIL: --review-defaults=new must read a live file named - literally and name it as given
+review-defaults-live-absolute	live_file = live ~ /^\// ? live : "./" live	live_file = "./" live	FAIL: --review-defaults=new must match decoded unaged x declarations without a live drop-in directory
+export-exclusions-live-dash	live_file = live ~ /^\// ? live : "./" live	live_file = (ENVIRON["EXPORT_LIVE"] != "" || live ~ /^\//) ? live : "./" live	FAIL: --print-missing-exclusions=new must read a live file named - literally
 review-defaults-live-controls	if (line ~ /[\000\013\014\015]/) {	if (export_live != "" && line ~ /[\000\013\014\015]/) {	FAIL: --review-defaults must reject raw controls in the live file
 export-exclusions-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions) cleanup_run=0 ;;	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
 export-exclusions-bare-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions=*) cleanup_run=0 ;;	FAIL: --print-missing-exclusions must reject invalid selectors ()

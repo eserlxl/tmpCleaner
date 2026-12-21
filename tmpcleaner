@@ -4388,9 +4388,11 @@ review_default_exclusions() {
 		END {
 			live = ENVIRON["LIVE_CONF"]
 			shown = masked(live)
+			# getline takes a file named "-" as standard input.
+			live_file = live ~ /^\// ? live : "./" live
 			export_live = ENVIRON["EXPORT_LIVE"]
 			if (export_live != "") printf "%s", "" > export_live
-			while ((got = (getline line < live)) > 0) {
+			while ((got = (getline line < live_file)) > 0) {
 				lineno++
 				if (RT == "\n") sub(/\015$/, "", line)  # Leave a bare CR for the check below.
 				if (line ~ /[\000\013\014\015]/) {
@@ -4408,7 +4410,7 @@ review_default_exclusions() {
 				printf "%stmpcleaner: %s:%d: unaged x declaration missing from pending configuration\n", ENVIRON["WARN_TAG"], shown, lineno > "/dev/stderr"
 				missing = 1
 			}
-			if (got < 0 || close(live) != 0) {
+			if (got < 0 || close(live_file) != 0) {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot read " shown > "/dev/stderr"
 				exit 1
 			}

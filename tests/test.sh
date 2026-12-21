@@ -11736,7 +11736,7 @@ cc_run() {
 		FIND_SHIM_PROC_LOG="$cfg/cc.proc" FIND_SHIM_FAIL=markers STAT_SHIM_FAIL=tmp DF_SHIM_STATUS=1 \
 		CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER="$cfg/cc.clean" TMPCLEANER_CONF="${cc_conf:-$cfg/cc.conf}" \
 		"${cc_env:-TMPCLEANER_LIST=}" sh "$here/tmpcleaner" "${cc_mode:---check-config}" "$@" \
-		< "$cfg/cc.in" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
+		< "${cc_in:-$cfg/cc.in}" > "$cfg/cc.out" 2> "$cfg/cc.err" || cc_status=$?
 }
 cc_untouched() {
 	[ ! -s "$cfg/cc.out" ] && cc_no_cleanup
@@ -12078,6 +12078,31 @@ if [ "$cc_status" -ne 1 ] || ! cc_untouched || ! grep -Fxq "tmpcleaner: cannot r
 fi
 rm -rf "$cc_conf" "$cc_conf.new" "$cc_conf.pacnew" "$cc_conf.d" "$cfg/cc-export.env" \
 	"$cfg/cc-export.expected" "$cfg/cc-exported.conf" "$cfg/cc.live.before" "$cfg/cc.copy.before"
+# A relative live file named "-" is that file, never standard input.
+mkdir "$cfg/cc-dash"
+printf 'x %s/keep\nx %s/extra\n' "$cc_root" "$cc_root" > "$cfg/cc-dash/-"
+printf 'x %s/keep\n' "$cc_root" > "$cfg/cc-dash/-.new"
+printf 'x %s/extra\n' "$cc_root" > "$cfg/cc-dash.exported"
+echo 'tmpcleaner: -:2: unaged x declaration missing from pending configuration' > "$cfg/cc-dash.reported"
+cc_conf=-
+cc_in=/dev/null
+cc_dash_status=0
+(cd "$cfg/cc-dash" && TMPCLEANER_FULL_PERCENT=1 cc_run --review-defaults=new && exit "$cc_status") || cc_dash_status=$?
+if [ "$cc_dash_status" -ne 1 ] || ! cc_untouched || ! cmp -s "$cfg/cc-dash.reported" "$cfg/cc.err"; then
+	echo 'FAIL: --review-defaults=new must read a live file named - literally and name it as given'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_dash_status=0
+(cd "$cfg/cc-dash" && cc_export new && exit "$cc_status") || cc_dash_status=$?
+if [ "$cc_dash_status" -ne 0 ] || ! cc_no_cleanup || [ -s "$cfg/cc.err" ] ||
+	! cmp -s "$cfg/cc-dash.exported" "$cfg/cc.out"; then
+	echo 'FAIL: --print-missing-exclusions=new must read a live file named - literally'
+	sed 's/^/  /' "$cfg/cc.err"
+	fail=1
+fi
+cc_in=
+rm -rf "$cfg/cc-dash" "$cfg/cc-dash.exported" "$cfg/cc-dash.reported"
 cc_conf=
 # Literal overrides are advisory, even if neither configured path exists yet.
 cc_override_warning() {
