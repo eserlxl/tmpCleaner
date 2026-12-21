@@ -155,7 +155,7 @@ Cleanup rules take absolute paths, plain or simply quoted, without `.` or `..`
 components. `%%` represents a literal percent. Aged `x` rules and uppercase `X`
 also accept shell-style globs under `/tmp`, `%T` for the temporary directory
 and `%b` for the boot ID used in systemd's private-directory rules. An ambiguous
-pattern stops cleanup. See the [supported path grammar](cli-reference.md).
+pattern stops cleanup. See the [supported path grammar](cli-reference.md#cleanup-rule-paths-and-globs).
 Records may use LF or CRLF endings, with spaces or tabs between fields.
 Any raw NUL byte or any other raw carriage return (CR), form feed (FF) or
 vertical tab (VT) is rejected, including in comments and `x`/`X` records, before
@@ -430,7 +430,7 @@ from util-linux to set `nodiratime` on the mount containing `/tmp` in a private
 mount namespace. If it cannot establish that view, it reports
 `cannot preserve directory access time` before the protection walk and exits
 with status 1 (2 for `--check` and `--check0`). A run reports this refusal
-under the `protection` [failure category](status-and-logs.md).
+under the `protection` [failure category](status-and-logs.md#failure-categories).
 
 ## Expire abandoned markers
 
@@ -462,7 +462,7 @@ count of expired markers as `tmpcleaner_expired_markers` (not capped at five,
 `0` when `TMPCLEANER_MARKER_AGE` is unset or before rule generation succeeds,
 and `NaN` with a warning if sorting or counting fails). Alerting on
 `tmpcleaner_expired_markers > 0` distinguishes abandoned markers from jobs that
-removed their marker cleanly; see [status and logs](status-and-logs.md).
+removed their marker cleanly; see [status and logs](status-and-logs.md#prometheus-metrics).
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 
@@ -579,7 +579,7 @@ Choose a limit above the usual scan and snapshot time. With
 `TMPCLEANER_METRICS` enabled, `tmpcleaner_scan_duration_seconds` publishes this
 exact interval on every real run (including `stale-snapshot` refusals), so you
 can observe normal scan latency and alert before it reaches
-`TMPCLEANER_MAX_SCAN_AGE`; see [run metrics](status-and-logs.md). A slow or
+`TMPCLEANER_MAX_SCAN_AGE`; see [run metrics](status-and-logs.md#prometheus-metrics). A slow or
 large tree can otherwise prevent cleanup on every run. This bounds snapshot age
 at cleanup start; it does not protect files opened after the scan. See
 [protection limits](what-gets-deleted.md#limits).
@@ -615,7 +615,7 @@ backend is stopped cleanly with post-cleanup accounting, JSON summary, and
 metrics rather than triggering systemd's cgroup `SIGTERM`/`SIGKILL` teardown;
 `tmpcleaner --status` emits an advisory warning when an effective valid
 `TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than the service's finite
-`TimeoutStartSec`; see [status and logs](status-and-logs.md).
+`TimeoutStartSec`; see [status and logs](status-and-logs.md#timer-interval).
 
 ## Use a different age when /tmp is nearly full
 
@@ -658,7 +658,7 @@ on stderr, while a real run prints nothing extra.
 
 With `TMPCLEANER_METRICS` enabled, `tmpcleaner_pressure_mode_active` records this
 decision: `1` if the pressure age override was selected, even if a later step
-failed; `0` if no override was selected before exit. See [run metrics](status-and-logs.md).
+failed; `0` if no override was selected before exit. See [run metrics](status-and-logs.md#prometheus-metrics).
 With `TMPCLEANER_SUMMARY=json`, the run and preview records carry the same
 decision as `"pressure_active":true` or `false`.
 
@@ -719,10 +719,10 @@ unset, empty or `entries` keeps the entry-count ranking, and any other value
 stops the run before cleaning.
 Listings and counts cover every supported age-cleanup rule type, including
 removed roots; overlapping configured roots do not duplicate paths. See
-[counting and metrics](status-and-logs.md) for details.
+[counting and metrics](status-and-logs.md#cleanup-and-rehearsal-logs) for details.
 Set `TMPCLEANER_LIST=nul` to export the same observed disappearances as raw
 NUL-terminated paths on stdout instead; see
-[status and logs](status-and-logs.md) for its format and caveats.
+[status and logs](status-and-logs.md#removal-listings) for its format and caveats.
 Unset or empty leaves the usual output unchanged (default: off); values other than `1`, `top` or `nul` stop
 the run before cleaning.
 
@@ -750,5 +750,5 @@ For journal collectors, add this service drop-in with
 Environment=TMPCLEANER_SUMMARY=json
 ```
 
-See [status and logs](status-and-logs.md) for the record schema, failure
+See [status and logs](status-and-logs.md#json-completion-records) for the record schema, failure
 categories, counting rules and signal handling.

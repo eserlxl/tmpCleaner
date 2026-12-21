@@ -1,6 +1,8 @@
 # Status and logs
 
-Timer status, the per-run summary, Prometheus metrics, scratch space, and the run interval.
+Timer status, JSON status records, cleanup and rehearsal logs, JSON completion records, removal listings, Prometheus metrics, the scratch directory, the timer interval, and preview records.
+
+## Timer status
 
 For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 `--env-file=FILE` when the service reads an `EnvironmentFile=`). It reports the
@@ -31,7 +33,7 @@ whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it
 rehearsing, and how its last run ended (distinguishing exit statuses from
 signal kills and core dumps). It exits
 `1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
-[CLI reference](cli-reference.md) for every line.
+[CLI reference](cli-reference.md#options) for every line.
 
 The report compares a loaded `tmpcleaner.timer`'s `Unit=` with
 `tmpcleaner.service` and its reported aliases. A confirmed mismatch adds an
@@ -171,13 +173,15 @@ the backend's exit status, including `0` when cleanup succeeds.
 
 Cleanup roots must follow the supported path grammar for their rule type.
 Unsupported encoded or ambiguous roots stop the run before cleaning. See the
-[CLI reference](cli-reference.md).
+[CLI reference](cli-reference.md#cleanup-rule-paths-and-globs).
 
 When `JOURNAL_STREAM` matches stderr,
 `tmpcleaner` prefixes its own warnings with `<4>` and errors with `<3>` so
 `journalctl -p warning -u tmpcleaner.service` shows only warnings and errors;
 `systemd-tmpfiles` itself logs to the journal as usual, so warnings keep their
 severity.
+
+## JSON completion records
 
 Set `TMPCLEANER_SUMMARY=json` to replace the prose disappearance line with
 exactly one JSON completion record on stderr for each real run, including
@@ -186,6 +190,8 @@ failed runs:
 ```json
 {"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":3,"removed_directories":2,"removed_bytes":4096,"counts_available":true,"pressure_active":false,"partial_protection_walk":false}
 ```
+
+### Failure categories
 
 The schema is fixed: `tmpcleaner` is always `"run"`, `exit_status` is the
 integer process exit status, and `failure` is `null` on success or one of these
@@ -265,6 +271,8 @@ It can be combined with removal listings and Prometheus metrics.
 Real runs collect sizes only when JSON summaries or Prometheus metrics are enabled,
 or with `TMPCLEANER_LIST=top` and `TMPCLEANER_TOP=bytes`.
 
+## Removal listings
+
 `TMPCLEANER_LIST=1` adds escaped path records on stderr. `TMPCLEANER_LIST=nul`
 instead exports each path observed to disappear once as raw bytes plus NUL on
 stdout, including directories, without type prefixes or an ordering guarantee.
@@ -273,6 +281,8 @@ disappearances, including other processes' deletions, rather than proof that
 tmpcleaner deleted each path. Check the exit status when consuming the list.
 With two complete walks, it can include paths removed before a backend
 failure. Removal listing settings apply only to real runs.
+
+## Prometheus metrics
 
 When `TMPCLEANER_METRICS` is set to the absolute path of a `*.prom` file (for
 example `/var/lib/node_exporter/textfile_collector/tmpcleaner.prom`), each real
@@ -570,6 +580,8 @@ blocking the effective metrics collector directory (accounting for
 catching file-only `.prom` entries), and `DynamicUser=yes` or non-root
 `User=`.
 
+## Scratch directory
+
 `tmpcleaner` creates its scratch directory in the first location that applies:
 
 1. Under `TMPDIR`, when it is set and not empty.
@@ -588,6 +600,8 @@ example a full `/tmp`), `tmpcleaner` retries once with a private scratch
 directory under `/dev/shm`; if that fails too, it stops with
 `tmpcleaner: cannot create a scratch directory` (exit 1, or 2 for
 `--check`/`--check0`) before anything is cleaned.
+
+## Timer interval
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
 in a drop-in add to the shipped ones. An empty `OnUnitActiveSec=` clears both

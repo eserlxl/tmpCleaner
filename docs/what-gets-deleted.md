@@ -211,7 +211,7 @@ cleaner does not, so work that must outlive the distribution's `/tmp` age still
 needs a `tmpfiles.d` `x` rule.
 
 For a single manual run, `--exclude-prefix=PATH` keeps PATH and everything
-below it ([cli-reference.md](cli-reference.md)).
+below it ([cli-reference.md](cli-reference.md#previews-and-cleanup-filters)).
 
 ## How to check before it happens
 
@@ -231,7 +231,7 @@ sudo tmpcleaner --dry-run 2>&1 | less
 ```
 
 The full preview goes to stderr, one line per entry, then the same summary and
-top-ten breakdown ([cli-reference.md](cli-reference.md)):
+top-ten breakdown ([cli-reference.md](cli-reference.md#previews-and-cleanup-filters)):
 
 ```text
 Would remove "/tmp/old-build.log"

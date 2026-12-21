@@ -173,7 +173,7 @@ their own ages), and the other service settings are in
 | [docs/what-gets-deleted.md](docs/what-gets-deleted.md) | Age rules for files and directories, and everything that is never deleted |
 | [docs/configuration.md](docs/configuration.md) | Exclusion list, environment variables, age override, pressure mode, removal listing |
 | [docs/cli-reference.md](docs/cli-reference.md) | Every option, `--check` verdicts and reasons, exit statuses |
-| [docs/status-and-logs.md](docs/status-and-logs.md) | Timer status, run summaries, Prometheus metrics, scratch space, interval |
+| [docs/status-and-logs.md](docs/status-and-logs.md) | Timer status, cleanup and rehearsal logs, JSON records, removal listings, Prometheus metrics, scratch directory, timer interval |
 
 **Maintainer docs**
 
