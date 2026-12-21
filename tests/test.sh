@@ -28,7 +28,8 @@ rt_dir=
 private_tmp_top=
 tie_tops=
 tmpdir_link=
-trap 'kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" $tie_tops' EXIT
+# Ignore further signals first: one that arrives here would cut the cleanup short.
+trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -9971,6 +9972,8 @@ mkdir -p "$gawk_mut/tests"
 cp -- "$here/tests/test-mutations.sh" "$gawk_mut/tests/test-mutations.sh"
 cat > "$gawk_mut/tmpcleaner" <<'MUTSRC'
 x_rule_paths rule '\n' "$2" > "$3" || return 1
+if (canonical_tmp != "/tmp")
+if (substr(line, 1, 1) == "\"") {
 MUTSRC
 cat > "$gawk_mut/tests/test.sh" <<'MUTTEST'
 #!/bin/sh
@@ -9979,6 +9982,24 @@ if [ "${TMPCLEANER_MUTATING:-0}" = 1 ]; then
 	if grep -Fxq 'x_rule_paths rule '\''\n'\'' "$2" > "$3" || :' tmpcleaner; then
 		echo 'FAIL: a failed exclusion escape must stop'
 		exit 1
+	fi
+	# Print the expected FAIL line, then go on long after the verdict is known.
+	if grep -Fxq 'if (0)' tmpcleaner; then
+		trap ': > "$MUT_MARKS/cleaned"' EXIT
+		trap 'exit 143' TERM
+		echo 'FAIL: a symlinked /tmp must refuse'
+		tries=0
+		while [ "$tries" -lt 100 ]; do
+			tries=$((tries + 1))
+			sleep 0.2
+		done
+		: > "$MUT_MARKS/ran-on"
+		exit 1
+	fi
+	# Print an expected text that is not a FAIL line, then pass after the grace time.
+	if grep -Fxq 'if (0) {' tmpcleaner; then
+		echo 'tmpcleaner: cannot scan processes in use; nothing was removed'
+		sleep 4
 	fi
 	exit 0
 fi
@@ -10000,6 +10021,21 @@ if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-expli
 	! grep -Fxq 'KILLED escape-fail-closed: FAIL: a failed exclusion escape must stop' "$cfg/gawk-explicit.out" ||
 	! grep -Fxq 'summary: 1/1 killed, 0 survived, 0 errors' "$cfg/gawk-explicit.out"; then
 	echo 'FAIL: tests/test-mutations.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+# The driver ends a suite that goes on after its expected FAIL line, but lets one
+# that shows the expected text on any other line run to its own exit status.
+status=0
+PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
+	sh "$gawk_mut/tests/test-mutations.sh" tmp-symlink-refusal stat-error-double-quote \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] ||
+	[ -e "$gawk_mut/ran-on" ] || [ ! -e "$gawk_mut/cleaned" ] ||
+	[ -n "$(find "$gawk_mut" -maxdepth 1 -name 'tmp.*' -print -quit)" ] ||
+	! grep -Fxq 'KILLED tmp-symlink-refusal: FAIL: a symlinked /tmp must refuse' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'SURVIVED stat-error-double-quote: suite exited 0 (expected: tmpcleaner: cannot scan processes in use; nothing was removed)' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'summary: 1/2 killed, 1 survived, 0 errors' "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: tests/test-mutations.sh must end a suite through its cleanup trap soon after the expected FAIL line, and on no other text'
 	fail=1
 fi
 rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$gawk_mut" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \

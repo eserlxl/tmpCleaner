@@ -696,8 +696,37 @@ selected() {
 	return 1
 }
 
+# Run the mutated suite and set suite_status. Once it has printed the expected
+# FAIL line, give it about two seconds to end by itself and then end it with
+# TERM, which still runs its cleanup trap. That line alone settles a non-zero
+# exit: the suite sets fail=1 or exits 1 wherever it prints one. The expected
+# text on any other line proves nothing, so such a suite runs to its end.
+run_mutated_suite() {
+	suite_status=0
+	# The shell starts a background job with INT and QUIT ignored; reset them so
+	# the suite's signal checks see what a foreground run sees.
+	(cd "$workdir" && exec env --default-signal=INT,QUIT TMPCLEANER_MUTATING=1 sh tests/test.sh) \
+		< /dev/null > "$workdir/suite.out" 2>&1 &
+	suite_pid=$!
+	grace=10
+	while kill -0 "$suite_pid" 2>/dev/null; do
+		if grep -aF -- "$expect" "$workdir/suite.out" | grep -aq '^FAIL: '; then
+			if [ "$grace" -eq 0 ]; then
+				kill -TERM "$suite_pid" 2>/dev/null || :
+				break
+			fi
+			grace=$((grace - 1))
+		fi
+		sleep 0.2
+	done
+	wait "$suite_pid" || suite_status=$?
+	suite_pid=
+}
+
+# When the driver itself is stopped, end the suite before removing its copy.
+suite_pid=
 workdir=$(mktemp -d)
-trap 'rm -rf "$workdir"' EXIT
+trap 'trap "" HUP INT TERM; [ -z "$suite_pid" ] || { kill -TERM "$suite_pid" 2>/dev/null || :; wait "$suite_pid" 2>/dev/null || :; }; rm -rf "$workdir"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -774,8 +803,7 @@ while IFS=$tab read -r name old new expect; do
 	cat "$workdir/tmpcleaner.mut" > "$workdir/tmpcleaner"
 	rm -f "$workdir/tmpcleaner.mut"
 
-	suite_status=0
-	(cd "$workdir" && TMPCLEANER_MUTATING=1 sh tests/test.sh) < /dev/null > "$workdir/suite.out" 2>&1 || suite_status=$?
+	run_mutated_suite
 	if [ "$suite_status" -eq 0 ]; then
 		echo "SURVIVED $name: suite exited 0 (expected: $expect)"
 		survived=$((survived + 1))
