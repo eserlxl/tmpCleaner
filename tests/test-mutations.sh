@@ -14,6 +14,7 @@ marker-protection	-type f \( "$@" -printf '%h\0' -o	-type f \( "$@" -printf '' -
 x-rule-import	import_keep_action($0) {	0 {	FAIL: --print-rules should import /tmp X rules from --cat-config
 strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 stale-snapshot-refusal	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (0 && ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend
+scan-age-seconds	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 10) exit 1	FAIL: unset, empty or sufficiently large scan age must allow cleanup (bounded)
 tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path_uid)	FAIL: TMPDIR must not add protection for a directory owned by another UID
 in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID

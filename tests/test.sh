@@ -18373,23 +18373,29 @@ for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders
 		fail=1
 	fi
 done
+# Without a limit the scan-age check must not run at all. The bounded limit is
+# read in seconds: the 2 s snapshot delay (one find per root, before the check)
+# stays under 15 s but exceeds the 1.5 s a decisecond reading would allow.
 for scan_setting in unset empty bounded; do
 	touch "$scan_root/old"
 	old "$scan_root/old"
+	rm -f "$cfg/scan-age.checked"
 	set --
 	case "$scan_setting" in
 		empty) set -- TMPCLEANER_MAX_SCAN_AGE='' ;;
-		bounded) set -- TMPCLEANER_MAX_SCAN_AGE=999999 ;;
+		bounded) set -- TMPCLEANER_MAX_SCAN_AGE=15 FIND_SHIM_SNAPSHOT_DELAY=2 ;;
 	esac
 	status=0
-	env "$@" FIND_SHIM_SNAPSHOT_DELAY=2 TMPCLEANER_CONF=$cfg/scan-age.conf \
+	env "$@" SCAN_AGE_SHIM_MARKER=$cfg/scan-age.checked TMPCLEANER_CONF=$cfg/scan-age.conf \
 		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/scan-age.err" || status=$?
-	if [ "$status" -ne 0 ] || [ -e "$scan_root/old" ]; then
+	if [ "$status" -ne 0 ] || [ -e "$scan_root/old" ] ||
+		{ [ "$scan_setting" = bounded ] && [ ! -e "$cfg/scan-age.checked" ]; } ||
+		{ [ "$scan_setting" != bounded ] && [ -e "$cfg/scan-age.checked" ]; }; then
 		echo "FAIL: unset, empty or sufficiently large scan age must allow cleanup ($scan_setting)"
 		fail=1
 	fi
 done
-rm -rf "$scan_root" "$cfg/scan-age.prom"
+rm -rf "$scan_root" "$cfg/scan-age.prom" "$cfg/scan-age.checked"
 # A symlinked /tmp is a setup failure, so its diagnostic quotes no rule.
 link_root=$(mktemp -d "$dir/tmp-link.XXXXXX")
 printf 'd %s - - - amM:12h\n' "$link_root" > "$cfg/tmp-link.conf"
