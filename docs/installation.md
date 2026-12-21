@@ -26,6 +26,8 @@ The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/syste
 Before merging a `.pacnew` copy, run `tmpcleaner --check-config --review-defaults=pacnew`.
 It validates the pending defaults with the live drop-ins and points to any
 missing unaged `x` declarations in the live main file.
+The package prints that review command after an install or upgrade while
+`/etc/tmpcleaner/tmpcleaner.conf.pacnew` exists.
 Use `tmpcleaner --print-missing-exclusions=pacnew` to export those rules to a
 staging file, then review it as a drop-in before merging the new defaults.
 See [Configuration](configuration.md#exclusion-rules).

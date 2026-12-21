@@ -68,6 +68,14 @@ warn_source_install() {
 	fi
 }
 
+note_pending_defaults() {
+	install_root=${TMPCLEANER_INSTALL_ROOT:-}
+	install_root=${install_root%/}
+	pending_defaults=/etc/tmpcleaner/tmpcleaner.conf.pacnew
+	[ -f "$install_root$pending_defaults" ] || [ -L "$install_root$pending_defaults" ] || return 0
+	printf 'New defaults are pending in %s. Review them with: tmpcleaner --check-config --review-defaults=pacnew\n' "$pending_defaults"
+}
+
 post_install() {
 	cat <<'AURGEN_MESSAGES'
 tmpcleaner: the timer is not enabled automatically.
@@ -84,10 +92,12 @@ sudo tmpcleaner --dry-run && (
     sudo systemctl enable --now tmpcleaner.timer
 )
 AURGEN_MESSAGES
+	note_pending_defaults
 	warn_source_install
 }
 
 post_upgrade() {
+	note_pending_defaults
 	warn_source_install
 }
 
