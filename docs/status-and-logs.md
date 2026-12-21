@@ -1,45 +1,136 @@
 # Status and logs
 
-Timer status, JSON status records, cleanup and rehearsal logs, JSON completion records, removal listings, Prometheus metrics, the scratch directory, the timer interval, and preview records.
+The status report and its warnings, timer status, JSON status records, cleanup and rehearsal logs, JSON completion records, removal listings, Prometheus metrics, the scratch directory, the timer interval, and preview records.
+
+## Status report
+
+Run `tmpcleaner --status` for a one-shot readiness check. It needs no root. Add
+`--env-file=FILE` when the service reads an `EnvironmentFile=`. A healthy
+installation with an enabled timer prints a report like this one:
+
+```text
+backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)
+config: /etc/tmpcleaner/tmpcleaner.conf: valid
+/tmp usage: 12% (blocks 12%, inodes 3%)
+distribution cleaner: systemd-tmpfiles-clean.timer removes /tmp entries older than 10d, kept paths included: q /tmp 1777 root root 10d
+distribution timer: systemd-tmpfiles-clean.timer static, active (waiting)
+timer: tmpcleaner.timer enabled, active (waiting)
+timer last trigger: Tue 2026-12-15 20:45:00 UTC
+timer next run: 5h 15min after boot
+service: tmpcleaner.service from /etc/systemd/system/tmpcleaner.service
+service command: /usr/local/bin/tmpcleaner
+rehearsal: off
+last run: succeeded (exit status 0) at Tue 2026-12-15 20:45:02 UTC
+```
+
+The [CLI reference](cli-reference.md#options) explains the labels. The command
+exits `1` when the configuration or an effective `TMPCLEANER_*` setting is
+invalid, or when the last run failed.
+
+`timer last trigger:` gives a date, or `never`. `timer next run:` has two forms
+for a scheduled timer:
+
+- `5h 15min after boot` is a time since boot. The shipped timer uses this form.
+- `Wed 2026-12-16 03:00:00 UTC` is a date. A timer with `OnCalendar=` uses this form.
+
+A timer with no next run shows `not scheduled`.
+
+`last run:` has four forms:
+
+- `none recorded`: systemd has no finished run on record.
+- `running now`: a run is in progress.
+- `succeeded (exit status 0) at TIME`: the last run succeeded.
+- `failed (RESULT, exit status N) at TIME`: the last run failed. `RESULT` is
+  systemd's name for the cause, such as `exit-code` or `timeout`.
+
+When a signal ended the run, `signal N` replaces `exit status N`
+(`ExecMainCode=2` in systemd). After a core dump it is `signal N, core dumped`
+(`ExecMainCode=3`).
+
+### Status warnings
+
+Each problem that the report finds adds a line that starts with `warning:`.
+The table lists the text after that label, roughly in the order of the report.
+The JSON `warnings` array holds the same text. Words in angle brackets stand for
+a path or a value.
+
+A warning keeps the exit status, except for the `--max-run-age` warning. With
+`--require-ready`, every warning makes the command exit `1`.
+
+Some rows name an effective setting. That is the value from the caller's
+environment. If it is unset there, the `--env-file` value counts, and then the
+value in the service's `Environment=`. An invalid value gets no row here. The
+configuration check reports it instead.
+
+| Warning | Meaning | Remedy |
+| --- | --- | --- |
+| `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. | Rename it to end in `.conf`, or move it out of the directory. |
+| `<pending file> exists; merge new defaults into <config file>; review it with: <command>` | An upgrade left new defaults beside the configuration file, in a `.new` or `.pacnew` copy. The command is `tmpcleaner --check-config` with `--review-defaults=new` or `--review-defaults=pacnew`. It starts with `TMPCLEANER_CONF=` and the file when the configuration file is not `/etc/tmpcleaner/tmpcleaner.conf`. | Follow [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade). |
+| `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. | Create the directory, or correct the setting. |
+| `metrics target <file> is a directory or symlink to a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` path itself leads to a directory. The check does not read or judge the contents of a `.prom` file. | Move the directory or symlink away, or choose another file name. |
+| `metrics lock <path> is a symlink or not a directory; runs cannot write metrics` | Runs lock a directory beside the `.prom` file. It has the same name with `.lck` in place of `.prom`. Something else has that name. | Move it away. The next run that writes metrics creates the lock directory. |
+| `/tmp is mounted read-only; cleanup cannot remove entries` | `/proc/self/mountinfo` lists `ro` in the per-mount or superblock options of `/tmp`. A disk error can cause this on a file system mounted with `errors=remount-ro`. | Find the cause, then make `/tmp` writable again. |
+| `tmpcleaner.service --max-run-age=<duration> check failed (<reason>)` | The check could not confirm a recent run, so the command exits `1`. See [Run age reasons](#run-age-reasons). | Read `journalctl -u tmpcleaner.service` and the `timer:` line. |
+| `<unit file> shadows <directory>/<unit>` | systemd uses the first file for `tmpcleaner.timer` or `tmpcleaner.service`. That file hides the second one, which is in a lower-priority unit directory. A source install and a package on the same host cause this. | Remove the copy that you do not want, then run `sudo systemctl daemon-reload`. See [Migrating from a source install](installation.md#migrating-from-a-source-install). |
+| `<unit> changed on disk; run: systemctl daemon-reload` | systemd reports `NeedDaemonReload=yes` for the loaded `tmpcleaner.timer` or `tmpcleaner.service`. It still uses the old settings. | Run `sudo systemctl daemon-reload`. |
+| `tmpcleaner.timer targets <unit> (expected tmpcleaner.service)` | The loaded timer's `Unit=` is neither `tmpcleaner.service` nor one of the aliases in the service's `Names=`. The `timer:` line then has no start or enable hint. A missing, empty or unknown `Unit=` gives no warning. | Run `sudo systemctl edit tmpcleaner.timer` and set `Unit=tmpcleaner.service` in the `[Timer]` section. |
+| `tmpcleaner.service has PrivateTmp=<value>; the service cleans a private /tmp instead of the real /tmp` | `PrivateTmp=` has a value other than `no`, such as `yes` or `disconnected`. | Set `PrivateTmp=no` for the service. |
+| `tmpcleaner.service ReadOnlyPaths= covers /tmp without ReadWritePaths= covering /tmp; cleanup cannot remove entries` | `ReadOnlyPaths=` names `/tmp` or `/`. No `ReadWritePaths=` entry that covers `/tmp` is as specific. | Add `ReadWritePaths=/tmp`, or remove the `ReadOnlyPaths=` entry. |
+| `tmpcleaner.service has ProtectSystem=strict without ReadWritePaths= covering /tmp; cleanup cannot remove entries` | `ProtectSystem=strict` makes `/tmp` read-only for the service, and no `ReadWritePaths=` entry covers `/tmp`. | Add `ReadWritePaths=/tmp`, as the shipped service does. |
+| `tmpcleaner.service ReadOnlyPaths= blocks writes to metrics directory <directory>; allow the directory with ReadWritePaths=` | A `ReadOnlyPaths=` entry covers the directory of the effective `TMPCLEANER_METRICS`. No [writable path](#writable-paths-for-metrics) lifts the block. | Add the whole directory to `ReadWritePaths=`, as in [Prometheus metrics](#prometheus-metrics). |
+| `tmpcleaner.service ProtectSystem=<value> blocks writes to metrics directory <directory>; allow the directory with ReadWritePaths=` | `strict` blocks every directory outside the API file systems `/dev`, `/proc` and `/sys`. `full` blocks `/usr`, `/boot`, `/efi` and `/etc`. `yes` blocks `/usr`, `/boot` and `/efi`. No [writable path](#writable-paths-for-metrics) lifts the block. | Add the whole directory to `ReadWritePaths=`, as in [Prometheus metrics](#prometheus-metrics). |
+| `tmpcleaner.service ProtectHome=<value> blocks writes to metrics directory <directory>; runs cannot write metrics` | The metrics directory is in `/home`, `/root` or `/run/user`. `yes` and `tmpfs` block it even when `ReadWritePaths=` names it. `read-only` blocks it unless a [writable path](#writable-paths-for-metrics) lifts the block. | Choose a directory outside these three. With `read-only`, you can add the whole directory to `ReadWritePaths=` instead. |
+| `tmpcleaner.service has DynamicUser=yes; running unprivileged hides other users' open files from in-use protection` | The service does not run as root. It cannot see which files other users have open. | Remove `DynamicUser=yes`. |
+| `tmpcleaner.service has User=<user>; running as a non-root user hides other users' open files from in-use protection` | The cause is the same as for `DynamicUser=yes`. An empty `User=`, `root` and `0` give no warning. | Remove `User=`, so that the service runs as root. |
+| `the service runs <program>, which is missing or not executable` | The program of an `ExecStart=` command is not an executable file, so the command cannot run. | Install the program again, or correct `ExecStart=`. |
+| `tmpcleaner on PATH is <file>, but the service runs <program>` | The `tmpcleaner` that you run by name is not a copy that the service runs. The service runs a copy when any `ExecStart=` command starts it directly, or names it as an absolute argument of a wrapper such as `flock` or `nice`. | Remove the copy that you do not want, or put the service's copy first on `PATH`. |
+| `another tmpcleaner is installed at <file>; the service runs <program>` | `/usr/local/bin/tmpcleaner` or `/usr/bin/tmpcleaner` exists, and the service does not run it. The wrapper rule of the row above applies. A copy that the row above names is not reported again. | Remove the copy that you do not want. See [Migrating from a source install](installation.md#migrating-from-a-source-install). |
+| `TMPCLEANER_CLEANUP_TIMEOUT=<seconds>s is not shorter than tmpcleaner.service TimeoutStartSec=<time>; systemd may stop the service before cleanup times out` | The effective `TMPCLEANER_CLEANUP_TIMEOUT` is equal to or longer than the service's `TimeoutStartSec=` (`TimeoutStartUSec` in `systemctl show`). A `TimeoutStartSec=` that is `infinity`, zero or unset gives no warning. | Choose a shorter `TMPCLEANER_CLEANUP_TIMEOUT`. See [Bound how long cleanup runs](configuration.md#bound-how-long-cleanup-runs). |
+
+Warnings from the `--check-config` check go to stderr with a `tmpcleaner:`
+prefix, not to the report. The JSON `warnings` array includes them.
+
+### Writable paths for metrics
+
+The `ReadOnlyPaths=`, `ProtectSystem=` and `ProtectHome=` warnings about the
+metrics directory take the service's writable paths into account. These paths
+count when they cover the metrics directory:
+
+- every `ReadWritePaths=` entry
+- the directories of `RuntimeDirectory=` under `/run`, `StateDirectory=` under
+  `/var/lib`, `CacheDirectory=` under `/var/cache`, `LogsDirectory=` under
+  `/var/log` and `ConfigurationDirectory=` under `/etc`
+- `/tmp` and `/var/tmp`, when `PrivateTmp=` has a value other than `no`
+
+A writable path lifts a block when it is at least as specific as the blocked
+path. For example, `ReadWritePaths=/` does not lift the block that
+`ProtectSystem=full` puts on `/usr`. An entry for the `.prom` file alone does
+not count, because runs also create a temporary file and the lock directory
+beside it.
+
+### Run age reasons
+
+The `--max-run-age` warning gives one of these reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `the last successful run was N seconds ago` | The last run succeeded, but longer ago than the limit. |
+| `the run in progress started N seconds ago` | A run is in progress and started longer ago than the limit. |
+| `the last run failed` | The `last run:` line gives the details. |
+| `no successful completion is confirmed` | systemd did not report the result of the last run. |
+| `no completion timestamp is recorded` | systemd has no completed run on record. |
+| `the completion timestamp is in the future` | The run ended later than the current system time. |
+| `the completion timestamp is unparseable` | systemd returned a time in an unexpected form. |
+| `the Unix completion timestamp query failed` | `systemctl --timestamp=unix` failed. It needs systemd 251 or newer. |
+| `the completion timestamp could not be checked` | The comparison with the current time failed. |
+| `the current time is unavailable` | `date` did not return the current time. |
+| `systemd is unavailable` | `systemctl` is missing or cannot reach systemd. |
+| `the service is not loaded` | systemd has not loaded `tmpcleaner.service`. |
+
+While a run is in progress, the timestamp reasons say `start` in place of
+`completion`.
 
 ## Timer status
-
-For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
-`--env-file=FILE` when the service reads an `EnvironmentFile=`). It reports the
-`systemd-tmpfiles` version and what it supports, the `--check-config` verdict
-(including `TMPCLEANER_*` values from `tmpcleaner.service`'s `Environment=` for
-variables unset in the caller environment and `--env-file`), active `*.conf`
-config drop-ins, warnings for ignored non-`*.conf` files or symlinks in the
-drop-in directory, pending `.new`/`.pacnew` default copies alongside the
-configuration file (each with the `tmpcleaner --check-config` command that
-reviews it), and broken `TMPCLEANER_METRICS` destinations (missing or
-non-directory collector directory, directory or symlink-to-directory `.prom`
-target, or existing symlink or non-directory sibling `.lck`),
-`/tmp` usage (and a warning when `/proc/self/mountinfo` reports `/tmp` mounted
-read-only in per-mount or superblock `ro` options), any `/tmp` age that
-`systemd-tmpfiles-clean.timer` applies, and,
-from read-only `systemctl show` queries, whether `tmpcleaner.timer` is enabled
-and scheduled, which unit file and command the service runs, any shadowed
-`tmpcleaner.timer` or `tmpcleaner.service` unit files, whether either loaded
-unit changed on disk and needs `systemctl daemon-reload` (`NeedDaemonReload=yes`),
-whether `tmpcleaner.service` runs with `PrivateTmp=` (cleaning a private `/tmp`
-instead of the real `/tmp`), whether `ProtectSystem=`, `ReadOnlyPaths=`,
-`ReadWritePaths=`, `ProtectHome=`, or `*Directory=` directives block `/tmp` or
-an effective valid `TMPCLEANER_METRICS` collector directory, whether
-`DynamicUser=yes` or a non-root `User=` hides other users' open files from
-in-use protection, whether an effective valid
-`TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than a finite `TimeoutStartSec`,
-whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps it
-rehearsing, and how its last run ended (distinguishing exit statuses from
-signal kills and core dumps). It exits
-`1` when the configuration or effective `TMPCLEANER_*` settings are invalid or the last run failed; see the
-[CLI reference](cli-reference.md#options) for every line.
-
-The report compares a loaded `tmpcleaner.timer`'s `Unit=` with
-`tmpcleaner.service` and its reported aliases. A confirmed mismatch adds an
-advisory naming the target and suppresses start and enable hints. A missing,
-empty or unknown `Unit=` property leaves the usual report intact. The advisory
-appears in the JSON `warnings` array and preserves the default exit status.
 
 Use `tmpcleaner --status --require-ready` as an installation or monitoring
 gate. Exit `0` requires a validated configuration, available systemd, a loaded,
@@ -55,10 +146,8 @@ to read the service completion timestamp in Unix seconds and compares it with
 the current time. A successful completion exactly at the limit passes. While a
 run is in progress, the check reads that run's start timestamp instead and
 passes if the run started within the limit, so a probe during a normal run
-raises no alarm. A stale or failed run, a run still in progress after the
-limit, an absent successful completion, unavailable systemd, an unloaded
-service, or a missing, invalid, or future timestamp produces a warning with the
-cause and limit and exits `1`.
+raises no alarm. Otherwise the command exits `1` with a warning that names the
+limit and the [reason](#run-age-reasons).
 The check also works with `--require-ready` and `--env-file=FILE`.
 
 The timer schedule and run history come from systemd itself:
@@ -565,20 +654,9 @@ Environment=TMPCLEANER_METRICS=/var/lib/node_exporter/textfile_collector/tmpclea
 ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
 
-`tmpcleaner --status` validates `TMPCLEANER_METRICS` path syntax from the
-effective environment (caller, `--env-file`, or the service's `Environment=`),
-emits advisory `warning:` lines without creating or modifying files, parsing
-`.prom` contents, or changing its exit status when a valid `TMPCLEANER_METRICS`
-collector directory is missing or not a directory, when the `.prom` target is a
-directory or symlink to a directory, or when an existing sibling `<name>.lck`
-is a symlink or not a directory, and also checks `tmpcleaner.service` unit
-properties for `NeedDaemonReload=yes`, `PrivateTmp=` (anything other than `no`),
-`ProtectSystem=strict` or `ReadOnlyPaths=` blocking `/tmp` without covering
-`ReadWritePaths=`, `ProtectSystem=`, `ReadOnlyPaths=`, or `ProtectHome=`
-blocking the effective metrics collector directory (accounting for
-`ReadWritePaths=`, systemd `*Directory=` directives, and API file systems, and
-catching file-only `.prom` entries), and `DynamicUser=yes` or non-root
-`User=`.
+Run `tmpcleaner --status` after the change. Its configuration check validates
+the `TMPCLEANER_METRICS` path syntax. See [Status warnings](#status-warnings) for
+the lines that report a destination the service cannot write.
 
 ## Scratch directory
 
@@ -621,8 +699,8 @@ before `TimeoutStartSec=10min` terminates the whole cgroup, set opt-in
 [`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
 below ten minutes so tmpcleaner logs the timeout, classifies `failure="backend"`,
 and still completes post-cleanup accounting, JSON reporting, and metrics
-publication (`tmpcleaner --status` warns if an effective valid
-`TMPCLEANER_CLEANUP_TIMEOUT` is not shorter than a finite `TimeoutStartSec`).
+publication. `tmpcleaner --status` [warns](#status-warnings) when the value is
+too long.
 
 ## Preview records
 

@@ -26898,6 +26898,138 @@ fi
 : > "$doc_dir/empty.md"
 check_doc_links "$doc_readme" || fail=1
 
+# Each warning that --status can print must have its exact text in one code span
+# of the status guide, with <...> for each value, and its table must list no other
+# text. $1 is the program and $2 the guide.
+check_status_warnings() {
+	PROGRAM=$1 GUIDE=$2 LC_ALL=C gawk '
+function add_text(text, where) {
+	# A text without fixed words would match any row.
+	if (text !~ /[a-z]/) {
+		printf "FAIL: cannot read the --status warning text in %s\n", where
+		bad = 1
+	} else if (!(text in count)) {
+		count[text] = 0
+		order[++texts] = text
+	}
+}
+# Reduce the quoted shell word at the start of s to its fixed parts.
+function shell_text(s,    quote, end) {
+	quote = substr(s, 1, 1)
+	s = substr(s, 2)
+	end = index(s, quote)
+	if (quote !~ /["\047]/ || !end) return ""
+	s = substr(s, 1, end - 1)
+	if (quote == "\"") gsub(/\$([A-Za-z0-9_]+|[{][A-Za-z0-9_]+[}])/, "<>", s)
+	return s
+}
+# Reduce the arguments of a gawk print statement to their fixed parts.
+function print_text(s,    parts, n, i, text) {
+	n = split(s, parts, "\"")
+	for (i = 1; i <= n; i++) {
+		if (i % 2 == 0) text = text parts[i]
+		else if (parts[i] ~ /[A-Za-z0-9_]/) text = text "<>"
+	}
+	return text
+}
+BEGIN {
+	program = ENVIRON["PROGRAM"]
+	guide = ENVIRON["GUIDE"]
+	while ((status = (getline line < program)) > 0) {
+		where = program ":" (++program_line)
+		if (line ~ /^\twarn_service_sandbox\(\) [{]$/) in_sandbox = 1
+		else if (line ~ /^\t[}]$/) in_sandbox = 0
+		if (in_sandbox && match(line, /^[ \t]*print "/)) {
+			add_text(print_text(substr(line, RLENGTH)), where)
+		} else if (match(line, /status_line warning /)) {
+			line = substr(line, RSTART + RLENGTH)
+			# warn_service_sandbox relays the lines that its gawk program prints.
+			if (!in_sandbox || line != "\"$status_warn\"") add_text(shell_text(line), where)
+		}
+	}
+	if (status < 0 || !texts) {
+		printf "FAIL: no --status warnings found in %s\n", program
+		exit 1
+	}
+	while ((status = (getline line < guide)) > 0) {
+		guide_line++
+		if (line ~ /^#+ /) in_table = (line == "### Status warnings")
+		n = split(line, spans, "`")
+		for (i = 2; i < n; i += 2) {
+			text = spans[i]
+			gsub(/<[^<>]+>/, "<>", text)
+			if (text in count) count[text]++
+			else if (in_table && i == 2 && spans[1] == "| ") {
+				printf "FAIL: --status never prints the warning in %s:%d: %s\n", guide, guide_line, spans[i]
+				bad = 1
+			}
+		}
+	}
+	if (status < 0) {
+		printf "FAIL: cannot read status guide: %s\n", guide
+		exit 1
+	}
+	for (i = 1; i <= texts; i++) {
+		if (count[order[i]] == 1) continue
+		printf "FAIL: --status warning is listed %d times in %s: %s\n", count[order[i]], guide, order[i]
+		bad = 1
+	}
+	exit bad ? 1 : 0
+}
+	'
+}
+# A mutated copy may change a warning, so leave that check to the unmutated tree.
+if [ "${TMPCLEANER_MUTATING:-0}" != 1 ]; then
+	check_status_warnings "$here/tmpcleaner" "$here/docs/status-and-logs.md" || fail=1
+fi
+
+warn_dir=$cfg/status-warnings
+mkdir "$warn_dir"
+cat > "$warn_dir/program" <<'PROGRAM'
+	warn_service_sandbox() {
+					print "mode=" ps " blocks " dir "; allow it"
+			status_line warning "$status_warn"
+	}
+		status_line warning "$unit has User=${user}s; stop"
+		*) status_line warning 'fixed text' ;;
+PROGRAM
+cat > "$warn_dir/guide.md" <<'GUIDE'
+### Status warnings
+| `mode=<value> blocks <directory>; allow it` | `yes` blocks it. | Allow it. |
+| `<unit> has User=<user>s; stop` | A user. | Remove it. |
+| `fixed text` | Fixed. | Nothing. |
+GUIDE
+check_status_warnings "$warn_dir/program" "$warn_dir/guide.md" || fail=1
+# Removing any row must fail for that warning alone.
+for warn_row in 'mode=<> blocks <>; allow it' '<> has User=<>s; stop' 'fixed text'; do
+	case $warn_row in mode*) warn_line=2 ;; '<>'*) warn_line=3 ;; *) warn_line=4 ;; esac
+	sed "${warn_line}d" "$warn_dir/guide.md" > "$warn_dir/short.md"
+	if warn_out=$(check_status_warnings "$warn_dir/program" "$warn_dir/short.md") ||
+		[ "$warn_out" != "FAIL: --status warning is listed 0 times in $warn_dir/short.md: $warn_row" ]; then
+		echo "FAIL: status warning check must report a missing row ($warn_row)"
+		fail=1
+	fi
+done
+{
+	cat "$warn_dir/guide.md"
+	printf '%s\n' '| `fixed text` | Twice. | Nothing. |' '| `old text` | Stale. | Nothing. |'
+} > "$warn_dir/long.md"
+warn_expected=$(printf '%s\n' \
+	"FAIL: --status never prints the warning in $warn_dir/long.md:6: old text" \
+	"FAIL: --status warning is listed 2 times in $warn_dir/long.md: fixed text")
+if warn_out=$(check_status_warnings "$warn_dir/program" "$warn_dir/long.md") ||
+	[ "$warn_out" != "$warn_expected" ]; then
+	echo 'FAIL: status warning check must report repeated and stale rows'
+	fail=1
+fi
+# A warning whose text the check cannot read must not pass unnoticed.
+printf '\t\tstatus_line warning "$message"\n' >> "$warn_dir/program"
+if warn_out=$(check_status_warnings "$warn_dir/program" "$warn_dir/guide.md") ||
+	[ "$warn_out" != "FAIL: cannot read the --status warning text in $warn_dir/program:7" ]; then
+	echo 'FAIL: status warning check must report a warning without fixed text'
+	fail=1
+fi
+
 # All TMPCLEANER_* variable inventories (--help, --env-file allowlist,
 # docs/configuration.md, and the startup unset line) must stay in sync.
 env_inv=$cfg/env-inventory
