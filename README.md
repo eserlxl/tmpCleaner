@@ -142,7 +142,7 @@ start. Some entries get no rule and are reported on stderr instead:
   timer.
 
 A directory the preview announces stays if it still holds a kept entry, so it
-gets no rule either. See [docs/cli-reference.md](docs/cli-reference.md#options).
+gets no rule of its own. See [docs/cli-reference.md](docs/cli-reference.md#options).
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades (see [docs/configuration.md](docs/configuration.md)).
 Without root, a job can instead create a regular `.tmpcleaner-keep` file in its
@@ -179,12 +179,12 @@ their own ages), and the other service settings are in
 
 | Document | Contents |
 |----------|----------|
-| [docs/installation.md](docs/installation.md#makefile-variables-and-targets) | AURGen packaging flow and the `lint` target |
+| [docs/development.md](docs/development.md) | Test, lint and mutation targets, adding a guard mutant, AURGen packaging and publishing |
 | [docs/qualification.md](docs/qualification.md) | Optional disposable systemd container qualification (`tests/qualify-container.sh`) |
 | [aur/aurgen.install.yaml](aur/aurgen.install.yaml) | AUR package recipe |
 | [tests/test.sh](tests/test.sh) | Test suite run by `make test` |
 | [tests/check-package.sh](tests/check-package.sh) | Hermetic smoke checks run by `make check-package` in the AUR package's check() |
-| [tests/test-mutations.sh](tests/test-mutations.sh) | Guard-mutation driver run by `make mutate`; see [Adding a guard mutant](docs/installation.md#adding-a-guard-mutant) |
+| [tests/test-mutations.sh](tests/test-mutations.sh) | Guard-mutation driver run by `make mutate`; see [Adding a guard mutant](docs/development.md#adding-a-guard-mutant) |
 | [tests/qualify-package.sh](tests/qualify-package.sh) | Optional AUR package lifecycle qualification; see [docs/qualification.md](docs/qualification.md) |
 
 ## Development
@@ -197,13 +197,8 @@ make test
 aurgen test          # dry-runs every AURGen mode
 ```
 
-Publishing: edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, test with `aurgen local` or `aurgen test`, and publish with `aurgen aur-deploy`.
-
-`make test` runs the rules against a scratch directory (no root needed), including a file
-held open and a directory used by a background process.
-
-`make mutate` runs the guard mutants against a disposable copy (about 6 minutes per case),
-is optional before a release, and the mandatory gate stays `sh tests/test.sh && make lint`.
+What each check covers, the optional mutation run and the publishing steps are in
+[docs/development.md](docs/development.md).
 
 ## License
 

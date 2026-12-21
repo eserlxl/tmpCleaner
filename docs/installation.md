@@ -18,9 +18,7 @@ Install with an AUR helper (`yay -S linux-tmpcleaner` or `paru -S linux-tmpclean
 git clone https://aur.archlinux.org/linux-tmpcleaner.git && cd linux-tmpcleaner && makepkg -si
 ```
 
-From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
-
-It conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
+The package conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
 The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically.
 The package depends on systemd >= 256, so every mode works.
 
@@ -181,12 +179,8 @@ Spaces, percent signs and literal dollar signs are supported. GNU make requires
 literal dollars in command-line variable values to be doubled, for example
 `make install 'BINDIR=/opt/my $$tools/bin'` installs under `/opt/my $tools/bin`.
 
-Targets: `preview` (dry-run of the checkout's `./tmpcleaner.conf` and `./tmpcleaner.conf.d` to `preview.txt`; after `sudo make preview`, open the report with `sudo less preview.txt`; the preview never reads `/etc/tmpcleaner`, so after installing use `sudo tmpcleaner --dry-run`), `install`, `install-conf`, `uninstall`, `test`, `check-package` (hermetic smoke checks for the AUR package check());
-`lint` runs shellcheck (0.10 or later) at warning level, skipping dataflow analysis for the large `tests/test.sh` to keep memory low, and `mutate` runs the optional guard-mutation suite via `tests/test-mutations.sh` against a disposable copy, running the full suite once per case. To publish the AUR package, edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, test with `aurgen local` or `aurgen test`, and publish with `aurgen aur-deploy`.
-
-#### Adding a guard mutant
-
-Each case in the `cases()` table of `tests/test-mutations.sh` is one line of four tab-separated, non-empty fields: a case name, the text to replace in `tmpcleaner`, its replacement, and the expected failure text. The text to replace must occur in `tmpcleaner` exactly once; the driver reports an anchor that matches zero or several times as an `ERROR`, and `tests/test.sh` checks every anchor against the current `tmpcleaner` so a refactor cannot silently break a case. The driver first runs the suite once on an unchanged copy, then once per mutant. A mutant counts as killed only when the suite exits non-zero and its output contains the expected text, matched as a fixed string (`grep -F`), so copy it from a `FAIL:` line the suite prints for that guard. The suite stops at checkpoints after a failing section, so an earlier check may kill the mutant first and the guard's own test never runs; use a `FAIL:` line that the mutant actually produces. The disposable copy holds only git-tracked files: `git add` any new fixture or test file before running the driver. To run selected cases alone, name them: `sh tests/test-mutations.sh NAME...`.
+Targets: `preview` (dry-run of the checkout's `./tmpcleaner.conf` and `./tmpcleaner.conf.d` to `preview.txt`; after `sudo make preview`, open the report with `sudo less preview.txt`; the preview never reads `/etc/tmpcleaner`, so after installing use `sudo tmpcleaner --dry-run`), `install`, `install-conf` and `uninstall`.
+The `test`, `check-package`, `lint` and `mutate` targets are for maintainers; see [Development](development.md).
 
 ## Uninstall
 
