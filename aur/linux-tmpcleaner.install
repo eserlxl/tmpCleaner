@@ -66,6 +66,11 @@ warn_source_install() {
 		printf '  sudo rm -- %s\n' "$@"
 		printf '%s\n' 'Then run sudo systemctl daemon-reload and restore the previous state of any timer you replaced.'
 	fi
+	source_default=/etc/tmpcleaner/tmpcleaner.conf.default
+	if [ -f "$install_root$source_default" ] && [ ! -L "$install_root$source_default" ]; then
+		printf 'The package does not use %s, the comparison copy a source install leaves. If you no longer install from source, remove it:\n' "$source_default"
+		printf '  sudo rm -- %s\n' "$source_default"
+	fi
 }
 
 note_pending_defaults() {

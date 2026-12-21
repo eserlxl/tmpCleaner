@@ -92,6 +92,9 @@ allowing for its source `ExecStart` path. A unit linked to `/dev/null` or an
 empty unit file keeps the unit masked. Other symlinks and locally edited
 files stay in place. For a different source version or a custom install,
 compare the files with your original checkout to establish their origin.
+The hook also prints a separate removal command for
+`/etc/tmpcleaner/tmpcleaner.conf.default` when it is a regular file, even if
+none of the three paths remain. The package does not use this comparison copy.
 
 Before using a removal command, confirm you want to retire that copy. Keep
 `/usr/local/bin/tmpcleaner` if a local unit still calls it. Record the timer's

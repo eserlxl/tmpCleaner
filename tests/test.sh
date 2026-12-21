@@ -26277,6 +26277,7 @@ install_hook_root="$cfg/aur install=hook"
 	src_service=$install_hook_root/etc/systemd/system/tmpcleaner.service
 	src_timer=$install_hook_root/etc/systemd/system/tmpcleaner.timer
 	hook_pacnew=$install_hook_root/etc/tmpcleaner/tmpcleaner.conf.pacnew
+	hook_default=$install_hook_root/etc/tmpcleaner/tmpcleaner.conf.default
 	hook_fixtures=$install_hook_root/fixtures
 	hook_out=$hook_fixtures/out
 	hook_err=$hook_fixtures/err
@@ -26308,10 +26309,10 @@ install_hook_root="$cfg/aur install=hook"
 	cp -- "$hook_fixtures/pkg-quoted.service" "$pkg_service"
 
 	hook_clear() {
-		rm -rf -- "$src_bin" "$src_service" "$src_timer" "$hook_pacnew"
+		rm -rf -- "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default"
 	}
 	hook_snapshot() {
-		for hook_path in "$src_bin" "$src_service" "$src_timer" "$hook_pacnew"; do
+		for hook_path in "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default"; do
 			if [ -L "$hook_path" ]; then
 				printf 'L %s -> %s\n' "$hook_path" "$(readlink -- "$hook_path")"
 			elif [ -d "$hook_path" ]; then
@@ -26327,6 +26328,10 @@ install_hook_root="$cfg/aur install=hook"
 	}
 	hook_pending_line() {
 		printf '%s\n' 'New defaults are pending in /etc/tmpcleaner/tmpcleaner.conf.pacnew. Review them with: tmpcleaner --check-config --review-defaults=pacnew'
+	}
+	hook_default_lines() {
+		printf '%s\n' 'The package does not use /etc/tmpcleaner/tmpcleaner.conf.default, the comparison copy a source install leaves. If you no longer install from source, remove it:' \
+			'  sudo rm -- /etc/tmpcleaner/tmpcleaner.conf.default'
 	}
 	hook_override_line() {
 		printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$1"
@@ -26409,6 +26414,27 @@ install_hook_root="$cfg/aur install=hook"
 		check_hook_fn ".pacnew $hook_pending_kind" post_install
 	done
 
+	# A source install's .default comparison copy gets its own notice, only as a regular file.
+	for hook_default_kind in file symlink dangling-symlink directory; do
+		hook_clear
+		: > "$hook_fixtures/default"
+		case "$hook_default_kind" in
+			file)
+				cp -- "$here/tmpcleaner.conf" "$hook_default"
+				hook_default_lines > "$hook_fixtures/default" ;;
+			symlink) ln -s -- "$here/tmpcleaner.conf" "$hook_default" ;;
+			dangling-symlink) ln -s -- "$hook_fixtures/missing" "$hook_default" ;;
+			directory) mkdir -- "$hook_default" ;;
+		esac
+		cp -- "$hook_fixtures/default" "$hook_expected"
+		check_hook_fn ".default $hook_default_kind alone" post_upgrade
+		{
+			printf '%s\n' "$install_expected"
+			cat -- "$hook_fixtures/default"
+		} > "$hook_expected"
+		check_hook_fn ".default $hook_default_kind alone" post_install
+	done
+
 	# check_hook_fn runs where set -e is ignored, so use a separate shell here. With the
 	# root unset the hook looks at the live system, so check only its status and stderr.
 	hook_clear
@@ -26447,6 +26473,27 @@ install_hook_root="$cfg/aur install=hook"
 		hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer
 	} > "$hook_expected"
 	check_hook_fn 'full quoted source install with .pacnew' post_install
+	cp -- "$here/tmpcleaner.conf" "$hook_default"
+	{
+		hook_pending_line
+		hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer
+		hook_default_lines
+	} > "$hook_expected"
+	check_hook_fn 'full quoted source install with .pacnew and .default' post_upgrade
+	{
+		printf '%s\n' "$install_expected"
+		hook_pending_line
+		hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer
+		hook_default_lines
+	} > "$hook_expected"
+	check_hook_fn 'full quoted source install with .pacnew and .default' post_install
+	rm -f -- "$hook_pacnew"
+	{
+		hook_warning_block /usr/local/bin/tmpcleaner /etc/systemd/system/tmpcleaner.service /etc/systemd/system/tmpcleaner.timer
+		hook_default_lines
+	} > "$hook_expected"
+	check_hook_fn 'full quoted source install with .default' post_upgrade
+	check_hook_fn 'full quoted source install with .default and trailing root slash' warn_source_install "$install_hook_root/"
 
 	# Legacy unquoted ExecStart=/usr/local/bin/tmpcleaner against quoted packaged unit.
 	hook_clear
