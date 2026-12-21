@@ -211,8 +211,12 @@ its state, uninstall exits with the files in place.
 
 By default (`KEEP_CONFIG=1`), `make uninstall` keeps `tmpcleaner.conf`, its `.new`
 copy, and the `tmpcleaner.conf.d` drop-ins (the local exclusions).
-Uninstall always removes the `.default` comparison copy, so a later `make install`
-over an edited config writes a `.new` once, even if the shipped defaults are unchanged.
+Uninstall always removes the `.default` comparison copy. Without it, a later
+`make install` of newer defaults cannot recognize an unedited older
+`tmpcleaner.conf`. It keeps that file and writes a `.new` for it as well.
+An edited `tmpcleaner.conf` gets a `.new` at every install, with or without
+`.default`. See
+[Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade).
 
 To remove the configuration as well, pass `KEEP_CONFIG=0`:
 

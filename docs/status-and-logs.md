@@ -124,7 +124,7 @@ not run, as [Status report](#status-report) explains.
 
 | Warning | Meaning | Remedy |
 | --- | --- | --- |
-| `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. | Rename it to end in `.conf`, or move it out of the directory. |
+| `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. A name that starts with a dot gives no warning. | Rename it to end in `.conf`, or move it out of the directory. |
 | `<pending file> exists; merge new defaults into <config file>; review it with: <command>` | An upgrade left new defaults beside the configuration file, in a `.new` or `.pacnew` copy. The command is `tmpcleaner --check-config` with `--review-defaults=new` or `--review-defaults=pacnew`. It starts with `TMPCLEANER_CONF=` and the file when the configuration file is not `/etc/tmpcleaner/tmpcleaner.conf`. | Follow [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade). |
 | `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. | Create the directory, or correct the setting. |
 | `metrics target <file> is a directory or symlink to a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` path itself leads to a directory. The check does not read or judge the contents of a `.prom` file. | Move the directory or symlink away, or choose another file name. |

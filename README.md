@@ -145,6 +145,11 @@ A directory the preview announces stays if it still holds a kept entry, so it
 gets no rule of its own. See [docs/cli-reference.md](docs/cli-reference.md#options).
 A `*.conf` file in `/etc/tmpcleaner/tmpcleaner.conf.d/` works the same and
 survives package upgrades (see [docs/configuration.md](docs/configuration.md)).
+If you edited `tmpcleaner.conf`, an upgrade can leave new defaults beside it in
+`tmpcleaner.conf.pacnew` or `tmpcleaner.conf.new`, and `tmpcleaner --status`
+warns until you
+[merge the new defaults](docs/configuration.md#merge-new-defaults-after-an-upgrade).
+
 Without root, a job can instead create a regular `.tmpcleaner-keep` file in its
 `/tmp/<dir>` or `/tmp/<dir>/<subdir>` directory and remove it when done
 (`TMPCLEANER_MARKER_DEPTH` allows deeper job directories; see
@@ -171,9 +176,9 @@ their own ages), and the other service settings are in
 |----------|----------|
 | [docs/installation.md](docs/installation.md) | Requirements, AUR and source installs, Makefile variables and targets, uninstalling |
 | [docs/what-gets-deleted.md](docs/what-gets-deleted.md) | Age rules for files and directories, and everything that is never deleted |
-| [docs/configuration.md](docs/configuration.md) | Exclusion list, environment variables, age override, pressure mode, removal listing |
+| [docs/configuration.md](docs/configuration.md) | Exclusion list, merging new defaults after an upgrade, environment variables, age override, pressure mode, removal listing |
 | [docs/cli-reference.md](docs/cli-reference.md) | Every option, `--check` verdicts and reasons, exit statuses |
-| [docs/status-and-logs.md](docs/status-and-logs.md) | Timer status, cleanup and rehearsal logs, JSON records, removal listings, Prometheus metrics, scratch directory, timer interval |
+| [docs/status-and-logs.md](docs/status-and-logs.md) | Status report and warnings, timer status, cleanup and rehearsal logs, JSON records, removal listings, Prometheus metrics, scratch directory, timer interval |
 
 **Maintainer docs**
 

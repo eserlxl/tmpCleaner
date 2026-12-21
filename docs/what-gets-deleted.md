@@ -190,7 +190,8 @@ to keep the target itself.
 You can repeat these steps when younger entries age or files in use are
 released. The next run reads `50-keep.conf` directly. Package upgrades keep
 an edited config (pacman writes new defaults to `.pacnew`, `make install` to
-`tmpcleaner.conf.new`).
+`tmpcleaner.conf.new`). See
+[Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade).
 
 To protect a path from the distribution's own cleaner too, put the same line in
 a `tmpfiles.d` file instead, for example `/etc/tmpfiles.d/my-long-job.conf`;

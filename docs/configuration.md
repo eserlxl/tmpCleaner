@@ -22,8 +22,11 @@ locale), each followed by a newline, so packages and configuration management
 tools can install their own exclusions (for example
 `/etc/tmpcleaner/tmpcleaner.conf.d/50-my-job.conf`) without editing
 `tmpcleaner.conf`. Other filenames and directories (including `*.conf`
-subdirectories and symlinks to directories) in the directory are silently
-ignored. When `TMPCLEANER_CONF_D` is unset or empty, a missing or empty
+subdirectories and symlinks to directories) in the directory are ignored
+without a message. The exception is `tmpcleaner --status`: it warns about a
+regular file or symlink whose name does not end in `.conf`, unless the name
+starts with a dot. See [Status warnings](status-and-logs.md#status-warnings).
+When `TMPCLEANER_CONF_D` is unset or empty, a missing or empty
 `*.conf.d` directory is not an error; when `TMPCLEANER_CONF_D` is non-empty,
 that path must exist as a readable, searchable directory so a typo never
 silently drops drop-in exclusions. A missing or unreadable `TMPCLEANER_CONF_D`,
@@ -161,6 +164,12 @@ An upgrade keeps an edited `tmpcleaner.conf` and puts the new defaults beside it
 A source install writes `tmpcleaner.conf.new`. An Arch package upgrade writes
 `tmpcleaner.conf.pacnew`.
 
+The two files come back at different times. Pacman writes `.pacnew` only when
+the packaged defaults change. `make install` and `make install-conf` write `.new`
+every time the live file has local edits, even when the defaults are unchanged.
+To stop that, see
+[Replace the live file or delete the pending file](#replace-the-live-file-or-delete-the-pending-file).
+
 `tmpcleaner --status` prints a `warning:` line while either file exists.
 The warning also makes `tmpcleaner --status --require-ready` exit `1`.
 Merging by hand does not clear it. The pending file must replace the live file
@@ -294,6 +303,20 @@ To keep the live file instead, copy the new defaults you want into it with
 ```sh
 sudo rm -- /etc/tmpcleaner/tmpcleaner.conf.pacnew
 ```
+
+On a source install, a live file that still has local edits gets a new
+`tmpcleaner.conf.new` at the next `make install` or `make install-conf`. The
+`--status` warning and the `--require-ready` failure come back with it. To end
+this cycle, keep the live file equal to the shipped file:
+
+- Put every local rule in a drop-in. The export above does this only for missing
+  unaged `x` rules. Move other added rules by hand.
+- Replace the live file with the pending file without editing the pending file.
+
+A drop-in cannot change or remove a rule of the shipped file. To change only the
+age of the shipped `/tmp` rule, [set `TMPCLEANER_AGE`](#override-the-age). It
+applies to every `d` and `D` rule with a finite age. If you need any other change
+to a shipped rule, keep it in the live file and merge `.new` after each install.
 
 Check the result:
 
