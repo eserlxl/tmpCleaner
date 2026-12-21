@@ -1,6 +1,6 @@
 # Configuration
 
-The exclusion list, service environment variables, age overrides, pressure mode, and removal listings.
+The exclusion list, merging new defaults after an upgrade, service environment variables, age overrides, pressure mode, and removal listings.
 
 ## Exclusion rules
 
@@ -56,42 +56,6 @@ task:
 `validate: 'env TMPCLEANER_CONF=%s TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d tmpcleaner --check-config'`)
 or to validate a candidate drop-in directory in CI against the shipped main
 file (`TMPCLEANER_CONF=./tmpcleaner.conf TMPCLEANER_CONF_D=/path/to/candidate.conf.d tmpcleaner --check-config`).
-
-Before merging upgrade defaults, run `tmpcleaner --check-config --review-defaults=new`
-for a source install or `tmpcleaner --check-config --review-defaults=pacnew`
-for an Arch package upgrade. Keep `TMPCLEANER_CONF` pointed at the live main
-file. The review validates its `.new` or `.pacnew` sibling with the live
-drop-in directory (`TMPCLEANER_CONF_D` when set and non-empty, otherwise
-`<live-config>.d`).
-
-The review compares declarations. Each unaged lowercase `x` declaration in
-the live main file needs a match in the pending file or the effective drop-ins,
-including any staged drop-ins. The decoded action, including modifiers, and
-the exact path field must match. Keep the same quoting, escapes and glob
-spelling. One matching declaration covers duplicates. A finite-age rule,
-uppercase `X`, package exclusion or temporary filter cannot stand in for the
-declaration. The review does not expand paths or globs for this comparison
-or determine which rule wins at runtime. It reports each missing declaration
-by live file and line number on stderr and exits `1`.
-
-Use `tmpcleaner --print-missing-exclusions=new` or
-`tmpcleaner --print-missing-exclusions=pacnew` to export those rules into a
-staged drop-in. The export preserves the first missing line for each
-declaration, including quoting and indentation, with LF line endings.
-It validates the live file and the pending defaults with their effective
-drop-ins, then validates the pending rules and export together before writing
-stdout. Exit `0` with empty stdout means all declarations are already retained.
-The export writes only to scratch and stdout. It skips the cleanup preview,
-process scan, marker walk and `df` call.
-
-Stage the export and check it alongside the pending defaults before
-installing it in the live drop-in directory.
-
-```sh
-tmpcleaner --print-missing-exclusions=pacnew > /path/to/local-exclusions.tmp &&
-  tmpcleaner --check-config --review-defaults=pacnew \
-    --drop-in=50-local.conf=/path/to/local-exclusions.tmp
-```
 
 To validate or preview one or more staged drop-in files alongside the live main
 configuration and existing sibling drop-ins without copying them into a
@@ -217,6 +181,135 @@ tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
 ```
 
 `--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 18 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
+
+## Merge new defaults after an upgrade
+
+An upgrade keeps an edited `tmpcleaner.conf` and puts the new defaults beside it.
+A source install writes `tmpcleaner.conf.new`. An Arch package upgrade writes
+`tmpcleaner.conf.pacnew`.
+
+`tmpcleaner --status` prints a `warning:` line while either file exists.
+The warning also makes `tmpcleaner --status --require-ready` exit `1`.
+Merging by hand does not clear it. The pending file must replace the live file
+or be deleted.
+
+The commands below use `pacnew` and the default paths. For a source install,
+replace `pacnew` with `new`. For a custom `CONFDIR`, replace `/etc/tmpcleaner`
+with that directory and set `TMPCLEANER_CONF` for each `tmpcleaner` command.
+If the service uses a custom `TMPCLEANER_CONF_D`, set that variable too and
+install the drop-in in that directory. If the service reads these settings from
+an environment file, pass `--env-file=FILE` instead. The review and the export
+do not read the unit's `Environment=` lines. The review command that `--status`
+prints does not include `TMPCLEANER_CONF_D`.
+
+The review and the export need systemd 256 or newer. On an older version, skip
+both and start at [Compare the other local edits](#compare-the-other-local-edits).
+Keep your local exclusions in the pending file too.
+
+### Review the pending file
+
+Before merging upgrade defaults, run `tmpcleaner --check-config --review-defaults=new`
+for a source install or `tmpcleaner --check-config --review-defaults=pacnew`
+for an Arch package upgrade. Keep `TMPCLEANER_CONF` pointed at the live main
+file. The review validates its `.new` or `.pacnew` sibling with the live
+drop-in directory (`TMPCLEANER_CONF_D` when set and non-empty, otherwise
+`<live-config>.d`).
+
+The review compares declarations. Each unaged lowercase `x` declaration in
+the live main file needs a match in the pending file or the effective drop-ins,
+including any staged drop-ins. The decoded action, including modifiers, and
+the exact path field must match. Keep the same quoting, escapes and glob
+spelling. One matching declaration covers duplicates. A finite-age rule,
+uppercase `X`, package exclusion or temporary filter cannot stand in for the
+declaration. The review does not expand paths or globs for this comparison
+or determine which rule wins at runtime. It reports each missing declaration
+by live file and line number on stderr and exits `1`.
+
+### Keep missing exclusions in a drop-in
+
+Use `tmpcleaner --print-missing-exclusions=new` or
+`tmpcleaner --print-missing-exclusions=pacnew` to export those rules into a
+staged drop-in. The export preserves the first missing line for each
+declaration, including quoting and indentation, with LF line endings.
+It validates the live file and the pending defaults with their effective
+drop-ins, then validates the pending rules and export together before writing
+stdout. Exit `0` with empty stdout means all declarations are already retained.
+The export writes only to scratch and stdout. It skips the cleanup preview,
+process scan, marker walk and `df` call.
+
+Choose a drop-in name that is not in use. `--drop-in` checks the staged file in
+place of an existing drop-in with the same name.
+
+Stage the export and check it alongside the pending defaults before
+installing it in the live drop-in directory.
+
+```sh
+tmpcleaner --print-missing-exclusions=pacnew > /path/to/local-exclusions.tmp &&
+  tmpcleaner --check-config --review-defaults=pacnew \
+    --drop-in=50-local.conf=/path/to/local-exclusions.tmp
+```
+
+Read the staged file. If it is empty, skip the next command. Otherwise install
+it once the check exits `0`. The command installs nothing if the name is already
+in use:
+
+```sh
+[ ! -e /etc/tmpcleaner/tmpcleaner.conf.d/50-local.conf ] &&
+  sudo install -m 644 -- /path/to/local-exclusions.tmp \
+    /etc/tmpcleaner/tmpcleaner.conf.d/50-local.conf
+```
+
+To drop an exclusion on purpose, leave it out of the drop-in and delete its line
+from the live file with `sudoedit`. The review reports it until then.
+
+### Compare the other local edits
+
+The review covers only unaged lowercase `x` declarations. It does not report a
+changed age, an added cleanup rule, an aged `x`, an uppercase `X` or a default
+rule you removed. Compare the two files yourself:
+
+```sh
+diff -u /etc/tmpcleaner/tmpcleaner.conf /etc/tmpcleaner/tmpcleaner.conf.pacnew
+```
+
+Lines starting with `-` are only in the live file. Lines starting with `+` are
+only in the pending file. An exclusion that you saved in a drop-in can stay a
+`-` line. Make every other local edit you want to keep in the pending file:
+
+```sh
+sudoedit /etc/tmpcleaner/tmpcleaner.conf.pacnew
+```
+
+Run `diff` again until you accept every remaining difference.
+
+### Replace the live file or delete the pending file
+
+After you have read the final `diff`, replace the live file. This discards every
+remaining `-` line. The move runs only if the review exits `0`:
+
+```sh
+tmpcleaner --check-config --review-defaults=pacnew &&
+  sudo mv -- /etc/tmpcleaner/tmpcleaner.conf.pacnew /etc/tmpcleaner/tmpcleaner.conf
+```
+
+On systemd older than 256, run only the `sudo mv` command.
+
+To keep the live file instead, copy the new defaults you want into it with
+`sudoedit /etc/tmpcleaner/tmpcleaner.conf`. Then delete the pending file:
+
+```sh
+sudo rm -- /etc/tmpcleaner/tmpcleaner.conf.pacnew
+```
+
+Check the result:
+
+```sh
+tmpcleaner --status
+```
+
+The `config:` line should end in `valid`, with no `warning:` line for a pending
+file. On systemd older than 256, the `config:` line says `not checked`.
+If both `.new` and `.pacnew` exist, repeat the steps for the other file.
 
 ## Environment variables
 

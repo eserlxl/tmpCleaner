@@ -31,7 +31,8 @@ The package prints that review command after an install or upgrade while
 `/etc/tmpcleaner/tmpcleaner.conf.pacnew` exists.
 Use `tmpcleaner --print-missing-exclusions=pacnew` to export those rules to a
 staging file, then review it as a drop-in before merging the new defaults.
-See [Configuration](configuration.md#exclusion-rules).
+See [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade)
+for all the steps, including how to clear the `--status` warning.
 
 You can adjust `/etc/tmpcleaner/tmpcleaner.conf` before the first preview.
 After generation succeeds, the commands append the suggested rules to
@@ -154,12 +155,17 @@ Staged installs skip all service actions with either value.
 
 On reinstall, both targets replace `/etc/tmpcleaner/tmpcleaner.conf` if it matches the shipped file or the saved `tmpcleaner.conf.default`. Otherwise they keep the live policy and write the new defaults to `tmpcleaner.conf.new` for merging. This also preserves local edits on installations that predate `.default`.
 
-Before merging a `.new` copy, run `tmpcleaner --check-config --review-defaults=new`.
-If you installed with a custom `CONFDIR`, set `TMPCLEANER_CONF` to the live
-configuration path. The review checks the pending file with the live drop-ins
+When either target writes a `.new` copy, it prints a notice and the command that
+reviews the copy. Run that command before merging. It is
+`tmpcleaner --check-config --review-defaults=new` with the full path of the
+installed program. If you installed with a custom `CONFDIR`, it also sets
+`TMPCLEANER_CONF` to the live configuration path. Set that variable yourself for
+other `tmpcleaner` commands. The review checks the pending file with the live drop-ins
 and reports missing unaged `x` declarations without editing either file.
 Use `tmpcleaner --print-missing-exclusions=new` to export the missing rules to a
-staging file for [review as a drop-in](configuration.md#exclusion-rules).
+staging file, then review it as a drop-in before merging the new defaults.
+See [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade)
+for all the steps, including how to clear the `--status` warning.
 
 The installer finishes writing the new policy and its `.default` copy to temporary files in the configuration directory before renaming either into place. A timer firing during an upgrade reads either the complete previous policy or the complete new one. An interrupted copy or failed unit generation leaves the previous exclusions in place.
 
