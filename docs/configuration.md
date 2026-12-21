@@ -61,14 +61,9 @@ To validate or preview one or more staged drop-in files alongside the live main
 configuration and existing sibling drop-ins without copying them into a
 temporary directory or editing `/etc/tmpcleaner/tmpcleaner.conf.d/`, pass
 repeatable `--drop-in=[NAME=]FILE` to `--check-config` or another read-only
-mode (`--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`,
-`--check`, `--check0`, or `--print-missing-exclusions=new|pacnew`):
-`--drop-in=NAME=FILE` replaces an existing `NAME` or inserts `FILE` at `NAME`'s
-`C`-locale byte-order position among the `*.conf` drop-ins (`NAME` must be a
-valid `*.conf` basename without `/` or a leading `.`), and `--drop-in=FILE`
-appends `FILE` after existing and named drop-ins in argument order (each `FILE`
-must be an absolute path to a readable regular file). For example, in an
-Ansible `template` or `copy` task deploying `50-my-job.conf`, use
+mode. The [CLI reference](cli-reference.md#previews-and-cleanup-filters) lists
+the modes that accept it and explains where each file is placed. For example,
+in an Ansible `template` or `copy` task deploying `50-my-job.conf`, use
 `validate: 'tmpcleaner --check-config --drop-in=50-my-job.conf=%s'`, or in a
 Puppet `file` resource, use
 `validate_cmd => 'tmpcleaner --check-config --drop-in=50-my-job.conf=%'`, or
@@ -88,14 +83,13 @@ Exit status 0 confirms that all requested paths are kept in the current
 snapshot. Exit status 1 means at least one would be removed, and 2 means the
 check failed. A later cleanup run can see different ages and protections.
 
-Real cleanup runs (including `TMPCLEANER_PREVIEW=1` or
-`TMPCLEANER_PREVIEW=summary` without explicit `--dry-run`), standalone exports,
-and `--status` reject `--drop-in` with exit `2`. To validate a candidate
-service environment file without shell sourcing, pass `--env-file=FILE` (for
-example, Ansible `validate: 'tmpcleaner --check-config --env-file=%s'` or
-Puppet `validate_cmd => 'tmpcleaner --check-config --env-file=%'`).
-It needs no root and skips the in-use scan, the `.tmpcleaner-keep` marker walk
-and any cleanup preview, except that aged `x` and `X` globs still enumerate the
+To validate a candidate service environment file without shell sourcing, pass
+`--env-file=FILE` (for example, Ansible
+`validate: 'tmpcleaner --check-config --env-file=%s'` or Puppet
+`validate_cmd => 'tmpcleaner --check-config --env-file=%'`).
+
+`--check-config` needs no root and skips the in-use scan, the
+`.tmpcleaner-keep` marker walk and any cleanup preview, except that aged `x` and `X` globs still enumerate the
 `/tmp` directories they match (failing if a matched directory is unreadable), as
 in every mode. Unlike `--print-rules`, which parses only `x`/`X` lines, it
 passes every rule to `systemd-tmpfiles`, so an invalid age, mode, user or type
@@ -160,27 +154,6 @@ Records may use LF or CRLF endings, with spaces or tabs between fields.
 Any raw NUL byte or any other raw carriage return (CR), form feed (FF) or
 vertical tab (VT) is rejected, including in comments and `x`/`X` records, before
 rules are forwarded. Generated exclusions retain their encoded control-byte paths.
-
-Service environment settings below go in a unit drop-in via `sudo systemctl edit tmpcleaner.service` (works for both AUR and source installs).
-Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the unit's `Environment=` lines, and `sudo` drops exported variables, so pass the same settings to preview what the service will do (for example `sudo env TMPCLEANER_AGE=6h tmpcleaner --dry-run`).
-
-To share one set of `TMPCLEANER_*` settings between `tmpcleaner.service` and manual or configuration-management runs without retyping them or sourcing them in a shell, put the settings in a regular file (for example `/etc/tmpcleaner/tmpcleaner.env`) and point the unit drop-in at it with `EnvironmentFile=`:
-
-```ini
-[Service]
-EnvironmentFile=/etc/tmpcleaner/tmpcleaner.env
-```
-
-Then pass the same absolute file to manual previews, checks, rule dumps, validation or status reports with `--env-file=FILE`:
-
-```sh
-sudo tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env
-sudo tmpcleaner --check /tmp/my-job/file --env-file=/etc/tmpcleaner/tmpcleaner.env
-tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
-tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
-```
-
-`--env-file=FILE` parses `FILE` directly without shell evaluation (blank lines, `#`/`;` comments, and `KEY=VALUE` with optional simple single or double quoting), restricts `KEY` to the 18 `TMPCLEANER_*` variables below, rejects unknown keys (such as `PATH`), shell syntax, or raw NUL/control bytes fail-closed, and applies only keys unset in the caller's environment so explicit overrides such as `sudo env TMPCLEANER_AGE=1h tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env` or `TMPCLEANER_PREVIEW=` always take precedence. It is accepted once on cleanup runs, `--dry-run`, `--print-rules`, `--print-removable0`, `--suggest-exclusions`, `--check`, `--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew` and `--status`; standalone `--print-in-use0`, `--print-holders0`, `--print-markers0` and `--print-expired-markers0` remain argument-free. See [the CLI reference](cli-reference.md#previews-and-cleanup-filters).
 
 ## Merge new defaults after an upgrade
 
@@ -313,6 +286,29 @@ If both `.new` and `.pacnew` exist, repeat the steps for the other file.
 
 ## Environment variables
 
+Service environment settings below go in a unit drop-in via `sudo systemctl edit tmpcleaner.service` (works for both AUR and source installs).
+Manual runs such as `sudo tmpcleaner --dry-run` or `--check` do not read the unit's `Environment=` lines, and `sudo` drops exported variables, so pass the same settings to preview what the service will do (for example `sudo env TMPCLEANER_AGE=6h tmpcleaner --dry-run`).
+
+To share one set of `TMPCLEANER_*` settings between `tmpcleaner.service` and manual or configuration-management runs without retyping them or sourcing them in a shell, put the settings in a regular file (for example `/etc/tmpcleaner/tmpcleaner.env`) and point the unit drop-in at it with `EnvironmentFile=`:
+
+```ini
+[Service]
+EnvironmentFile=/etc/tmpcleaner/tmpcleaner.env
+```
+
+Then pass the same absolute file to manual previews, checks, rule dumps, validation or status reports with `--env-file=FILE`:
+
+```sh
+sudo tmpcleaner --dry-run --env-file=/etc/tmpcleaner/tmpcleaner.env
+sudo tmpcleaner --check /tmp/my-job/file --env-file=/etc/tmpcleaner/tmpcleaner.env
+tmpcleaner --check-config --env-file=/etc/tmpcleaner/tmpcleaner.env
+tmpcleaner --status --env-file=/etc/tmpcleaner/tmpcleaner.env
+```
+
+The [CLI reference](cli-reference.md#previews-and-cleanup-filters) gives the file
+syntax, the modes that accept `--env-file` and how the caller's environment
+overrides the file.
+
 - `TMPCLEANER_CONF`: Path to configuration file (default: `/etc/tmpcleaner/tmpcleaner.conf`; regular files in `$TMPCLEANER_CONF.d/*.conf` are read after it unless `TMPCLEANER_CONF_D` is set).
 - `TMPCLEANER_CONF_D`: Path to the drop-in directory holding `*.conf` files read after the main file in `C`-locale byte order (unset or empty: `$TMPCLEANER_CONF.d`, which may be absent). When non-empty, the directory must exist as a readable, searchable directory; a missing path, dangling symlink, non-directory, or unreadable directory stops every mode before cleaning.
 - `TMPCLEANER_AGE`: Override finite durations on `d` and `D` rules (any modifier) (e.g. `6h`, `30m`; empty or invalid stops the run).
@@ -321,8 +317,8 @@ If both `.new` and `.pacnew` exist, repeat the steps for the other file.
 - `TMPCLEANER_PROTECT_TMPDIR`: Set to `1` to protect live processes' `TMPDIR` directories strictly below `/tmp` when owned by the declaring process's real UID (default: off).
 - `TMPCLEANER_REQUIRE_COMPLETE_SCAN`: Set to `1` to refuse cleanup when the live process scan, `/tmp` inode walk or marker walk is incomplete. Unset or empty tolerates partial results. Other values stop before cleaning.
 - `TMPCLEANER_PREVIEW`: Set to `1` to make cleanup runs use `--dry-run`, or `summary` for `--dry-run --summary-only` (omitting per-path `Would remove`/`Would restore` lines while keeping warnings, errors, counts, the top-10 breakdown and JSON); unset or empty keeps normal cleanup. Other values stop before cleaning.
-- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; previews, `--check`/`--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
-- `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; previews, `--check`/`--check0`, `--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`, `--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`, `--print-expired-markers0`, `--print-removable0`, and `--suggest-exclusions` are unaffected).
+- `TMPCLEANER_MAX_SCAN_AGE`: Refuse real cleanup if the in-use scan and snapshot walk took longer than this many seconds (positive integer, at most six digits; unset or empty keeps no limit; applies to real cleanup runs only).
+- `TMPCLEANER_CLEANUP_TIMEOUT`: Stop real cleanup if `systemd-tmpfiles --clean` runs longer than this many seconds (positive integer, at most six digits; unset or empty keeps no timeout; applies to real cleanup runs only).
 - `TMPCLEANER_FULL_PERCENT`: Threshold percentage of `/tmp` usage (1-100; empty or invalid stops the run like `TMPCLEANER_AGE=`); the larger of block and inode usage counts (`-` is 0), and a `df` error aborts pressure-mode runs. `--check-config` and `--print-missing-exclusions=new|pacnew` skip `df`. `--status` reports `unavailable` on a `df` error.
 - `TMPCLEANER_FULL_AGE`: Age duration to override finite `d` and `D` durations when `/tmp` usage meets or exceeds `TMPCLEANER_FULL_PERCENT` (empty or invalid stops the run like `TMPCLEANER_AGE=`).
 - `TMPCLEANER_LIST`: Set to `1` for escaped removal logs, `top` for the top-10 per-entry breakdown, or `nul` for raw NUL-separated paths on stdout (real runs only; default: off).

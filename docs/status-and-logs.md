@@ -336,14 +336,12 @@ cannot emit a completion record. Setting opt-in
 below `tmpcleaner.service`'s `TimeoutStartSec` stops a hung
 `systemd-tmpfiles --clean` cleanly with exit `124` (or `137` on `SIGKILL`
 escalation) and `failure="backend"` while still running post-cleanup
-accounting and emitting the completion record and Prometheus metrics. Preview, check and status modes emit no completion record,
-including when they fail. `--dry-run`, `TMPCLEANER_PREVIEW=1` and
-`TMPCLEANER_PREVIEW=summary` runs emit a
-[preview record](#preview-records) instead. `--check`, `--check0`,
-`--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`,
-`--print-rules`, `--print-in-use0`, `--print-holders0`, `--print-markers0`,
-`--print-expired-markers0`, `--print-removable0` and `--suggest-exclusions` emit no JSON
-record in response to `TMPCLEANER_SUMMARY=json`.
+accounting and emitting the completion record and Prometheus metrics.
+
+Only real runs emit a completion record. Only `--dry-run` previews, explicit or
+from `TMPCLEANER_PREVIEW`, emit a [preview record](#preview-records). No other
+mode emits a JSON record in response to `TMPCLEANER_SUMMARY=json`, including
+when it fails.
 
 Unset or empty preserves the default prose output; enabling it leaves exit
 statuses unchanged. Any value other than `json` or empty stops the run before
@@ -386,13 +384,10 @@ run atomically writes `tmpcleaner_removed_files`,
 gauges, together with five cumulative counters (`tmpcleaner_runs_total`,
 `tmpcleaner_failures_total`, `tmpcleaner_removed_files_total`,
 `tmpcleaner_removed_directories_total`, and `tmpcleaner_removed_bytes_total`),
-for the Prometheus `node_exporter` textfile collector. Preview, check and status modes
-(`--dry-run`, including `TMPCLEANER_PREVIEW=1` and `TMPCLEANER_PREVIEW=summary`,
-`--print-rules`, `--print-in-use0`, `--print-holders0`,
-`--print-markers0`, `--print-expired-markers0`, `--print-removable0`, `--check`, `--check0`,
-`--check-config`, `--print-missing-exclusions=new|pacnew`, `--status`,
-`--suggest-exclusions`) never touch the file. A write failure logs one line to
-stderr without changing the run's exit status.
+for the Prometheus `node_exporter` textfile collector.
+Only real runs write the metrics file. No other mode touches it, including a
+preview from `TMPCLEANER_PREVIEW`. A write failure logs one line to stderr
+without changing the run's exit status.
 
 Publication serializes concurrent runs on a persistent sibling `<name>.lck`
 directory in the textfile collector directory (for example `tmpcleaner.lck`
