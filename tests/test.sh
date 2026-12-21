@@ -13581,6 +13581,57 @@ st_env=TMPCLEANER_FULL_PERCENT=50
 st_ready_check child-warning 1 0 'tmpcleaner: pressure mode needs both '
 st_env2="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/st.err")"
 st_ready_check journal-warning 1 0 '<4>tmpcleaner: pressure mode needs both '
+# A child warning is recognised by its priority, not its text. A copy of the script
+# with a reworded advisory stands in for a warning added later.
+sed 's/tmpcleaner: pressure mode needs both /tmpcleaner: unlisted advisory about /' "$here/tmpcleaner" > "$cfg/st-unlisted.sh"
+st_unlisted='unlisted advisory about TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT'
+st_script=$cfg/st-unlisted.sh
+for st_tag in '' '<4>'; do
+	st_env2=
+	[ -z "$st_tag" ] || st_env2="JOURNAL_STREAM=$(stat -L -c '%d:%i' "$cfg/st.err")"
+	st_ready_check "unlisted-warning$st_tag" 1 0 "${st_tag}tmpcleaner: $st_unlisted"
+	st_run --json
+	if [ "$st_status" -ne 0 ] || ! st_untouched ||
+		! grep -Fq "\"warnings\":[\"$st_unlisted\"]}" "$cfg/st.out" ||
+		[ "$(cat "$cfg/st.err")" != "${st_tag}tmpcleaner: $st_unlisted" ]; then
+		echo "FAIL: --status --json must collect a child warning by its priority and keep its stderr line (${st_tag:-untagged})"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_script='' st_env2=''
+rm -f "$cfg/st-unlisted.sh"
+# systemd tools log to the journal instead of a stderr that JOURNAL_STREAM names,
+# unless SYSTEMD_LOG_TARGET selects the console; their messages must stay on stderr.
+cat > "$cfg/st-bin/systemd-path" <<'SHIM'
+#!/bin/sh
+if [ "${SYSTEMD_LOG_TARGET:-auto}" != auto ] ||
+	[ "${JOURNAL_STREAM:-}" != "$(stat -L -c '%d:%i' "/proc/$$/fd/2")" ]; then
+	echo 'Failed to query the temporary directory' >&2
+fi
+exit 1
+SHIM
+chmod +x "$cfg/st-bin/systemd-path"
+printf 'd %s - - - amM:12h\nX %%T/job-* - - - amM:1h\n' "$st_root" > "$cfg/st-specifier.conf"
+st_env=TMPCLEANER_CONF=$cfg/st-specifier.conf
+st_ready_check child-tool-stderr 1 1 'Failed to query the temporary directory'
+rm -f "$cfg/st-bin/systemd-path" "$cfg/st-specifier.conf"
+# Without the identity of the spool the child cannot tag its warnings.
+cat > "$cfg/st-bin/stat" <<SHIM
+#!/bin/sh
+case "\$*" in */status-diagnostics) echo 'stat: cannot identify the spool' >&2; exit 1 ;; esac
+exec "$(command -v stat)" "\$@"
+SHIM
+chmod +x "$cfg/st-bin/stat"
+st_env=
+st_run --require-ready
+if [ "$st_status" -ne 1 ] || ! st_untouched || ! st_has "config: $cfg/st.conf: invalid (errors on stderr)" ||
+	[ "$(cat "$cfg/st.err")" != 'stat: cannot identify the spool' ]; then
+	echo 'FAIL: --status --require-ready must exit 1 when it cannot have child warnings tagged'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -f "$cfg/st-bin/stat"
 st_env='' st_env2=''
 mv -f -- "$cfg/st-tmpcleaner" "$cfg/st-bin/tmpcleaner"
 st_units "$cfg/st-bin/tmpcleaner"

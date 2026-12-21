@@ -234,7 +234,14 @@ status-ready-warnings	[ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]
 status-ready-warning-line	[ "$1" != warning ] || status_warned=1	:	FAIL: --status --require-ready must exit 1 and preserve the report (wrong-target, prose)
 status-ready-child-warnings	status_warning($0) { found = 1; exit }	0 { found = 1; exit }	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
 status-ready-spool	if [ -z "$status_json$require_ready" ]; then	if [ -z "$status_json" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
-status-ready-journal-priority	if [ -n "$status_json$require_ready" ] && [ -n "$warn_tag" ]; then	if [ -n "$status_json" ] && [ -n "$warn_tag" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (journal-warning, prose)
+status-ready-journal-priority	if [ -n "$status_json$require_ready" ]; then	if [ -n "$status_json" ]; then	FAIL: --status --require-ready must exit 1 and preserve the report (journal-warning, prose)
+status-json-child-priority	if [ -n "$status_json$require_ready" ]; then	if [ -n "$require_ready" ]; then	FAIL: --status --json must collect a child warning by its priority and keep its stderr line (untagged)
+status-child-warning-text	{ return line ~ /^<4>tmpcleaner: / }	{ return line ~ /^<4>tmpcleaner: (warning: |pressure mode needs both )/ }	FAIL: --status --require-ready must exit 1 and preserve the report (unlisted-warning, prose)
+status-child-relay-strip	sed 's/^<[34]>tmpcleaner: /tmpcleaner: /' "$scratch/status-diagnostics"	cat -- "$scratch/status-diagnostics"	FAIL: --status --require-ready must exit 1 and preserve the report (child-warning, prose)
+status-child-relay-strip-errors	s/^<[34]>tmpcleaner: /tmpcleaner: /	s/^<4>tmpcleaner: /tmpcleaner: /	FAIL: --status --require-ready must exit 1 and preserve the report (invalid-config, prose)
+status-child-relay-journal	if [ -n "$warn_tag" ]; then	if false; then	FAIL: --status --require-ready must exit 1 and preserve the report (journal-warning, prose)
+status-child-log-target	[ -n "$warn_tag" ] || [ "${SYSTEMD_LOG_TARGET:-auto}" != auto ] || export SYSTEMD_LOG_TARGET=console	:	FAIL: --status --require-ready must exit 1 and preserve the report (child-tool-stderr, prose)
+status-child-spool-identity	"$scratch/status-diagnostics") || exit 1	"$scratch/status-diagnostics") || :	FAIL: --status --require-ready must exit 1 when it cannot have child warnings tagged
 status-age-requires-status	if [ -n "$has_max_run_age" ] && [ "${1:-}" != --status ]; then	if false; then	rc 0, want 2 and 'tmpcleaner: --max-run-age requires --status'
 status-age-allow	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--json --require-ready' "$@"	rc 2, want 2 and 'invalid --max-run-age: '
 status-age-repeat	if [ "$max_run_age_count" -gt 1 ]; then	if false; then	FAIL: --status must reject repeated --max-run-age with exit 2 before probing

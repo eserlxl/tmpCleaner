@@ -65,11 +65,9 @@ resolve_path() {
 }
 scratch='' metrics_ready='' config_before='' summary_files=0 summary_directories=0 summary_bytes=0 counts_available=false
 dry_run_mode='' preview_files=0 preview_directories=0 preview_bytes=0 preview_counts=false
+# The spooled --check-config child always tags its warnings, whatever they say.
 status_warning_awk='
-	function status_warning(line) {
-		return line ~ /^<4>tmpcleaner: / ||
-			line ~ /^tmpcleaner: (warning: |pressure mode needs both |age override skipped for: |exclusion exceeds the tmpfiles path limit, )/
-	}'
+	function status_warning(line) { return line ~ /^<4>tmpcleaner: / }'
 write_status_json() {
 	status_records=/dev/null status_diagnostics=/dev/null
 	if [ -n "$scratch" ]; then
@@ -113,7 +111,7 @@ write_status_json() {
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 1 }; RS = ARGIND == 1 ? "\n" : "\0" }
 		ARGIND == 1 {
 			if (status_warning($0)) {
-				sub(/^(<4>)?tmpcleaner: (warning: )?/, "")
+				sub(/^<4>tmpcleaner: (warning: )?/, "")
 				records["warning", ++count["warning"]] = $0
 			}
 			next
@@ -3731,10 +3729,13 @@ EOF
 			for status_key in $env_allowlist; do
 				eval "[ -z \"\$status_set_$status_key\" ] || { $status_key=\$status_val_$status_key; export $status_key; }"
 			done
-			# Keep the same journal priorities when spooling stderr.
-			if [ -n "$status_json$require_ready" ] && [ -n "$warn_tag" ]; then
-				JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/status-diagnostics")
+			# Name the spool as the journal stream so the child tags every diagnostic
+			# with its priority. Untagged warnings would go unnoticed, so fail instead.
+			if [ -n "$status_json$require_ready" ]; then
+				JOURNAL_STREAM=$(stat -L -c '%d:%i' "$scratch/status-diagnostics") || exit 1
 				export JOURNAL_STREAM
+				# Outside the journal, keep systemd tools from logging to it instead of the spool.
+				[ -n "$warn_tag" ] || [ "${SYSTEMD_LOG_TARGET:-auto}" != auto ] || export SYSTEMD_LOG_TARGET=console
 			fi
 			exec sh "$0" --check-config > /dev/null
 		)
@@ -3746,7 +3747,11 @@ EOF
 		fi
 		status_check_exit=0
 		status_run_check_config 2> "$scratch/status-diagnostics" || status_check_exit=$?
-		cat -- "$scratch/status-diagnostics" >&2
+		if [ -n "$warn_tag" ]; then
+			cat -- "$scratch/status-diagnostics" >&2
+		else
+			LC_ALL=C sed 's/^<[34]>tmpcleaner: /tmpcleaner: /' "$scratch/status-diagnostics" >&2
+		fi
 		if [ -n "$require_ready" ] && LC_ALL=C gawk "$status_warning_awk"'
 			status_warning($0) { found = 1; exit }
 			END { exit !found }
