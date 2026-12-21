@@ -4325,8 +4325,42 @@ cleanup_walk_awk='
 		}
 		return tilde " " (files == "" ? "abcm" : files) (dirs == "" ? "ABM" : dirs) " " a
 	}
+	# A decoded mode, user or group field; a missing or empty one reads as "-".
+	function field_value(field) {
+		return field ~ /^["\047]*$/ ? "-" : decode_action(field)
+	}
+	# The mode systemd-tmpfiles compares between rules at one path: "unset", or
+	# the "~" and ":" flags and the octal value without leading zeros. A field
+	# that does not parse keeps its raw text.
+	function mode_key(field, value, flags) {
+		if ((value = field_value(field)) == "-") return "unset"
+		match(value, /^[~:]*/)
+		flags = (index(substr(value, 1, RLENGTH), "~") ? "~" : "") (index(substr(value, 1, RLENGTH), ":") ? ":" : "")
+		value = substr(value, RLENGTH + 1)
+		sub(/^[ \t\n\r]+/, "", value)
+		if (value !~ /^[0-7]+$/) return "raw " field
+		sub(/^0+/, "", value)
+		return flags " " value
+	}
+	# The user or group compared the same way: "unset", or the ":" flag and the
+	# numeric ID. Names are looked up in database, passwd or group, once each. A
+	# name without an ID keeps its raw text.
+	function id_key(field, database, name, flag, cmd, entry, parts) {
+		if ((name = field_value(field)) == "-") return "unset"
+		flag = sub(/^:/, "", name) ? ":" : ""
+		if (name ~ /^[0-9]+$/) return flag " " name
+		# The quoted shell word below cannot hold a single quote.
+		if (name == "" || index(name, "\047")) return "raw " field
+		if (!((database, name) in ids)) {
+			cmd = "getent " database " -- \047" name "\047 2>/dev/null"
+			if ((cmd | getline entry) > 0) split(entry, parts, ":")
+			close(cmd)
+			ids[database, name] = parts[3]
+		}
+		return ids[database, name] == "" ? "raw " field : flag " " ids[database, name]
+	}
 	# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
-	function walk_rule(line, action, f, has_age, root, age_kind) {
+	function walk_rule(line, action, f, has_age, root, rule_key) {
 		action = decode_action(line)
 		if (action !~ /^[dDevqQCrRxX][-=~^+$]*$/) {
 			# Any other rule outside boot keeps each shallower cleanup root out of
@@ -4350,12 +4384,13 @@ cleanup_walk_awk='
 			return
 		}
 		# Glob-capable rules of different types can shadow each other at the
-		# same path: a later one with another age, "~" flag or age-by set is
-		# ignored. An explicit infinity also differs from an unset age.
+		# same path: a later one with another age, "~" flag or age-by set, or
+		# another mode, user or group, is ignored. An explicit value also differs
+		# from an unset field, even an infinity age or the default mode.
 		if (action ~ /^[erRxX]/) {
-			age_kind = age_key(f[6])
-			if ((root in first_glob) && first_glob[root] != age_kind) return
-			first_glob[root] = age_kind
+			rule_key = age_key(f[6]) SUBSEP mode_key(f[3]) SUBSEP id_key(f[4], "passwd") SUBSEP id_key(f[5], "group")
+			if ((root in first_glob) && first_glob[root] != rule_key) return
+			first_glob[root] = rule_key
 		}
 		if (action ~ /^[xX]/) {
 			# X rules wait for resolve_x, once every owner is known.

@@ -4295,6 +4295,65 @@ if [ "$clean_shadow_major" -ge 262 ]; then
 				fail=1
 			fi
 		done
+		# Rules at one path also compare the mode with its "~" and ":" flags and the
+		# resolved user and group with their ":" flag; an unset field differs from
+		# every set one. The backend must report exactly the pairs marked 1 as duplicates.
+		clean_shadow_target=$clean_shadow_root/job/tree
+		# The tty group has no user of the same name.
+		clean_shadow_gid=$(getent group tty | cut -d: -f3)
+		for clean_shadow_case in \
+			"- - tty|- - ${clean_shadow_gid:-tty}|0|the ID of a group that is no user" \
+			'0755 - -|0700 - -|1|another mode' \
+			'0755 - -|- - -|1|an unset mode' \
+			'~0755 - -|0755 - -|1|a mode without ~' \
+			':0755 - -|0755 - -|1|a mode without :' \
+			'0755 - -|755 - -|0|an equal mode without the leading zero' \
+			'~:0755 - -|:~755 - -|0|equal mode flags in another order' \
+			'0755 - -|" 755" - -|0|an equal quoted mode after a blank' \
+			'"" - -|- - -|0|an unset mode after an empty one' \
+			'- root -|- 1 -|1|another user' \
+			'- root -|- - -|1|an unset user' \
+			'- :root -|- root -|1|a user without :' \
+			'- root -|- 0 -|0|an equal numeric user' \
+			'- :0 -|- :root -|0|an equal user name after :' \
+			'- - root|- - 1|1|another group' \
+			'- - root|- - -|1|an unset group' \
+			'- - :root|- - root|1|a group without :' \
+			'- - root|- - 0|0|an equal numeric group' \
+			'- - :0|- - :root|0|an equal group name after :'; do
+			clean_shadow_rest=${clean_shadow_case#*|}
+			clean_shadow_big_r="R $clean_shadow_target ${clean_shadow_rest%%|*} mM:1h"
+			clean_shadow_rest=${clean_shadow_rest#*|}
+			clean_shadow_status=${clean_shadow_rest%%|*}
+			clean_shadow_what=${clean_shadow_rest#*|}
+			printf 'e %s %s mM:1h\n%s\n' "$clean_shadow_target" "${clean_shadow_case%%|*}" "$clean_shadow_big_r" > "$clean_shadow_conf"
+			systemd-tmpfiles --clean --dry-run - < "$clean_shadow_conf" > "$cfg/clean-shadow.probe" 2>&1 || :
+			clean_shadow_dup=0
+			! grep -Fq ': Duplicate line for path ' "$cfg/clean-shadow.probe" || clean_shadow_dup=1
+			if [ "$clean_shadow_dup" -ne "$clean_shadow_status" ]; then
+				echo "FAIL: systemd-tmpfiles must report a same-path R rule as a duplicate only if its mode, user or group differs ($clean_shadow_what)"
+				fail=1
+			fi
+			clean_shadow_verdict="kept: $clean_shadow_target"
+			clean_shadow_plain=$clean_src_fallback
+			clean_shadow_err=$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")
+			if [ "$clean_shadow_status" -eq 0 ]; then
+				clean_shadow_verdict="would be removed: $clean_shadow_target"
+				clean_shadow_plain=
+				clean_shadow_err=$(printf 'tmpcleaner: cleanup rule: %s\ntmpcleaner: rule source: %s' "$clean_shadow_big_r" "$clean_shadow_conf")
+			fi
+			for clean_shadow_mode in --with-sources ''; do
+				status=0
+				clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" ${clean_shadow_mode:+"$clean_shadow_mode"} 2>"$cfg/clean-shadow.err") || status=$?
+				clean_shadow_want=$clean_shadow_plain
+				[ -z "$clean_shadow_mode" ] || clean_shadow_want=$clean_shadow_err
+				if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+					[ "$(grep -v ': Duplicate line for path ' "$cfg/clean-shadow.err" || :)" != "$clean_shadow_want" ]; then
+					echo "FAIL: --check ${clean_shadow_mode:-without --with-sources} must follow the systemd-tmpfiles mode, user and group comparison ($clean_shadow_what)"
+					fail=1
+				fi
+			done
+		done
 	fi
 fi
 rm -rf "$clean_shadow_root" "$clean_shadow_conf" "$cfg/clean-shadow.err" "$cfg/clean-shadow.probe"
@@ -12172,10 +12231,16 @@ if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg
 	echo 'FAIL: --check-config must warn when a literal X inherits a cleanup age'
 	fail=1
 fi
-# Ages that systemd-tmpfiles treats as equal keep a later same-path X active,
-# whatever the spelling of the age-by letters.
-for cc_spelling in selector default tilde e; do
+# Ages, modes, users and groups that systemd-tmpfiles treats as equal keep a later
+# same-path X active, whatever their spelling.
+for cc_spelling in selector default tilde e mode user group; do
 	case "$cc_spelling" in
+		mode) printf 'e %s/keep/cache 0755 - - mM:infinity\nX %s/keep/cache 755 - - mM:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/keep" "$cc_root/keep/cache" > "$cfg/cc.expected" ;;
+		user) printf 'e %s/keep/cache - root - mM:infinity\nX %s/keep/cache - 0 - mM:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/keep" "$cc_root/keep/cache" > "$cfg/cc.expected" ;;
+		group) printf 'e %s/keep/cache - - root mM:infinity\nX %s/keep/cache - - 0 mM:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/keep" "$cc_root/keep/cache" > "$cfg/cc.expected" ;;
 		default) printf 'x %s/infinite - - - infinity\nX %s/infinite - - - abcmABM:infinity\n' "$cc_root" "$cc_root"
 			cc_override_warning "$cc_root/infinite" "$cc_root/infinite" > "$cfg/cc.expected" ;;
 		selector) printf 'x %s/infinite - - - mM:infinity\nX %s/infinite - - - Mm:infinity\n' "$cc_root" "$cc_root"
@@ -12187,14 +12252,15 @@ for cc_spelling in selector default tilde e; do
 	esac > "$cfg/cc.stage"
 	cc_audit_run "--drop-in=$cfg/cc.stage"
 	if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
-		echo "FAIL: --check-config must warn when an X follows an equal age spelled differently ($cc_spelling)"
+		echo "FAIL: --check-config must warn when an X follows an equal rule spelled differently ($cc_spelling)"
 		sed 's/^/  /' "$cfg/cc.err"
 		fail=1
 	fi
 done
 mkdir -p "$cc_root/keep/glob-a/cache"
 for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-first infinite-selector infinite-tilde \
-	infinite-e boot-exclusion boot-cleanup glob-exclusion glob-x glob-X aged-exclusion owner-only boot-specifier; do
+	infinite-e shadowed-mode shadowed-user shadowed-group \
+	boot-exclusion boot-cleanup glob-exclusion glob-x glob-X aged-exclusion owner-only boot-specifier; do
 	case "$cc_quiet" in
 		component) printf 'd %s/keeps/cache - - - amM:12h\n' "$cc_root" ;;
 		unaged-first) printf 'd %s/keep/cache\nD %s/keep/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
@@ -12210,6 +12276,13 @@ for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-fi
 			printf 'x %s/infinite - - - ~infinity\nX %s/infinite - - - infinity\n' "$cc_root" "$cc_root" ;;
 		infinite-e)
 			printf 'e %s/keep/cache - - - mM:infinity\nX %s/keep/cache - - - infinity\n' "$cc_root" "$cc_root" ;;
+		# It also ignores a later X whose mode, user or group differs.
+		shadowed-mode)
+			printf 'e %s/keep/cache 0755 - - mM:infinity\nX %s/keep/cache 0700 - - mM:infinity\n' "$cc_root" "$cc_root" ;;
+		shadowed-user)
+			printf 'e %s/keep/cache - root - mM:infinity\nX %s/keep/cache - 1 - mM:infinity\n' "$cc_root" "$cc_root" ;;
+		shadowed-group)
+			printf 'e %s/keep/cache - - root mM:infinity\nX %s/keep/cache - - 1 mM:infinity\n' "$cc_root" "$cc_root" ;;
 		boot-exclusion) printf 'x! %s/boot\nd %s/boot/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
 		boot-cleanup) printf 'd! %s/keep/cache - - - amM:12h\n' "$cc_root" ;;
 		glob-exclusion) printf 'x %s/glob*\nd %s/glob/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
