@@ -66,7 +66,8 @@ From a checkout, keep the shipped `tmpcleaner.conf` unedited, install (`make ins
 reloads systemd without enabling the timer), review the suggested exclusions under
 `/etc/tmpcleaner/tmpcleaner.conf.d/`, preview the installed configuration, and
 enable the timer when ready (or run `sudo make preview` beforehand to save a
-preview to `preview.txt`):
+preview to `preview.txt`; the report is private and owned by root, so read it
+with `sudo less preview.txt`):
 
 ```sh
 sudo make install && (
@@ -87,15 +88,11 @@ To enable the timer during installation (the previous default), run
 then run `sudo make install ENABLE_TIMER=1`. Value `0` (default `0`) does not stop
 an already running timer.
 
-Linux with systemd >= 249 (>= 256 for `--check-config`,
-`--print-missing-exclusions=new|pacnew` and the previews:
-`--dry-run`, also run by `TMPCLEANER_PREVIEW=1`, `TMPCLEANER_PREVIEW=summary`
-and `make preview`, `--check`, `--check0`, `--print-removable0` and
-`--suggest-exclusions`; >= 255 for `--with-sources`)
-and GNU coreutils >= 8.32 are required. `--status --max-run-age=DURATION`
-requires systemd >= 251 for `systemctl --timestamp=unix`.
-Requirements, Makefile variables, migrating from a source install to the
-package, and uninstalling are in
+Linux with systemd >= 249 (>= 256 for previews, checks and `--check-config`) and
+GNU coreutils >= 8.32 are required; see the
+[full requirements](docs/installation.md#requirements).
+Makefile variables, migrating from a source install to the package, and
+uninstalling are in
 [docs/installation.md](docs/installation.md).
 
 > [!WARNING]

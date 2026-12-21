@@ -249,6 +249,8 @@ saves a preview to `preview.txt`, but of the checkout's shipped
 `tmpcleaner.conf` (and a `./tmpcleaner.conf.d` beside it, if any), not of the
 installed `/etc/tmpcleaner` policy and its drop-ins; after installing, use
 `sudo tmpcleaner --dry-run` to preview the policy that will actually run.
+The `preview.txt` report is private and is owned by root when made with `sudo`;
+read it with `sudo less preview.txt`.
 
 In previews, `systemd-tmpfiles` still prints `Would remove directory` for old
 directories that hold a kept entry, even though they stay; `tmpcleaner`'s

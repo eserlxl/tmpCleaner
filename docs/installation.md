@@ -22,6 +22,7 @@ From a checkout of this repository, `aurgen local` builds and installs a local t
 
 It conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
 The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically.
+The package depends on systemd >= 256, so every mode works.
 
 Before merging a `.pacnew` copy, run `tmpcleaner --check-config --review-defaults=pacnew`.
 It validates the pending defaults with the live drop-ins and points to any
@@ -115,6 +116,9 @@ preview of what would go to `preview.txt`, without deleting:
 sudo make preview
 ```
 
+The report is private (mode `0600`) and is owned by root when made with `sudo`.
+Read it with `sudo less preview.txt`.
+
 Add any needed exclusions under `/etc/tmpcleaner/tmpcleaner.conf.d/` or in `/etc/tmpcleaner/tmpcleaner.conf` *after* installing rather than editing `tmpcleaner.conf` in the source checkout (`make install` copies `tmpcleaner.conf` to both `/etc/tmpcleaner/tmpcleaner.conf` and `/etc/tmpcleaner/tmpcleaner.conf.default`, creates `/etc/tmpcleaner/tmpcleaner.conf.d`, installs the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, and reloads systemd without enabling the timer; keeping checkout `tmpcleaner.conf` unedited lets future upgrades detect local changes against `.default`; see [Configuration](configuration.md)), preview the installed configuration, and enable the timer when ready:
 
 ```sh
@@ -171,7 +175,7 @@ Spaces, percent signs and literal dollar signs are supported. GNU make requires
 literal dollars in command-line variable values to be doubled, for example
 `make install 'BINDIR=/opt/my $$tools/bin'` installs under `/opt/my $tools/bin`.
 
-Targets: `preview` (dry-run of the checkout's `./tmpcleaner.conf` and `./tmpcleaner.conf.d` to `preview.txt`; it never reads `/etc/tmpcleaner`, so after installing use `sudo tmpcleaner --dry-run`), `install`, `install-conf`, `uninstall`, `test`, `check-package` (hermetic smoke checks for the AUR package check());
+Targets: `preview` (dry-run of the checkout's `./tmpcleaner.conf` and `./tmpcleaner.conf.d` to `preview.txt`; after `sudo make preview`, open the report with `sudo less preview.txt`; the preview never reads `/etc/tmpcleaner`, so after installing use `sudo tmpcleaner --dry-run`), `install`, `install-conf`, `uninstall`, `test`, `check-package` (hermetic smoke checks for the AUR package check());
 `lint` runs shellcheck (0.10 or later) at warning level, skipping dataflow analysis for the large `tests/test.sh` to keep memory low, and `mutate` runs the optional guard-mutation suite via `tests/test-mutations.sh` against a disposable copy, running the full suite once per case. To publish the AUR package, edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, test with `aurgen local` or `aurgen test`, and publish with `aurgen aur-deploy`.
 
 #### Adding a guard mutant

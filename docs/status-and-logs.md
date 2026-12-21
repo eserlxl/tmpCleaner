@@ -90,18 +90,23 @@ An existing nonzero exit status takes precedence.
 uses prose unless `--json` is passed.
 
 ```json
-{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"15min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
 ```
 
 Every top-level key and every key within an object is present. Unavailable
 values are `null`. Lists with no reported entries are `[]`.
 
-- `backend` gives the numeric `systemd-tmpfiles` version and capability booleans. `preview` covers previews, checks, and configuration validation.
-- `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
-- `tmp_usage` contains integer percentages. `percent` is the larger of block and inode usage. `distribution_cleaner` is an array of age and rule pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
-- `systemd_available` is a boolean once queried. The unit objects are `null` when systemd is unavailable. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's trigger and next run are systemd timestamp strings or `null` when absent. A relative next run ends in ` after boot`. The service's `commands` lists command lines, and its drop-in and environment properties are systemd display strings.
-- `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"` or `"EnvironmentFile"`. `env_file` gives the path for the latter source.
-- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's result and timestamp where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. `last_run` is `null` if the service could not be inspected.
+- `tmpcleaner` is always `"status"`. `exit_status` is the command's exit status.
+- `backend` gives the numeric `systemd-tmpfiles` `version` and capability booleans. `cleanup` covers cleanup runs. `preview` covers previews, checks, and configuration validation. `with_sources` covers `--with-sources`.
+- `config.path` is the plain path of the main configuration file. `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
+- `tmp_usage` contains integer percentages. `percent` is the larger of `blocks_percent` and `inodes_percent`. `distribution_cleaner` is an array of `age` and `rule` pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
+- `systemd_available` is a boolean once queried. The unit objects `distribution_timer`, `timer` and `service` are `null` when systemd is unavailable. Each one gives the systemd states `load_state`, `unit_file_state`, `active_state` and `sub_state`. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's `last_trigger` and `next_run` are systemd timestamp strings or `null` when absent. A relative `next_run` ends in ` after boot`. The service's `fragment_path` is the plain path of its unit file. Its `commands` lists command lines. Its `drop_in_paths`, `environment` and `environment_files` are systemd display strings.
+- `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `linked`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
+  - `start it with: systemctl start tmpcleaner.timer` when the timer is enabled but not active.
+  - `enable it with: systemctl enable tmpcleaner.timer` when the timer is active but not enabled.
+  - `start it with: systemctl enable --now tmpcleaner.timer` when the timer is neither enabled nor active.
+- `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. It is `null` when systemd is unavailable or the service is not loaded. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"` or `"EnvironmentFile"`. `env_file` gives the path for the latter source.
+- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's `result` and `timestamp` where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. `last_run` is `null` if the service could not be inspected.
 - `warnings` contains advisory messages in the order they appear in prose, including warnings from `--check-config`. Configuration diagnostics still go to stderr with their original severity. The JSON record escapes control bytes and encodes each malformed UTF-8 byte as `\ufffd`.
 
 ## Cleanup and rehearsal logs
@@ -565,15 +570,24 @@ blocking the effective metrics collector directory (accounting for
 catching file-only `.prom` entries), and `DynamicUser=yes` or non-root
 `User=`.
 
-The service sets `RuntimeDirectory=tmpcleaner`, and `tmpcleaner` creates its
-scratch directory under `RUNTIME_DIRECTORY` when `TMPDIR` is unset so scratch
-files live outside `/tmp`, a full `/tmp` still gets cleaned, and `%T`
-exclusions keep resolving to `/tmp`. Otherwise scratch goes under `TMPDIR`, or
-`/tmp` when `TMPDIR` is unset. When that first location cannot create the
-directory or store a byte in it (for example a full `/tmp`), `tmpcleaner`
-retries once with a private scratch directory under `/dev/shm`; if that fails
-too, it stops with `tmpcleaner: cannot create a scratch directory` (exit 1, or
-2 for `--check`/`--check0`) before anything is cleaned.
+`tmpcleaner` creates its scratch directory in the first location that applies:
+
+1. Under `TMPDIR`, when it is set and not empty.
+2. Under `RUNTIME_DIRECTORY`, when it is an absolute path. In a colon-separated
+   list, the first entry counts.
+3. Under `/tmp`.
+
+The service sets `RuntimeDirectory=tmpcleaner` and leaves `TMPDIR` unset. Its
+scratch files therefore live under `/run/tmpcleaner`, outside `/tmp`, and a full
+`/tmp` still gets cleaned. `%T` exclusions keep resolving to `/tmp`. A `TMPDIR`
+set for the service would also make `%T` exclusions resolve to that directory
+instead of `/tmp`, which is why the shipped unit sets none.
+
+When the chosen location cannot create the directory or store a byte in it (for
+example a full `/tmp`), `tmpcleaner` retries once with a private scratch
+directory under `/dev/shm`; if that fails too, it stops with
+`tmpcleaner: cannot create a scratch directory` (exit 1, or 2 for
+`--check`/`--check0`) before anything is cleaned.
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings
 in a drop-in add to the shipped ones. An empty `OnUnitActiveSec=` clears both
