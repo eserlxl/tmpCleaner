@@ -263,6 +263,38 @@ DROPIN
 	fi
 fi
 
+# A probe during a run reads the start timestamp of the activating oneshot. The
+# run lasts long enough to exceed a 1s limit and then ends successfully.
+if [ -z "$svc_err" ]; then
+	cat > /etc/systemd/system/tmpcleaner.service.d/qualify.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=/usr/bin/sleep 20
+DROPIN
+	systemctl daemon-reload
+	systemctl start tmpcleaner.service &
+	start_pid=$!
+	sleep 3
+	props=$(systemctl show --property=ActiveState,Result,ExecMainStartTimestamp --timestamp=unix tmpcleaner.service 2>&1 || :)
+	recent_rc=0
+	recent_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1h 2>&1) || recent_rc=$?
+	old_rc=0
+	old_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1s 2>&1) || old_rc=$?
+	if ! printf '%s\n' "$props" | grep -Fxq 'ActiveState=activating' ||
+		! printf '%s\n' "$props" | grep -Fxq 'Result=success' ||
+		! printf '%s\n' "$props" | grep -Eq '^ExecMainStartTimestamp=@[1-9][0-9]*$'; then
+		svc_err="unexpected properties of a run in progress: $props"
+	elif [ "$recent_rc" -ne 0 ] || printf '%s\n' "$recent_out" | grep -Fq -- '--max-run-age='; then
+		svc_err="--status --max-run-age=1h exited $recent_rc during a recent run: $recent_out"
+	elif [ "$old_rc" -ne 1 ] || ! printf '%s\n' "$old_out" |
+		grep -Eq 'max-run-age=1s check failed \(the run in progress started [0-9]+ seconds ago\)$'; then
+		svc_err="--status --max-run-age=1s exited $old_rc during an older run: $old_out"
+	fi
+	if ! wait "$start_pid" && [ -z "$svc_err" ]; then
+		svc_err='the sleeping service run failed'
+	fi
+fi
+
 kill "$holder_pid" 2>/dev/null || :
 wait "$holder_pid" 2>/dev/null || :
 rm -rf /tmp/qualify-unprotected /tmp/qualify-open /tmp/qualify-keep /tmp/krb5cc_qualify /tmp/qualify-job /tmp/qualify-job-sibling /tmp/qualify-fresh "$extracted_dir"

@@ -4034,30 +4034,39 @@ EOF
 			status_age_reason='the service is not loaded'
 		elif [ "$unit_active" = failed ] || [ "${unit_result:-success}" != success ]; then
 			status_age_reason='the last run failed'
-		elif [ "$unit_result" != success ] || [ "$unit_active" = activating ]; then
+		elif [ "$unit_result" != success ]; then
 			status_age_reason='no successful completion is confirmed'
-		elif ! status_epoch=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service 2>/dev/null); then
-			status_age_reason='the Unix completion timestamp query failed'
 		else
-			status_now=$(date +%s 2>/dev/null) || status_now=
-			status_age_reason=$(RUN_TIMESTAMP=$status_epoch NOW=$status_now LIMIT=$max_run_age_seconds LC_ALL=C gawk '
-				BEGIN {
-					stamp = ENVIRON["RUN_TIMESTAMP"]
-					now = ENVIRON["NOW"]
-					if (stamp ~ /^(|ExecMainExitTimestamp=(|n\/a|0|@0+))$/)
-						print "no completion timestamp is recorded"
-					else if (stamp !~ /^ExecMainExitTimestamp=@[0-9]+$/)
-						print "the completion timestamp is unparseable"
-					else if (now !~ /^[0-9]+$/)
-						print "the current time is unavailable"
-					else {
-						elapsed = now - substr(stamp, length("ExecMainExitTimestamp=@") + 1)
-						if (elapsed < 0) print "the completion timestamp is in the future"
-						else if (elapsed > ENVIRON["LIMIT"] + 0)
-							printf "the last successful run was %.0f seconds ago\n", elapsed
+			# A run in progress has not completed yet, so check when it started.
+			status_age_property=ExecMainExitTimestamp status_age_event=completion status_age_run='last successful run was'
+			case "$unit_active" in
+				activating) status_age_property=ExecMainStartTimestamp status_age_event=start status_age_run='run in progress started' ;;
+			esac
+			if ! status_epoch=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$status_age_property" --timestamp=unix -- tmpcleaner.service 2>/dev/null); then
+				status_age_reason="the Unix $status_age_event timestamp query failed"
+			else
+				status_now=$(date +%s 2>/dev/null) || status_now=
+				status_age_reason=$(RUN_TIMESTAMP=$status_epoch EVENT=$status_age_event RUN=$status_age_run \
+					NOW=$status_now LIMIT=$max_run_age_seconds LC_ALL=C gawk '
+					BEGIN {
+						stamp = ENVIRON["RUN_TIMESTAMP"]
+						event = ENVIRON["EVENT"]
+						now = ENVIRON["NOW"]
+						if (stamp ~ /^(|ExecMain(Exit|Start)Timestamp=(|n\/a|0|@0+))$/)
+							print "no " event " timestamp is recorded"
+						else if (stamp !~ /^ExecMain(Exit|Start)Timestamp=@[0-9]+$/)
+							print "the " event " timestamp is unparseable"
+						else if (now !~ /^[0-9]+$/)
+							print "the current time is unavailable"
+						else {
+							elapsed = now - substr(stamp, index(stamp, "@") + 1)
+							if (elapsed < 0) print "the " event " timestamp is in the future"
+							else if (elapsed > ENVIRON["LIMIT"] + 0)
+								printf "the %s %.0f seconds ago\n", ENVIRON["RUN"], elapsed
+						}
 					}
-				}
-			' < /dev/null 2>/dev/null) || status_age_reason='the completion timestamp could not be checked'
+				' < /dev/null 2>/dev/null) || status_age_reason="the $status_age_event timestamp could not be checked"
+			fi
 		fi
 		if [ -n "$status_age_reason" ]; then
 			status_line warning "tmpcleaner.service --max-run-age=$max_run_age check failed ($status_age_reason)"

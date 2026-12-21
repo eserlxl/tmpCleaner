@@ -49,10 +49,13 @@ Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling
 delays. The check requires systemd >= 251. It uses `systemctl --timestamp=unix`
 to read the service completion timestamp in Unix seconds and compares it with
-the current time. A successful completion exactly at the limit passes. A stale
-or failed run, an absent successful completion,
-unavailable systemd, an unloaded service, or a missing, invalid, or future
-timestamp produces a warning with the cause and limit and exits `1`.
+the current time. A successful completion exactly at the limit passes. While a
+run is in progress, the check reads that run's start timestamp instead and
+passes if the run started within the limit, so a probe during a normal run
+raises no alarm. A stale or failed run, a run still in progress after the
+limit, an absent successful completion, unavailable systemd, an unloaded
+service, or a missing, invalid, or future timestamp produces a warning with the
+cause and limit and exits `1`.
 The check also works with `--require-ready` and `--env-file=FILE`.
 
 The timer schedule and run history come from systemd itself:

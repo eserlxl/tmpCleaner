@@ -13108,11 +13108,15 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_SHIM_LOG"
 [ -z "${SYSTEMCTL_SHIM_FAIL:-}" ] || { echo 'Failed to connect to bus: No such file or directory' >&2; exit 1; }
 [ "$1" = show ] || exit 64
 if [ "${3:-}" = --timestamp=unix ]; then
-	[ "$*" = 'show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service' ] || exit 64
-	case "${SYSTEMCTL_SHIM_TIMESTAMP:-}" in
+	case "$*" in
+		'show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service') stamp=${SYSTEMCTL_SHIM_TIMESTAMP:-} ;;
+		'show --property=ExecMainStartTimestamp --timestamp=unix -- tmpcleaner.service') stamp=${SYSTEMCTL_SHIM_START:-} ;;
+		*) exit 64 ;;
+	esac
+	case "$stamp" in
 		fail) exit 1 ;;
 		missing) ;;
-		*) printf 'ExecMainExitTimestamp=%s\n' "${SYSTEMCTL_SHIM_TIMESTAMP:-}" ;;
+		*) printf '%s=%s\n' "${2#--property=}" "$stamp" ;;
 	esac
 	exit 0
 fi
@@ -13516,8 +13520,30 @@ st_units "$st_ready_exec" "$(printf '%s\nResult=exit-code' "$st_age_service")" "
 st_age_check failed-run 1min 1 'the last run failed'
 st_units "$st_ready_exec" "$(printf '%s\nActiveState=failed' "$st_age_service")" "$st_live_timer" tmpcleaner.service
 st_age_check failed-state 1min 1 'the last run failed'
-st_units "$st_ready_exec" "$(printf '%s\nActiveState=activating' "$st_age_service")" "$st_live_timer" tmpcleaner.service
-st_age_check running 1min 1 'no successful completion is confirmed'
+# While a run is in progress its start is checked instead. The completion
+# timestamp of the opposite age shows which of the two decided the result.
+st_units "$st_ready_exec" "$(printf 'ActiveState=activating\nSubState=start')" "$st_live_timer" tmpcleaner.service
+st_env=SYSTEMCTL_SHIM_START=@1799999940 st_env2=SYSTEMCTL_SHIM_TIMESTAMP=@1799999939
+st_age_check running-recent 1min 0 ''
+st_age_check running-ready 1min 0 '' --require-ready
+st_env=SYSTEMCTL_SHIM_START=@1799999939 st_env2=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
+st_age_check running-old 1min 1 'the run in progress started 61 seconds ago'
+for st_age_missing in '' missing @0; do
+	st_env="SYSTEMCTL_SHIM_START=$st_age_missing"
+	st_age_check running-no-start 1min 1 'no start timestamp is recorded'
+done
+st_env="SYSTEMCTL_SHIM_START=$st_age_time"
+st_age_check running-malformed-start 1min 1 'the start timestamp is unparseable'
+st_env=SYSTEMCTL_SHIM_START=@1800000001
+st_age_check running-future-start 1min 1 'the start timestamp is in the future'
+st_env=SYSTEMCTL_SHIM_START=fail
+st_age_check running-failed-query 1min 1 'the Unix start timestamp query failed'
+st_env=SYSTEMCTL_SHIM_START=@1799999940 st_env2=AWK_SHIM_FAIL_STATUS_AGE=1
+st_age_check running-failed-comparison 1min 1 'the start timestamp could not be checked'
+st_env2=
+st_units "$st_ready_exec" "$(printf 'ActiveState=activating\nSubState=start\nResult=')" "$st_live_timer" tmpcleaner.service
+st_age_check running-missing-result 1min 1 'no successful completion is confirmed'
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
 st_units "$st_ready_exec" "$(printf '%s\nResult=' "$st_age_service")" "$st_live_timer" tmpcleaner.service
 st_age_check missing-result 1min 1 'no successful completion is confirmed'
 st_units "$st_ready_exec" LoadState=masked "$st_live_timer" tmpcleaner.service
