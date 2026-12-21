@@ -28,6 +28,7 @@ Each line names the skipped check and the reason.
 | `python3` 3.12 or later (`os.unshare`) with `unshare -rmn` and `unshare -rn` | Sockets in other network namespaces, and a listener whose process changes its network namespace. |
 | `setpriv` | Loss of search permission during a run. Needed only when the suite runs with root's file-access capabilities. |
 | `systemd-analyze` | Verification of the generated `tmpcleaner.service`. |
+| `systemd-tmpfiles` 262 or later | Attribution, counts and suggestions for `r` and `R` rules, and `X` rules that inherit their age from an owning rule. |
 
 A `SKIP` line can also come from the host itself:
 
@@ -35,9 +36,6 @@ A `SKIP` line can also come from the host itself:
 - A tmpfs cannot be mounted over `/tmp` in a user namespace.
 - The kernel does not report `scm_fds` in `fdinfo`.
 - The suite runs inside a user namespace where `systemd-tmpfiles` rejects the path from `/` to `/tmp` as unsafe.
-
-Some checks are left out without a `SKIP` line.
-For example, some `r` and `R` rule checks need systemd 262 or later.
 
 ## Lint
 

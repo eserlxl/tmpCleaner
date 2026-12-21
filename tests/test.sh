@@ -1032,6 +1032,17 @@ PATH=$shimdir:$PATH
 export PATH
 shim() { PATH=$shimdir:$PATH "$@"; }
 setdf() { printf '%s\n' "$1" > "$dfout"; DF_SHIM_STATUS=${2:-0}; export DF_SHIM_STATUS; }
+# Read the backend version once. A check that needs a newer systemd-tmpfiles
+# runs only when backend_at_least VERSION NAME succeeds; otherwise it prints a
+# SKIP line naming the check instead of being left out silently.
+backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
+backend_at_least() {
+	if [ "$backend_major" -ge "$1" ]; then
+		return 0
+	fi
+	echo "SKIP: $2 (needs systemd-tmpfiles $1, found $backend_major)"
+	return 1
+}
 
 old() { touch -d '13 hours ago' "$@"; }
 failure_metrics_ok() {
@@ -1660,6 +1671,21 @@ if [ "$rootfs_running" = 1 ] && [ "$bind_running" = 1 ]; then
 fi
 
 fail=0
+# An older backend skips a version-gated check with one SKIP line naming it;
+# a new enough backend runs it without extra output.
+backend_gate_status=0
+backend_gate_out=$(backend_major=261; backend_at_least 262 'fixture gated check') || backend_gate_status=$?
+if [ "$backend_gate_status" -ne 1 ] ||
+	[ "$backend_gate_out" != 'SKIP: fixture gated check (needs systemd-tmpfiles 262, found 261)' ]; then
+	echo 'FAIL: a version-gated check must print one SKIP line naming it on an older systemd-tmpfiles'
+	fail=1
+fi
+backend_gate_status=0
+backend_gate_out=$(backend_major=262; backend_at_least 262 'fixture gated check') || backend_gate_status=$?
+if [ "$backend_gate_status" -ne 0 ] || [ -n "$backend_gate_out" ]; then
+	echo 'FAIL: a version-gated check must run silently on a new enough systemd-tmpfiles'
+	fail=1
+fi
 # The protection walks cover $dir by default, so other users of /tmp cannot
 # change a run. A fixture beside $dir is seen only by a call that names /tmp.
 walk_sibling=$(mktemp -d /tmp/tmpcleaner-walk.XXXXXX)
@@ -4297,8 +4323,7 @@ done
 # A lowercase r rule cleans only its own path, yet keeps shallower roots out of it.
 # The first r or R line for a path wins, an unaged R keeps shallower roots out,
 # and an aged R also cleans its own path.
-clean_shadow_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
-if [ "$clean_shadow_major" -ge 262 ]; then
+if backend_at_least 262 'r/R --check attribution and duplicate-rule checks'; then
 	mkdir -p "$clean_shadow_root/job/sub" "$clean_shadow_root/job/tree"
 	for clean_shadow_name in job/sub/old job/exact-old job/tree/old; do
 		printf 'old\n' > "$clean_shadow_root/$clean_shadow_name"
@@ -7266,8 +7291,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	echo 'FAIL: --check should treat dash-aged x as an unaged exclusion in override notes'
 	fail=1
 fi
-override_backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
-if [ "$override_backend_major" -ge 262 ]; then
+if backend_at_least 262 'unaged X inherited-age --check override-note checks'; then
 	for owner_type in d D v q Q; do
 		printf '%s %s - - - amM:12h\nx %s/keep\nX %s/keep/nested\n' \
 			"$owner_type" "$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
@@ -7313,7 +7337,7 @@ for override_type in X x; do
 		fail=1
 	fi
 done
-if [ "$override_backend_major" -ge 262 ]; then
+if backend_at_least 262 'inherited-age X %T and %b --check override-note check'; then
 	printf 'd %s - - - amM:12h\nx %%T/%s/boot-%%b\nX %%T/%s/boot-%%b/nested\n' \
 		"$override_root" "$override_rel" "$override_rel" > "$cfg/check-override.conf"
 	status=0
@@ -7361,7 +7385,7 @@ for override_type in X x; do
 		fail=1
 	fi
 done
-if [ "$override_backend_major" -ge 262 ]; then
+if backend_at_least 262 'unaged same-path X --check override-note check'; then
 	# Equal ages spelled with other age-by letters keep the X active.
 	for same_path_order in xX Xx equal-infinity; do
 		if [ "$same_path_order" = xX ]; then
@@ -7403,7 +7427,7 @@ for override_rules in \
 	fi
 done
 # A lowercase r rule cleans only its own path, so only an exact-path r rule advises.
-if [ "$override_backend_major" -ge 262 ]; then
+if backend_at_least 262 'r --check override-note check'; then
 	override_r_probe=0
 	printf 'r %s/keep/old - - - amM:12h\n' "$override_root" |
 		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/check-override.probe" || override_r_probe=$?
@@ -8044,8 +8068,7 @@ ln -s "$check_root/box" "$check_root/r-link"
 ln -s "$check_root/missing" "$check_root/r-dangling"
 ln -s "$check_root/box" "$check_root/r-fresh"
 touch -h -d '13 hours ago' "$check_root/r-link" "$check_root/r-dangling"
-check_backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
-if [ "$check_backend_major" -ge 262 ]; then
+if backend_at_least 262 'r/R symlink --check verdict check'; then
 	r_sym_probe_status=0
 	printf 'r %s/r-link - - - mM:1h\n' "$check_root" |
 		systemd-tmpfiles --clean --dry-run - >/dev/null 2> "$cfg/check-roots.probe" || r_sym_probe_status=$?
@@ -10849,7 +10872,6 @@ literal_dir=$marker_top/job-free/literal
 mkdir -p "$marker_top/job-kept/cache" "$marker_top/job-free/cache" "$special_job/cache" \
 	"$marker_top/job-kept/literal" "$literal_dir"
 touch "$marker_top/job-kept/.tmpcleaner-keep"
-backend_major=$(systemd-tmpfiles --version | gawk 'NR == 1 { print $2 + 0 }')
 # Use the documented one-hour owner and seven-day X on the fixture paths.
 owner_age=$(gawk '$1 == "d" && $2 == "/tmp/jobs" { print $6 }' "$here/docs/configuration.md")
 x_age=$(gawk '$1 == "X" && $2 == "/tmp/jobs/cache" { print $6 }' "$here/docs/configuration.md")
@@ -10857,7 +10879,7 @@ for rule in 'x mM:0' 'X -' "X $x_age"; do
 	rule_type=${rule%% *}
 	age=${rule#* }
 	# Older tmpfiles inherits the duration alone. Its default ctime cannot be backdated.
-	[ "$age" != - ] || [ "$backend_major" -ge 262 ] || continue
+	[ "$age" != - ] || backend_at_least 262 'unaged X marked-job cleanup check' || continue
 	old "$marker_top/job-kept/cache/old" "$marker_top/job-free/cache/old" "$special_job/cache/old" \
 		"$marker_top/job-kept/literal/old" "$literal_dir/old"
 	touch "$marker_top/job-free/cache/recent"
@@ -11144,7 +11166,7 @@ for unaged_case in free-omitted kept-dash kept-omitted dup-dash dup-omitted kept
 		fail=1
 	fi
 done
-if [ "$backend_major" -ge 262 ]; then
+if backend_at_least 262 'narrowed and unaged X glob owner checks'; then
 	# The literal ] and the decoded tab, quote and percent all belong to the owner.
 	bracket_owner=$(printf '%s/work]1\t"50%%' "$marker_top")
 	bracket_cache=$bracket_owner/job/cache
@@ -22642,7 +22664,7 @@ for override_case in aged shadow unshadow unparsed-aged unparsed-inherit multi; 
 			override_src=$override_unparsed_aged_keep
 			;;
 		unparsed-inherit)
-			[ "$backend_major" -ge 262 ] || continue
+			backend_at_least 262 'unparsed inherited-age X rule-keep --check check' || continue
 			override_conf=$cfg/rulekeep-override-unparsed-inherit.conf
 			override_target=$dir/rulekeep/override-drivers/a/sub/kept
 			override_rule="x $dir/rulekeep/override-drivers/a/sub/kept"
@@ -23216,7 +23238,7 @@ if ! TMPCLEANER_CONF=$cfg/count.conf sh "$here/tmpcleaner" --print-removable0 \
 fi
 count_files=10 count_dirs=0 count_bytes=11
 r_direct_ok=0
-if [ "$backend_major" -ge 262 ]; then
+if backend_at_least 262 'r/R age-cleanup count check'; then
 	touch "$count_root/r"
 	r_probe_status=0
 	printf 'r %s/r - - - amM:12h\n' "$count_root" |
@@ -23503,7 +23525,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/alias-acct.err" ] || [ "$alias_suggest_out"
 	echo 'FAIL: --suggest-exclusions must not group entries under a refused aliased d root'
 	fail=1
 fi
-if [ "$backend_major" -ge 262 ]; then
+if backend_at_least 262 'r/R --suggest-exclusions suppression check'; then
 	# Direct aged r/R rules suppress ineffective x suggestions for every spelling
 	# of the same stable target while keeping valid exclusions for R directory children,
 	# but only when systemd-tmpfiles actually applies the r/R rule rather than refusing it.
