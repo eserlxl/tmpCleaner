@@ -194,11 +194,15 @@ their own ages), and the other service settings are in
 
 ## Development
 
-The local gate runs before every push or release:
+The local gate is mandatory before every push or release:
 
 ```sh
-make lint            # shellcheck at warning level
-make test
+sh tests/test.sh && make lint
+```
+
+Before a release only, also run the packaging check:
+
+```sh
 aurgen test          # dry-runs every AURGen mode
 ```
 

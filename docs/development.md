@@ -13,6 +13,32 @@ held open and a directory used by a background process.
 
 `make check-package` runs hermetic smoke checks for the AUR package check().
 
+### Optional tools
+
+The suite skips some checks when a tool is missing, and can still pass.
+Before you trust a passing run, search its output for lines that start with `SKIP`.
+Each line names the skipped check and the reason.
+
+| Tool | Checks it unlocks |
+|------|-------------------|
+| `python3` | Sockets in the host namespace, holders of a shared socket, and a multi-threaded process with its own `TMPDIR`. The mapped-file check uses `python3` too, but can use the system `libm` instead when `/tmp` permits execution. |
+| C compiler, as `cc` | Files and directories held only by a worker thread. |
+| `unshare -rm` (unprivileged user namespaces) | Bind mounts, lazy unmounts, chrooted processes, nested mounts, directory aging on `strictatime` mounts, and cleaning a full `/tmp`. |
+| `python3` with `unshare -rmn` | Sockets of chrooted processes. |
+| `python3` 3.12 or later (`os.unshare`) with `unshare -rmn` and `unshare -rn` | Sockets in other network namespaces, and a listener whose process changes its network namespace. |
+| `setpriv` | Loss of search permission during a run. Needed only when the suite runs with root's file-access capabilities. |
+| `systemd-analyze` | Verification of the generated `tmpcleaner.service`. |
+
+A `SKIP` line can also come from the host itself:
+
+- `/tmp` does not permit execution.
+- A tmpfs cannot be mounted over `/tmp` in a user namespace.
+- The kernel does not report `scm_fds` in `fdinfo`.
+- The suite runs inside a user namespace where `systemd-tmpfiles` rejects the path from `/` to `/tmp` as unsafe.
+
+Some checks are left out without a `SKIP` line.
+For example, some `r` and `R` rule checks need systemd 262 or later.
+
 ## Lint
 
 `make lint` runs shellcheck (0.10 or later) at warning level, skipping dataflow analysis for the large `tests/test.sh` to keep memory low.
@@ -20,7 +46,9 @@ held open and a directory used by a background process.
 ## Mutation checks
 
 `make mutate` runs the optional guard-mutation suite via `tests/test-mutations.sh` against a disposable copy, running the full suite once per case (about 6 minutes per case).
-It is optional before a release. The mandatory gate is `sh tests/test.sh && make lint`.
+It is optional before a release.
+The mandatory gate before every push or release is `sh tests/test.sh && make lint`.
+The packaging check, `aurgen test`, runs before a release only.
 
 ### Adding a guard mutant
 
@@ -30,4 +58,4 @@ Each case in the `cases()` table of `tests/test-mutations.sh` is one line of fou
 
 From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
 
-To publish the AUR package, edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, test with `aurgen local` or `aurgen test`, and publish with `aurgen aur-deploy`.
+To publish the AUR package, edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, run the packaging check `aurgen test`, optionally test the package with `aurgen local`, and publish with `aurgen aur-deploy`.
