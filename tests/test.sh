@@ -4193,6 +4193,43 @@ for clean_shadow_case in \
 		fail=1
 	fi
 done
+# Glob-table rules at one path compare the "~" flag, the age-by letters and the
+# duration (systemd-tmpfiles 262): a later X whose equal infinity is spelled
+# with other letters or "~" is ignored, so the earlier x keeps the path, while
+# an equivalent spelling keeps the X active below the aged parent d.
+clean_shadow_target=$clean_shadow_root/parent/unaged/keep-x/old
+for clean_shadow_case in 'mM:infinity|infinity|an infinity X rule shadowed by an earlier x rule with other age-by letters' \
+	'~infinity|infinity|an infinity X rule shadowed by an earlier ~infinity x rule' \
+	'mM:infinity|Mm:infinity|an infinity X rule beside an earlier x rule with equivalent age-by letters'; do
+	clean_shadow_x=${clean_shadow_case%%|*}
+	clean_shadow_rest=${clean_shadow_case#*|}
+	clean_shadow_big_x=${clean_shadow_rest%%|*}
+	clean_shadow_what=${clean_shadow_rest#*|}
+	printf 'd %s/parent - - - amM:1h\nx %s/parent/unaged/keep-x - - - %s\nX %s/parent/unaged/keep-x - - - %s\n' \
+		"$clean_shadow_root" "$clean_shadow_root" "$clean_shadow_x" "$clean_shadow_root" "$clean_shadow_big_x" > "$clean_shadow_conf"
+	clean_shadow_status=1
+	clean_shadow_verdict="kept: $clean_shadow_target"
+	clean_shadow_plain="tmpcleaner: kept by configuration rule: x $clean_shadow_root/parent/unaged/keep-x - - - $clean_shadow_x"
+	clean_shadow_err=$(printf '%s\ntmpcleaner: rule source: %s' "$clean_shadow_plain" "$clean_shadow_conf")
+	if [ "$clean_shadow_big_x" = Mm:infinity ]; then
+		clean_shadow_status=0
+		clean_shadow_verdict="would be removed: $clean_shadow_target"
+		clean_shadow_plain="tmpcleaner: note: $clean_shadow_root/parent/unaged/keep-x is excluded, but the cleanup rule for $clean_shadow_root/parent/unaged/keep-x still cleans it"
+		clean_shadow_err=$(printf '%s\ntmpcleaner: cleanup rule: X %s/parent/unaged/keep-x - - - Mm:infinity\ntmpcleaner: rule source: %s\ntmpcleaner: cleanup rule: d %s/parent - - - amM:1h\ntmpcleaner: rule source: %s' \
+			"$clean_shadow_plain" "$clean_shadow_root" "$clean_shadow_conf" "$clean_shadow_root" "$clean_shadow_conf")
+	fi
+	for clean_shadow_mode in --with-sources ''; do
+		status=0
+		clean_shadow_out=$(TMPCLEANER_CONF=$clean_shadow_conf sh "$here/tmpcleaner" --check "$clean_shadow_target" ${clean_shadow_mode:+"$clean_shadow_mode"} 2>"$cfg/clean-shadow.err") || status=$?
+		clean_shadow_want=$clean_shadow_plain
+		[ -z "$clean_shadow_mode" ] || clean_shadow_want=$clean_shadow_err
+		if [ "$status" -ne "$clean_shadow_status" ] || [ "$clean_shadow_out" != "$clean_shadow_verdict" ] ||
+			[ "$(grep -v ': Duplicate line for path ' "$cfg/clean-shadow.err" || :)" != "$clean_shadow_want" ]; then
+			echo "FAIL: --check ${clean_shadow_mode:-without --with-sources} must follow the systemd-tmpfiles x/X age comparison ($clean_shadow_what)"
+			fail=1
+		fi
+	done
+done
 # A lowercase r rule cleans only its own path, yet keeps shallower roots out of it.
 # The first r or R line for a path wins, an unaged R keeps shallower roots out,
 # and an aged R also cleans its own path.
@@ -4222,6 +4259,12 @@ if [ "$clean_shadow_major" -ge 262 ]; then
 			"job/exact-old|$(printf '%s\nR %s/job/exact-old - - - -\nr %s/job/exact-old - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged r rule shadowed by an earlier unaged R rule" \
 			"job/exact-old|$(printf '%s\nr %s/job/exact-old - - - -\nR %s/job/exact-old - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier unaged r rule" \
 			"job/sub/old|$(printf 'e %s/job/sub\nR %s/job/sub - - - amM:12h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier unaged e rule" \
+			"job/tree|$(printf 'e %s/job/tree - - - mM:3h\nR %s/job/tree - - - mM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier e rule with another duration" \
+			"job/tree|$(printf 'e %s/job/tree - - - ~mM:1h\nR %s/job/tree - - - mM:1h' "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged R rule shadowed by an earlier ~ e rule" \
+			"job/tree|$(printf 'e %s/job/tree - - - mM:1h\nR %s/job/tree - - - Mm:60m' "$clean_shadow_root" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: R %s/job/tree - - - Mm:60m\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an aged R rule beside an earlier e rule with an equivalent duration" \
+			"job/sub/old|$(printf '%s\nr %s/job/sub - - - mM:3h\ne %s/job/sub - - - mM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged e rule shadowed by an earlier r rule with another duration" \
+			"job/sub/old|$(printf '%s\nr %s/job/sub - - - mM:1h\ne %s/job/sub - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\n%s' "$clean_src_fallback" "$clean_shadow_none")|an aged e rule shadowed by an earlier r rule with other age-by letters" \
+			"job/sub/old|$(printf '%s\nr %s/job/sub - - - M:1h\ne %s/job/sub - - - abcmM:1h' "$clean_shadow_job" "$clean_shadow_root" "$clean_shadow_root")|1|$(printf '%s\ntmpcleaner: cleanup rule: e %s/job/sub - - - abcmM:1h\ntmpcleaner: rule source: %s' "$clean_src_fallback" "$clean_shadow_root" "$clean_shadow_conf")|an aged e rule beside an earlier r rule with equivalent age-by letters" \
 			"job/tree|$(printf '%s\nR %s/job/tree - - - amM:1h' "$clean_shadow_job" "$clean_shadow_root")|0|$(printf 'tmpcleaner: cleanup rule: R %s/job/tree - - - amM:1h\ntmpcleaner: rule source: %s' "$clean_shadow_root" "$clean_shadow_conf")|an old directory at its own aged R root"; do
 			clean_shadow_target=$clean_shadow_root/${clean_shadow_case%%|*}
 			clean_shadow_rest=${clean_shadow_case#*|}
@@ -7196,9 +7239,13 @@ for override_type in X x; do
 	fi
 done
 if [ "$override_backend_major" -ge 262 ]; then
-	for same_path_order in xX Xx; do
+	# Equal ages spelled with other age-by letters keep the X active.
+	for same_path_order in xX Xx equal-infinity; do
 		if [ "$same_path_order" = xX ]; then
 			printf 'd %s/keep - - - amM:12h\nx %s/keep/nested\nX %s/keep/nested\n' \
+				"$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
+		elif [ "$same_path_order" = equal-infinity ]; then
+			printf 'd %s/keep - - - amM:12h\nx %s/keep/nested - - - mM:infinity\nX %s/keep/nested - - - Mm:infinity\n' \
 				"$override_root" "$override_root" "$override_root" > "$cfg/check-override.conf"
 		else
 			printf 'd %s/keep - - - amM:12h\nX %s/keep/nested\nx %s/keep/nested\n' \
@@ -7219,7 +7266,9 @@ fi
 for override_rules in \
 	"$(printf 'd %s/keep/nested - - - -\nd %s/keep/nested - - - amM:12h' "$override_root" "$override_root")|a d rule shadowed by an unaged duplicate" \
 	"$(printf 'd %s/keep - - - amM:12h\nd %s/keep/nested - - - -' "$override_root" "$override_root")|a parent d rule blocked by an unaged child d rule" \
-	"$(printf 'x %s/keep/nested - - - infinity\nX %s/keep/nested\nd %s - - - amM:12h' "$override_root" "$override_root" "$override_root")|an unaged X rule shadowed by an earlier infinity x rule"; do
+	"$(printf 'x %s/keep/nested - - - infinity\nX %s/keep/nested\nd %s - - - amM:12h' "$override_root" "$override_root" "$override_root")|an unaged X rule shadowed by an earlier infinity x rule" \
+	"$(printf 'x %s/keep/nested - - - mM:infinity\nX %s/keep/nested - - - infinity\nd %s - - - amM:12h' "$override_root" "$override_root" "$override_root")|an infinity X rule shadowed by an earlier x rule with other age-by letters" \
+	"$(printf 'x %s/keep/nested - - - ~infinity\nX %s/keep/nested - - - infinity\nd %s - - - amM:12h' "$override_root" "$override_root" "$override_root")|an infinity X rule shadowed by an earlier ~infinity x rule"; do
 	printf 'x %s/keep\n%s\nx %s/keep/n* - - - amM:12h\n' "$override_root" "${override_rules%|*}" "$override_root" > "$cfg/check-override.conf"
 	status=0
 	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
@@ -12098,9 +12147,29 @@ if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg
 	echo 'FAIL: --check-config must warn when a literal X inherits a cleanup age'
 	fail=1
 fi
+# Ages that systemd-tmpfiles treats as equal keep a later same-path X active,
+# whatever the spelling of the age-by letters.
+for cc_spelling in selector default tilde e; do
+	case "$cc_spelling" in
+		default) printf 'x %s/infinite - - - infinity\nX %s/infinite - - - abcmABM:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/infinite" "$cc_root/infinite" > "$cfg/cc.expected" ;;
+		selector) printf 'x %s/infinite - - - mM:infinity\nX %s/infinite - - - Mm:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/infinite" "$cc_root/infinite" > "$cfg/cc.expected" ;;
+		tilde) printf 'x %s/infinite - - - ~mM:infinity\nX %s/infinite - - - ~Mm:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/infinite" "$cc_root/infinite" > "$cfg/cc.expected" ;;
+		e) printf 'e %s/keep/cache - - - mM:infinity\nX %s/keep/cache - - - Mm:infinity\n' "$cc_root" "$cc_root"
+			cc_override_warning "$cc_root/keep" "$cc_root/keep/cache" > "$cfg/cc.expected" ;;
+	esac > "$cfg/cc.stage"
+	cc_audit_run "--drop-in=$cfg/cc.stage"
+	if [ "$cc_status" -ne 0 ] || ! cc_untouched || ! cmp -s "$cfg/cc.expected" "$cfg/cc.err"; then
+		echo "FAIL: --check-config must warn when an X follows an equal age spelled differently ($cc_spelling)"
+		sed 's/^/  /' "$cfg/cc.err"
+		fail=1
+	fi
+done
 mkdir -p "$cc_root/keep/glob-a/cache"
-for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-first boot-exclusion boot-cleanup \
-	glob-exclusion glob-x glob-X aged-exclusion owner-only boot-specifier; do
+for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-first infinite-selector infinite-tilde \
+	infinite-e boot-exclusion boot-cleanup glob-exclusion glob-x glob-X aged-exclusion owner-only boot-specifier; do
 	case "$cc_quiet" in
 		component) printf 'd %s/keeps/cache - - - amM:12h\n' "$cc_root" ;;
 		unaged-first) printf 'd %s/keep/cache\nD %s/keep/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
@@ -12109,6 +12178,13 @@ for cc_quiet in component unaged-first unaged-boundary shadowed-glob infinite-fi
 			printf 'e %s/keep - - - amM:12h\nR %s/keep - - - amM:12h\n' "$cc_root" "$cc_root" ;;
 		infinite-first)
 			printf 'x %s/infinite - - - infinity\nX %s/infinite\n' "$cc_root" "$cc_root" ;;
+		# systemd-tmpfiles ignores a later X whose age-by letters or ~ differ.
+		infinite-selector)
+			printf 'x %s/infinite - - - mM:infinity\nX %s/infinite - - - infinity\n' "$cc_root" "$cc_root" ;;
+		infinite-tilde)
+			printf 'x %s/infinite - - - ~infinity\nX %s/infinite - - - infinity\n' "$cc_root" "$cc_root" ;;
+		infinite-e)
+			printf 'e %s/keep/cache - - - mM:infinity\nX %s/keep/cache - - - infinity\n' "$cc_root" "$cc_root" ;;
 		boot-exclusion) printf 'x! %s/boot\nd %s/boot/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;
 		boot-cleanup) printf 'd! %s/keep/cache - - - amM:12h\n' "$cc_root" ;;
 		glob-exclusion) printf 'x %s/glob*\nd %s/glob/cache - - - amM:12h\n' "$cc_root" "$cc_root" ;;

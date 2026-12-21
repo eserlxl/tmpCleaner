@@ -4252,7 +4252,8 @@ fi
 # record(root, line, strict, x_owner) for a root that
 # may clean (strict skips the root itself; x_owner is the aged d/D/v/q/Q rule an
 # X inherits from), and note_unparsed(field) for an aged or X rule without a
-# literal path. Needs path_helpers_awk, tmpfiles_fields_awk and literal_path_awk.
+# literal path. Needs path_helpers_awk, tmpfiles_fields_awk, timespan_awk and
+# literal_path_awk.
 cleanup_walk_awk='
 	# The aged d/D/v/q/Q rule that governs an X rule, or "".
 	function owner_of(root, p) {
@@ -4262,6 +4263,33 @@ cleanup_walk_awk='
 			if ((p in owners) && owners[p]) return owner_lines[p]
 		} while (sub(/\/[^/]*$/, "", p) && p != "")
 		return ""
+	}
+	# The age systemd-tmpfiles compares between rules at one path: "unset", or
+	# the "~" flag, the age-by letters for files and directories (abcm and ABM
+	# by default) and the duration in microseconds or "infinity". A field that
+	# does not parse keeps its raw text. decode_action unquotes and unescapes
+	# the field like any other word.
+	function age_key(age, a, by, files, dirs, i, c, tilde) {
+		if (rule_age(age) == "" && !infinite_age(age)) return "unset"
+		if ((a = decode_action(age)) == "") return "raw " age
+		tilde = sub(/^~/, "", a)
+		if (i = index(a, ":")) {
+			by = substr(a, 1, i - 1)
+			a = substr(a, i + 1)
+			gsub(/[ \t\n\r]/, "", by)
+			if (by == "" || by ~ /[^abcmABCM]/) return "raw " age
+			for (i = 1; i <= 4; i++) {
+				c = substr("abcm", i, 1)
+				if (index(by, c)) files = files c
+				if (index(by, toupper(c))) dirs = dirs toupper(c)
+			}
+		}
+		gsub(/^[ \t\n\r]+|[ \t\n\r]+$/, "", a)
+		if (a != "infinity") {
+			if (!finite_timespan(a)) return "raw " age
+			a = sprintf("%.0f", timespan_usec)
+		}
+		return tilde " " (files == "" ? "abcm" : files) (dirs == "" ? "ABM" : dirs) " " a
 	}
 	# A rule without an age cleans nothing, except unaged X inheriting from d/D/v/q/Q.
 	function walk_rule(line, action, f, has_age, root, age_kind) {
@@ -4288,9 +4316,10 @@ cleanup_walk_awk='
 			return
 		}
 		# Glob-capable rules of different types can shadow each other at the
-		# same path. An explicit infinity also differs from an unset age.
+		# same path: a later one with another age, "~" flag or age-by set is
+		# ignored. An explicit infinity also differs from an unset age.
 		if (action ~ /^[erRxX]/) {
-			age_kind = infinite_age(f[6]) ? "infinity" : has_age
+			age_kind = age_key(f[6])
 			if ((root in first_glob) && first_glob[root] != age_kind) return
 			first_glob[root] = age_kind
 		}
@@ -4427,7 +4456,7 @@ if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; t
 	fi
 	# Only configured exclusions can warrant advice. Only retained rules can
 	# start cleanup, and a child boundary cannot stop an independent root.
-	WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
+	WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$timespan_awk$literal_path_awk$cleanup_walk_awk"'
 		function block_above(root) {}
 		function note_unparsed(field) {}
 		function record(root, line, strict, x_owner, i, excluded) {
@@ -4946,7 +4975,7 @@ if [ -n "$check$check0" ]; then
 	# clean-sources has one line per rules-raw rule that may clean, in order.
 	# A non-empty $1 marks a removal verdict, which never reports a missing rule.
 	print_cleanup_source() {
-		CHECK=$check REMOVED=$1 ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
+		CHECK=$check REMOVED=$1 ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$timespan_awk$literal_path_awk$cleanup_walk_awk"'
 			function depth(path) { return path == "/" ? 0 : gsub(/\//, "/", path) }
 			function block_above(root) {
 				if (!under(check, root) || length(root) <= length(blocked_root)) return
@@ -5011,7 +5040,7 @@ if [ -n "$check$check0" ]; then
 	}
 	case "$verdict" in
 		0)
-			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$literal_path_awk$cleanup_walk_awk"'
+			override_note=$(CHECK=$check ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$path_helpers_awk$tmp_specifiers_awk$tmpfiles_fields_awk$timespan_awk$literal_path_awk$cleanup_walk_awk"'
 				function block_above(root) {
 					if (!under(check, root) || length(root) <= length(blocked_root)) return
 					blocked_root = root
