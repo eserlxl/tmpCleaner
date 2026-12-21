@@ -619,6 +619,9 @@ status-timer-target-aliases	case " tmpcleaner.service $status_service_names " in
 status-timer-target-exact	*" $unit_target "*)	*"$unit_target"*)	FAIL: --status must warn about a different timer target with exit 0 (enabled:active)
 status-timer-target-hint	if [ "$unit_load" = loaded ] && [ -z "$status_timer_target" ]; then	if [ "$unit_load" = loaded ]; then	FAIL: --status must omit the hint for a timer targeting a different unit (disabled:inactive)
 status-timer-target-warning	if [ -n "$status_timer_target" ]; then	if false; then	FAIL: --status --json must collect the timer target warning and omit the hint with exit 0 (enabled:active)
+status-service-unit-file-query	show_unit tmpcleaner.service LoadState,UnitFileState,	show_unit tmpcleaner.service LoadState,	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-service-sub-state-query	ActiveState,SubState,Result,	ActiveState,Result,	FAIL: --status --json must emit one fixed-schema readiness record with exit 0
+status-service-unloaded-states	[ "$unit_load" = loaded ] || unit_file='' unit_sub=''	:	FAIL: --status --json must keep the unit file state and sub state null for a service that is not loaded (masked)
 status-service-need-reload	warn_need_reload tmpcleaner.service	:	FAIL: --status must warn with exit 0 when tmpcleaner.service has NeedDaemonReload=yes
 status-sandbox-path-modifier-colon	sub(/^[-+:]+/, "", p)	sub(/^[-+]+/, "", p)	FAIL: --status must accept ReadWritePaths=:/tmp as covering /tmp under ProtectSystem=strict
 status-sandbox-path-modifier-minus	sub(/^[-+:]+/, "", p)	sub(/^[+:]+/, "", p)	FAIL: --status must accept ReadWritePaths=-/tmp as covering /tmp under ProtectSystem=strict

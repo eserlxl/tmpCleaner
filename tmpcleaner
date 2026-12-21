@@ -3912,7 +3912,7 @@ EOF
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
 		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload,Unit &&
-		show_unit tmpcleaner.service LoadState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
+		show_unit tmpcleaner.service LoadState,UnitFileState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
 		status_systemd=1
 		load_unit tmpcleaner.service
 		status_service_names=$unit_names
@@ -4118,6 +4118,8 @@ EOF
 	fi
 
 	load_unit tmpcleaner.service
+	# Only a loaded service reports its unit file state and sub state.
+	[ "$unit_load" = loaded ] || unit_file='' unit_sub=''
 	status_record_unit service
 	if [ "$unit_load" != loaded ]; then
 		status_line service "tmpcleaner.service $unit_state"

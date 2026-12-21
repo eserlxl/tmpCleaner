@@ -13019,7 +13019,10 @@ if [ "${3:-}" = --timestamp=unix ]; then
 	exit 0
 fi
 for unit do :; done
-cat -- "$SYSTEMCTL_SHIM_UNITS/$unit" 2>/dev/null || echo LoadState=not-found
+[ -f "$SYSTEMCTL_SHIM_UNITS/$unit" ] || { echo LoadState=not-found; exit 0; }
+# Like systemctl, print only the requested properties.
+props=$(printf '%s\n' "${2#--property=}" | tr , '|')
+LC_ALL=C grep -aE "^($props)=" "$SYSTEMCTL_SHIM_UNITS/$unit" || :
 SHIM
 printf '#!/bin/sh\nexit 0\n' > "$cfg/st-bin/tmpcleaner"
 printf '#!/bin/sh\nexit 0\n' > "$cfg/st-units/other-tmpcleaner"
@@ -13037,7 +13040,7 @@ st_units() {
 	fi
 	st_exec=
 	[ -z "$1" ] || st_exec="{ path=$1 ; argv[]=$1 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
-	printf 'LoadState=loaded\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart=%s\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
+	printf 'LoadState=loaded\nUnitFileState=static\nFragmentPath=%s/st-units/tmpcleaner.service\nDropInPaths=\nExecStart=%s\nEnvironment=\nEnvironmentFiles=\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0\nExecMainExitTimestamp=\n%s\n' \
 		"$cfg" "$st_exec" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
 # Run --status with ARGS and the settings in st_env, st_env2 and st_stdout; a /proc scan, marker
@@ -13113,7 +13116,7 @@ st_installed_warnings=$(LC_ALL=C gawk '
 cp "$cfg/st.out" "$cfg/st.prose"
 st_run --json
 cat > "$cfg/st.expected" <<EOF
-{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":null,"active_state":"inactive","sub_state":null,"fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[$st_installed_warnings]}
+{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[$st_installed_warnings]}
 EOF
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
@@ -13121,6 +13124,21 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+
+# systemd reports SubState=dead for a missing or masked service, and
+# UnitFileState=masked for the latter; the record keeps both states null.
+for st_load in not-found masked; do
+	st_ufs=
+	[ "$st_load" != masked ] || st_ufs=masked
+	st_units '' "$(printf 'LoadState=%s\nUnitFileState=%s\nFragmentPath=' "$st_load" "$st_ufs")"
+	st_run --json
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! grep -Fq "\"service\":{\"load_state\":\"$st_load\",\"unit_file_state\":null,\"active_state\":\"inactive\",\"sub_state\":null,\"fragment_path\":null," "$cfg/st.out"; then
+		echo "FAIL: --status --json must keep the unit file state and sub state null for a service that is not loaded ($st_load)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 
 # Read the target and aliases in the existing queries, even when neither
 # property is present in the response.
