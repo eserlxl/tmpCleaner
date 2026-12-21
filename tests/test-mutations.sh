@@ -314,7 +314,13 @@ status-rehearsal-unmatched-preview	elif [ -n "$unit_env_files" ] && [ "$status_f
 status-private-tmp-warning	*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;	*) ;;	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateTmp=
 status-config-dropins-list	[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"	:	FAIL: --status must list active *.conf drop-ins in C-locale order
 status-dropin-ignored-warning	status_line warning "$status_entry is ignored; only *.conf drop-ins are read"	:	FAIL: --status must list active *.conf drop-ins in C-locale order and warn on ignored
-status-pending-defaults-warning	status_line warning "$status_pending exists; merge new defaults into $status_conf"	:	FAIL: --status must warn with exit 0 when $status_conf.new exists
+status-pending-defaults-warning	status_line warning "$status_pending exists; merge new defaults into $status_conf; review it with: $status_review"	:	FAIL: --status must warn with exit 0 when $status_conf.new exists
+status-pending-review-command	into $status_conf; review it with: $status_review"	into $status_conf"	FAIL: --status --json must name the review command for each pending default copy
+status-pending-review-suffix	--review-defaults=${status_pending##*.}"	--review-defaults=new"	FAIL: --status must warn with exit 0 for both $status_conf.new and $status_conf.pacnew
+status-pending-review-conf	if [ "$status_conf" != /etc/tmpcleaner/tmpcleaner.conf ]; then	if false; then	FAIL: --status must warn with exit 0 when $status_conf.new exists
+status-pending-review-default	if [ "$status_conf" != /etc/tmpcleaner/tmpcleaner.conf ]; then	if true; then	FAIL: --status must omit TMPCLEANER_CONF from the review command for the built-in configuration path
+status-pending-review-quote	*[![:alnum:]/._-]*)	'')	FAIL: --status must quote the configuration path in the review command for the shell
+status-pending-review-quote-escape	gsub(/\047/, "\047\\\047\047", word)	word = word	FAIL: --status must quote the configuration path in the review command for the shell
 status-timer-start-hint	[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer'	:	FAIL: --status must suggest systemctl start tmpcleaner.timer for an enabled inactive timer
 status-timer-active-no-hint	[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer'	status_hint='; start it with: systemctl start tmpcleaner.timer'	FAIL: --status must omit the timer hint for a non-enableable active timer (static)
 status-timer-static-hint	enabled|enabled-runtime|linked|linked-runtime|static|generated|transient)	enabled|enabled-runtime|linked|linked-runtime|generated|transient)	FAIL: --status must suggest systemctl start tmpcleaner.timer for a non-enableable inactive timer (static)

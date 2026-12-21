@@ -117,7 +117,20 @@ define install_config
 	mv -fT -- "$$default_tmp" "$$c.default" && \
 	trap - EXIT HUP INT TERM && \
 	if [ "$$dest" != "$$c" ]; then \
-		printf '%s\n' "Notice: $$c has local changes; new defaults installed as $$dest (please merge)" && \
+		LIVE_CONF=$$c PROGRAM=$(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner) LC_ALL=C gawk ' \
+			function masked(s) { gsub(/[[:cntrl:]]/, "?", s); return s } \
+			function shell_word(s) { \
+				if (s !~ /[^[:alnum:]\/._-]/) return s; \
+				gsub(/\047/, "\047\\\047\047", s); return "\047" s "\047" \
+			} \
+			BEGIN { \
+				conf = masked(ENVIRON["LIVE_CONF"]); program = masked(ENVIRON["PROGRAM"]); \
+				print "Notice: " conf " has local changes; new defaults installed as " conf ".new (please merge)"; \
+				print "Review it with: " \
+					(conf == "/etc/tmpcleaner/tmpcleaner.conf" ? "" : "TMPCLEANER_CONF=" shell_word(conf) " ") \
+					shell_word(program) " --check-config --review-defaults=new"; \
+				if (fflush() != 0) exit 1 \
+			}' && \
 		{ ! command -v diff >/dev/null || diff -u -- "$$c" "$$dest" || true; }; \
 	fi; \
 }

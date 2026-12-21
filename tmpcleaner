@@ -3510,6 +3510,18 @@ if [ "${1:-}" = --status ]; then
 		fi
 		printf '%s: %s\n' "$1" "$(mask_controls "$2")"
 	}
+	# Print $1 as one shell word, quoted unless it holds only plain path characters.
+	shell_word() {
+		case "$1" in
+			*[![:alnum:]/._-]*)
+				WORD=$1 LC_ALL=C gawk 'BEGIN {
+					word = ENVIRON["WORD"]
+					gsub(/\047/, "\047\\\047\047", word)
+					printf "\047%s\047", word
+				}' ;;
+			*) printf '%s' "$1" ;;
+		esac
+	}
 	# Succeed when $1 and $2 name the same existing file.
 	same_file() {
 		resolve_path -e -- "$1" || return 1
@@ -3982,7 +3994,11 @@ EOF
 	fi
 	for status_pending in "$status_conf.new" "$status_conf.pacnew"; do
 		if [ -f "$status_pending" ] || [ -L "$status_pending" ]; then
-			status_line warning "$status_pending exists; merge new defaults into $status_conf"
+			status_review="tmpcleaner --check-config --review-defaults=${status_pending##*.}"
+			if [ "$status_conf" != /etc/tmpcleaner/tmpcleaner.conf ]; then
+				status_review="TMPCLEANER_CONF=$(shell_word "$status_conf") $status_review"
+			fi
+			status_line warning "$status_pending exists; merge new defaults into $status_conf; review it with: $status_review"
 		fi
 	done
 	status_metrics=${status_val_TMPCLEANER_METRICS:-}

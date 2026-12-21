@@ -10135,12 +10135,14 @@ if command -v bash > /dev/null 2>&1; then
 		fail=1
 	else
 		printf 'x /tmp/local-xpg\n' >> "$xpg_conf_live"
-		printf '%s\n' "Notice: $xpg_conf_live has local changes; new defaults installed as $xpg_conf_live.new (please merge)" > "$cfg/check0.expected"
+		printf '%s\n' "Notice: $xpg_conf_live has local changes; new defaults installed as $xpg_conf_live.new (please merge)" \
+			"Review it with: TMPCLEANER_CONF='$xpg_conf_live' $xpg_stage/usr/bin/tmpcleaner --check-config --review-defaults=new" \
+			> "$cfg/check0.expected"
 		status=0
 		make -s -C "$here" SHELL="$xpg_bash" .SHELLFLAGS='-O xpg_echo -c' install \
 			DESTDIR="$xpg_stage" PREFIX=/usr CONFDIR="$xpg_confdir" UNITDIR=/units \
 			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-		head -n 1 "$cfg/check0.out" > "$cfg/check0.notice"
+		head -n 2 "$cfg/check0.out" > "$cfg/check0.notice"
 		if [ "$status" -ne 0 ] || [ -s "$cfg/check0.err" ] ||
 			[ ! -f "$xpg_conf_live.new" ] ||
 			! cmp -s "$cfg/check0.expected" "$cfg/check0.notice"; then
@@ -14648,7 +14650,7 @@ fi
 cp "$cfg/st.conf" "$cfg/st.conf.new"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf" ||
+	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf; review it with: TMPCLEANER_CONF=$cfg/st.conf tmpcleaner --check-config --review-defaults=new" ||
 	[ "$(grep -Fc 'merge new defaults' "$cfg/st.out")" -ne 1 ]; then
 	echo 'FAIL: --status must warn with exit 0 when $status_conf.new exists'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
@@ -14657,13 +14659,49 @@ fi
 cp "$cfg/st.conf" "$cfg/st.conf.pacnew"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf" \
-		"warning: $cfg/st.conf.pacnew exists; merge new defaults into $cfg/st.conf" ||
+	! st_has "warning: $cfg/st.conf.new exists; merge new defaults into $cfg/st.conf; review it with: TMPCLEANER_CONF=$cfg/st.conf tmpcleaner --check-config --review-defaults=new" \
+		"warning: $cfg/st.conf.pacnew exists; merge new defaults into $cfg/st.conf; review it with: TMPCLEANER_CONF=$cfg/st.conf tmpcleaner --check-config --review-defaults=pacnew" ||
 	[ "$(grep -Fc 'merge new defaults' "$cfg/st.out")" -ne 2 ]; then
 	echo 'FAIL: --status must warn with exit 0 for both $status_conf.new and $status_conf.pacnew'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq "\"$cfg/st.conf.new exists; merge new defaults into $cfg/st.conf; review it with: TMPCLEANER_CONF=$cfg/st.conf tmpcleaner --check-config --review-defaults=new\"" "$cfg/st.out" ||
+	! grep -Fq "\"$cfg/st.conf.pacnew exists; merge new defaults into $cfg/st.conf; review it with: TMPCLEANER_CONF=$cfg/st.conf tmpcleaner --check-config --review-defaults=pacnew\"" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must name the review command for each pending default copy'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# The review command quotes a path that is not one plain shell word.
+st_quote_conf="$cfg/st it's \$(x).conf"
+cp "$cfg/st.conf" "$st_quote_conf"
+cp "$cfg/st.conf" "$st_quote_conf.new"
+st_env="TMPCLEANER_CONF=$st_quote_conf"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $st_quote_conf.new exists; merge new defaults into $st_quote_conf; review it with: TMPCLEANER_CONF='$cfg/st it'\\''s \$(x).conf' tmpcleaner --check-config --review-defaults=new"; then
+	echo 'FAIL: --status must quote the configuration path in the review command for the shell'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# The built-in configuration path needs no TMPCLEANER_CONF. A copy of the script
+# with another built-in path stands in for /etc.
+sed "s|/etc/tmpcleaner/tmpcleaner\.conf|$cfg/st-default.conf|g" "$here/tmpcleaner" > "$cfg/st-default.sh"
+cp "$cfg/st.conf" "$cfg/st-default.conf"
+cp "$cfg/st.conf" "$cfg/st-default.conf.pacnew"
+st_caller_env=0 st_script=$cfg/st-default.sh
+st_run
+st_caller_env=1 st_script=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: $cfg/st-default.conf.pacnew exists; merge new defaults into $cfg/st-default.conf; review it with: tmpcleaner --check-config --review-defaults=pacnew"; then
+	echo 'FAIL: --status must omit TMPCLEANER_CONF from the review command for the built-in configuration path'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -f "$st_quote_conf" "$st_quote_conf.new" "$cfg/st-default.sh" "$cfg/st-default.conf" "$cfg/st-default.conf.pacnew"
 # Control bytes in pending .new/.pacnew paths are masked, and config drop-ins/warnings
 # still appear when systemd is unavailable.
 st_ctrl_conf=$(printf '%s/st-ctrl\033.conf' "$cfg")
@@ -14673,7 +14711,7 @@ st_env=SYSTEMCTL_SHIM_FAIL=1 st_env2="TMPCLEANER_CONF=$st_ctrl_conf"
 st_run
 st_env='' st_env2=''
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	! st_has "warning: $cfg/st-ctrl?.conf.pacnew exists; merge new defaults into $cfg/st-ctrl?.conf" \
+	! st_has "warning: $cfg/st-ctrl?.conf.pacnew exists; merge new defaults into $cfg/st-ctrl?.conf; review it with: TMPCLEANER_CONF='$cfg/st-ctrl?.conf' tmpcleaner --check-config --review-defaults=pacnew" \
 		'systemd: unavailable' ||
 	[ "$(tail -n 1 "$cfg/st.out")" != 'systemd: unavailable' ] ||
 	[ -n "$(tr -d '\n' < "$cfg/st.out" | LC_ALL=C tr -dc '\001-\037\177')" ]; then
@@ -25319,7 +25357,14 @@ cmp -s "$confpath/tmpcleaner.conf" "$here/tmpcleaner.conf" || {
 
 printf 'x /tmp/local-rule\n' >> "$confpath/tmpcleaner.conf"
 printf 'x /tmp/local-dropin\n' > "$confpath/tmpcleaner.conf.d/local.conf"
-make -s -C "$confsource" install-conf DESTDIR="$confdest" CONFDIR='/target [safe]' >/dev/null
+conf_log=$(make -s -C "$confsource" install-conf DESTDIR="$confdest" BINDIR="/it's bin" CONFDIR='/target [safe]')
+conf_want="Notice: $confpath/tmpcleaner.conf has local changes; new defaults installed as $confpath/tmpcleaner.conf.new (please merge)
+Review it with: TMPCLEANER_CONF='$confpath/tmpcleaner.conf' '$confdest/it'\\''s bin/tmpcleaner' --check-config --review-defaults=new"
+if [ "$(printf '%s\n' "$conf_log" | sed -n 1,2p)" != "$conf_want" ]; then
+	echo "FAIL: edited reinstall should name the installed review command with its paths quoted for the shell"
+	printf '%s\n' "$conf_log" | sed -n '1,2s/^/  /p'
+	fail=1
+fi
 grep -Fxq 'x /tmp/local-rule' "$confpath/tmpcleaner.conf" || {
 	echo "FAIL: local rule should survive reinstall"
 	fail=1
@@ -25332,6 +25377,31 @@ cmp -s "$confpath/tmpcleaner.conf.new" "$here/tmpcleaner.conf" || {
 	echo "FAIL: edited reinstall should create tmpcleaner.conf.new matching shipped file"
 	fail=1
 }
+
+# The built-in configuration path needs no TMPCLEANER_CONF in the review command,
+# and both notice lines mask control bytes. A copy of the Makefile with another
+# built-in path stands in for /etc.
+notice_conf=$confdir/default/tmpcleaner.conf
+sed "s|\"/etc/tmpcleaner/tmpcleaner\.conf\"|\"$notice_conf\"|" "$here/Makefile" > "$confdir/notice.mk"
+notice_ctrl=$(printf '%s/ctrl\033\177' "$confdir")
+for notice_dir in "$confdir/default" "$notice_ctrl"; do
+	mkdir "$notice_dir"
+	printf 'x /tmp/local-rule\n' > "$notice_dir/tmpcleaner.conf"
+	conf_log=$(make -s -C "$confsource" -f "$confdir/notice.mk" install-conf DESTDIR= BINDIR=/opt/bin CONFDIR="$notice_dir")
+	notice_shown=$notice_conf notice_env=''
+	if [ "$notice_dir" = "$notice_ctrl" ]; then
+		notice_shown="$confdir/ctrl??/tmpcleaner.conf"
+		notice_env="TMPCLEANER_CONF='$notice_shown' "
+	fi
+	conf_want="Notice: $notice_shown has local changes; new defaults installed as $notice_shown.new (please merge)
+Review it with: $notice_env/opt/bin/tmpcleaner --check-config --review-defaults=new"
+	if [ ! -f "$notice_dir/tmpcleaner.conf.new" ] ||
+		[ "$(printf '%s\n' "$conf_log" | sed -n 1,2p)" != "$conf_want" ]; then
+		echo "FAIL: the merge notice should print the review command for $notice_shown"
+		printf '%s\n' "$conf_log" | LC_ALL=C tr '\001-\011\013-\037\177' '[?*]' | sed -n '1,2s/^/  /p'
+		fail=1
+	fi
+done
 
 # Staged install-conf without diffutils: shims for cmp and diff exit 127.
 nodiff_dest="$confdir/nodiff stage"

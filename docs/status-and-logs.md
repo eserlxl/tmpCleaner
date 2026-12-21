@@ -9,7 +9,8 @@ For a one-shot readiness check, run `tmpcleaner --status` (no root needed; add
 variables unset in the caller environment and `--env-file`), active `*.conf`
 config drop-ins, warnings for ignored non-`*.conf` files or symlinks in the
 drop-in directory, pending `.new`/`.pacnew` default copies alongside the
-configuration file, and broken `TMPCLEANER_METRICS` destinations (missing or
+configuration file (each with the `tmpcleaner --check-config` command that
+reviews it), and broken `TMPCLEANER_METRICS` destinations (missing or
 non-directory collector directory, directory or symlink-to-directory `.prom`
 target, or existing symlink or non-directory sibling `.lck`),
 `/tmp` usage (and a warning when `/proc/self/mountinfo` reports `/tmp` mounted
