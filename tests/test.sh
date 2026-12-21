@@ -597,6 +597,14 @@ if [ "\$*" = "--clean -" ] && [ -z "\${CLEAN_SHIM_STATUS:-}" ] &&
 fi
 [ -z "\${CLEAN_SHIM_MARKER:-}" ] || printf '%s\n' "\$*" >> "\$CLEAN_SHIM_MARKER"
 [ -z "\${CLEAN_SHIM_DELAY:-}" ] || sleep "\$CLEAN_SHIM_DELAY"
+# Hold the backend until the caller has signalled tmpcleaner, for at most 30 s.
+if [ -n "\${CLEAN_SHIM_RELEASE:-}" ]; then
+	release_tries=0
+	until [ -e "\$CLEAN_SHIM_RELEASE" ] || [ "\$release_tries" -ge 3000 ]; do
+		release_tries=\$((release_tries + 1))
+		sleep 0.01
+	done
+fi
 # Simulate a successful preview until the check drops this exclusion rule.
 if [ -n "\${CLEAN_SHIM_KEEP_RULE:-}" ] && grep -Fxq -- "\$CLEAN_SHIM_KEEP_RULE"; then exit 0; fi
 [ -z "\${CLEAN_SHIM_STDOUT:-}" ] || printf '%s\n' "\$CLEAN_SHIM_STDOUT"
@@ -7151,15 +7159,15 @@ for override_name in 'job*' 'job?' 'job[1]'; do
 	touch "$override_root/lit-keep/$override_name/old"
 	old "$override_root/lit-keep/$override_name/old"
 done
-# The file selector defaults to all timestamps, including ctime and birth time.
-sleep 2
+# The rules select only the atime and mtime that old() backdates, since the
+# default file selector would also read the fresh ctime and birth time.
 # An e root at the excluded path honours the x rule, so d, D, v, q, Q and C
 # override it there while e overrides an ancestor x rule at a nested path.
 mkdir "$cfg/override-source"
 for cleanup_type in d D v q Q C; do
 	cleanup_arg=
 	[ "$cleanup_type" != C ] || cleanup_arg=" $cfg/override-source"
-	printf 'x %s/keep\n%s %s/keep - - - M:1s%s\n%s %s/keep-sibling - - - M:1s%s\n' \
+	printf 'x %s/keep\n%s %s/keep - - - amM:12h%s\n%s %s/keep-sibling - - - amM:12h%s\n' \
 		"$override_root" "$cleanup_type" "$override_root" "$cleanup_arg" \
 		"$cleanup_type" "$override_root" "$cleanup_arg" > "$cfg/check-override.conf"
 	for override_path in keep/old keep/nested/old keep-sibling/old; do
@@ -7178,7 +7186,7 @@ for cleanup_type in d D v q Q C; do
 	done
 	# Glob characters in these roots are literal bytes, so the note names the root.
 	for override_name in 'job*' 'job?' 'job[1]'; do
-		printf 'x %s/lit-keep\n%s %s/lit-keep/%s - - - M:1s%s\n' \
+		printf 'x %s/lit-keep\n%s %s/lit-keep/%s - - - amM:12h%s\n' \
 			"$override_root" "$cleanup_type" "$override_root" "$override_name" "$cleanup_arg" > "$cfg/check-override.conf"
 		status=0
 		check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/lit-keep/$override_name/old" \
@@ -7190,7 +7198,7 @@ for cleanup_type in d D v q Q C; do
 		fi
 	done
 done
-printf 'x %s/keep\ne %s/keep/nested - - - M:1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+printf 'x %s/keep\ne %s/keep/nested - - - amM:12h\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -7201,7 +7209,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 fi
 # Name the nested root even when an age-less or older-age outer rule comes first.
 for outer_age in - M:30d; do
-	printf 'x %s/keep\nd %s/keep - - - %s\nd %s/keep/nested - - - M:1s\n' "$override_root" "$override_root" "$outer_age" "$override_root" > "$cfg/check-override.conf"
+	printf 'x %s/keep\nd %s/keep - - - %s\nd %s/keep/nested - - - amM:12h\n' "$override_root" "$override_root" "$outer_age" "$override_root" > "$cfg/check-override.conf"
 	status=0
 	check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/nested/old" \
 		2> "$cfg/check-override.err") || status=$?
@@ -7220,7 +7228,7 @@ if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check-override.expected" "$cfg/check-ov
 	echo 'FAIL: --check0 should retain its output and omit the overridden-exclusion advisory'
 	fail=1
 fi
-printf 'x %s/keep*\nd %s/keep - - - M:1s\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
+printf 'x %s/keep*\nd %s/keep - - - amM:12h\n' "$override_root" "$override_root" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_root/keep/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -7228,7 +7236,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $override_root/ke
 	echo 'FAIL: --check should omit the overridden-exclusion advisory for glob rules'
 	fail=1
 fi
-printf 'x "%s"\nd "%s" - - - M:1s\n' "$override_quoted" "$override_quoted" > "$cfg/check-override.conf"
+printf 'x "%s"\nd "%s" - - - amM:12h\n' "$override_quoted" "$override_quoted" > "$cfg/check-override.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/check-override.conf sh "$here/tmpcleaner" --check "$override_quoted/old" \
 	2> "$cfg/check-override.err") || status=$?
@@ -18357,7 +18365,7 @@ for scan_mode in --dry-run preview --print-rules --print-in-use0 --print-holders
 	[ "$scan_mode" != preview ] || { set --; scan_preview=1; }
 	[ "$scan_mode" != --check ] || set -- --check "$scan_root/old"
 	status=0
-	printf '%s\0' "$scan_root/old" | FIND_SHIM_SNAPSHOT_DELAY=2 SCAN_AGE_SHIM_FAIL=1 \
+	printf '%s\0' "$scan_root/old" | SCAN_AGE_SHIM_FAIL=1 \
 		TMPCLEANER_MAX_SCAN_AGE=1 TMPCLEANER_PREVIEW=$scan_preview TMPCLEANER_CONF=$cfg/scan-age.conf \
 		sh "$here/tmpcleaner" "$@" >/dev/null 2> "$cfg/scan-age.err" || status=$?
 	if [ "$status" -ne 0 ] || [ ! -e "$scan_root/old" ] || grep -q 'in-use snapshot is' "$cfg/scan-age.err"; then
@@ -19955,10 +19963,12 @@ if [ -e "$cfg/duration.called" ]; then
 	echo 'FAIL: metrics-disabled run must not invoke the duration calculation'
 	fail=1
 fi
-rm -f "$cfg/duration.prom" "$cfg/term.marker"
+rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release"
 term_tmp=$(mktemp -d "$cfg/term-tmp.XXXXXX")
 # Not through shim(): $! must be the tmpcleaner shell itself, not a wrapper subshell.
-env PATH="$shimdir:$PATH" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=2 \
+# The clean shim holds the foreground backend until the signal has been sent.
+env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
+	CLEAN_SHIM_RELEASE="$cfg/term.release" \
 	TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 &
 term_pid=$!
@@ -19966,10 +19976,11 @@ pids="$pids $term_pid"
 tries=0
 until [ -s "$cfg/term.marker" ]; do
 	tries=$((tries + 1))
-	[ "$tries" -lt 200 ] || { echo 'FAIL: timed out waiting for clean shim'; exit 1; }
+	[ "$tries" -lt 3000 ] || { echo 'FAIL: timed out waiting for clean shim'; exit 1; }
 	sleep 0.01
 done
 kill -TERM "$term_pid"
+: > "$cfg/term.release"
 status=0
 wait "$term_pid" || status=$?
 forget_pid "$term_pid"
@@ -19983,9 +19994,10 @@ if [ "$status" -ne 143 ] ||
 	echo 'FAIL: a TERM-killed run must exit 143, publish status 143 with success timestamp 0, and remove its scratch directory'
 	fail=1
 fi
-rm -f "$cfg/duration.prom" "$cfg/term.marker"
+rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release"
 # Repeat the gated TERM run with JSON completion reporting enabled.
-env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=2 \
+env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
+	CLEAN_SHIM_RELEASE="$cfg/term.release" \
 	TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
 term_pid=$!
@@ -19993,10 +20005,11 @@ pids="$pids $term_pid"
 tries=0
 until [ -s "$cfg/term.marker" ]; do
 	tries=$((tries + 1))
-	[ "$tries" -lt 200 ] || { echo 'FAIL: timed out waiting for clean shim'; exit 1; }
+	[ "$tries" -lt 3000 ] || { echo 'FAIL: timed out waiting for clean shim'; exit 1; }
 	sleep 0.01
 done
 kill -TERM "$term_pid"
+: > "$cfg/term.release"
 status=0
 wait "$term_pid" || status=$?
 forget_pid "$term_pid"
@@ -20021,11 +20034,11 @@ fi
 for sig_case in HUP:129 INT:130; do
 	sig_name=${sig_case%:*}
 	sig_code=${sig_case#*:}
-	rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
+	rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release" "$cfg/summary.err"
 	# Reset HUP and INT to SIG_DFL so background job dispositions and inherited ignores
 	# cannot prevent tmpcleaner from installing its own signal traps.
 	env --default-signal=HUP,INT PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" \
-		CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_DELAY=1 \
+		CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_RELEASE="$cfg/term.release" \
 		TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
 	sig_pid=$!
@@ -20033,10 +20046,11 @@ for sig_case in HUP:129 INT:130; do
 	tries=0
 	until [ -s "$cfg/term.marker" ]; do
 		tries=$((tries + 1))
-		[ "$tries" -lt 200 ] || { echo "FAIL: timed out waiting for clean shim ($sig_name)"; exit 1; }
+		[ "$tries" -lt 3000 ] || { echo "FAIL: timed out waiting for clean shim ($sig_name)"; exit 1; }
 		sleep 0.01
 	done
 	kill -"$sig_name" "$sig_pid"
+	: > "$cfg/term.release"
 	status=0
 	wait "$sig_pid" || status=$?
 	forget_pid "$sig_pid"
@@ -20051,7 +20065,7 @@ for sig_case in HUP:129 INT:130; do
 		fail=1
 	fi
 done
-rm -rf "$dir/duration" "$term_tmp" "$cfg/duration.prom" "$cfg/term.marker" "$cfg/summary.err"
+rm -rf "$dir/duration" "$term_tmp" "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release" "$cfg/summary.err"
 # A signal arriving after counts_available=true (before finish() disables traps)
 # must still clear summary counts and publish tmpcleaner_counts_available 0
 # while preserving cumulative removal counters regardless of TMPCLEANER_SUMMARY.
