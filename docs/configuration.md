@@ -177,7 +177,8 @@ prints does not include `TMPCLEANER_CONF_D`.
 
 The review and the export need systemd 256 or newer. On an older version, skip
 both and start at [Compare the other local edits](#compare-the-other-local-edits).
-Keep your local exclusions in the pending file too.
+You then have no exported drop-in. During that step, copy each local exclusion
+that you want to keep from the live file into the pending file by hand.
 
 ### Review the pending file
 
@@ -265,7 +266,27 @@ tmpcleaner --check-config --review-defaults=pacnew &&
   sudo mv -- /etc/tmpcleaner/tmpcleaner.conf.pacnew /etc/tmpcleaner/tmpcleaner.conf
 ```
 
-On systemd older than 256, run only the `sudo mv` command.
+On systemd older than 256, check the pending file with `--print-rules` instead.
+The move runs only if this check exits `0`:
+
+```sh
+sudo env TMPCLEANER_CONF=/etc/tmpcleaner/tmpcleaner.conf.pacnew \
+  TMPCLEANER_CONF_D=/etc/tmpcleaner/tmpcleaner.conf.d \
+  tmpcleaner --print-rules > /dev/null &&
+  sudo mv -- /etc/tmpcleaner/tmpcleaner.conf.pacnew /etc/tmpcleaner/tmpcleaner.conf
+```
+
+Keep both variables in this command, even with `--env-file=FILE`.
+`TMPCLEANER_CONF` names the pending file, and `TMPCLEANER_CONF_D` names the live
+drop-in directory.
+
+This check covers less than `--check-config`:
+
+- It confirms that the pending file and the drop-ins are readable.
+- It refuses a cleanup root outside `/tmp`.
+- It checks the syntax of the `x` and `X` rules, their ages included.
+- It does not check the age, mode, user, group or type of any other rule.
+- It does not report a local exclusion that is missing from the pending file.
 
 To keep the live file instead, copy the new defaults you want into it with
 `sudoedit /etc/tmpcleaner/tmpcleaner.conf`. Then delete the pending file:
@@ -281,8 +302,15 @@ tmpcleaner --status
 ```
 
 The `config:` line should end in `valid`, with no `warning:` line for a pending
-file. On systemd older than 256, the `config:` line says `not checked`.
-If both `.new` and `.pacnew` exist, repeat the steps for the other file.
+file. If both `.new` and `.pacnew` exist, repeat the steps for the other file.
+
+On systemd older than 256, the `config:` line says `not checked`. Check the live
+file with this command as well. It exits `0` when the check passes, and it has
+the limits listed above:
+
+```sh
+sudo tmpcleaner --print-rules > /dev/null
+```
 
 ## Environment variables
 
@@ -597,7 +625,8 @@ tmpcleaner logs
 as `failure="backend"`, and still runs post-cleanup snapshot accounting, emits
 any `TMPCLEANER_SUMMARY=json` completion record, publishes Prometheus metrics,
 and removes its scratch directory. All preview, check, export and status modes
-validate the setting without applying it.
+validate the setting without applying it. The exception is `--status` on systemd
+older than 256, which [validates no setting](status-and-logs.md#status-report).
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 
@@ -665,6 +694,7 @@ mode that uses `/tmp` usage for pressure-age selection, and nothing is removed.
 the pressure variables. `--status` reads `/tmp` usage with `df` to report `/tmp usage: ...`,
 prints `/tmp usage: unavailable` without aborting if `df` fails or its output
 cannot be parsed, and validates both pressure variables via `--check-config`.
+On systemd older than 256, `--status` [validates no setting](status-and-logs.md#status-report).
 
 **The pressure age replaces only finite durations on `d` and `D` rules**, so
 the files those rules clean (all of `/tmp` under the shipped rule) can be

@@ -60,13 +60,16 @@ settings (including `tmpcleaner.service`'s `Environment=`, such as a custom
 the timer is enabled and scheduled, which unit file and command the service
 runs, and whether `TMPCLEANER_PREVIEW=1` or `TMPCLEANER_PREVIEW=summary` keeps
 it rehearsing; see
-[Status and logs](status-and-logs.md).
+[Status and logs](status-and-logs.md). On systemd older than 256 it does not
+validate the configuration or the settings. [Status report](status-and-logs.md#status-report)
+names a command that checks the settings there.
 
 For Ansible, CI, or monitoring, run `tmpcleaner --status --require-ready`
 after enabling the timer. Exit `0` confirms a valid configuration, an active,
 scheduled timer and a loaded service with rehearsal off, no failed last run
-and no warnings. Add `--env-file=FILE` if the service reads an `EnvironmentFile=`
-and `--json` if the caller needs a structured report.
+and no warnings. On systemd older than 256 this command always exits `1`, because
+`--status` cannot check the configuration. Add `--env-file=FILE` if the service
+reads an `EnvironmentFile=` and `--json` if the caller needs a structured report.
 
 #### Migrating from a source install
 

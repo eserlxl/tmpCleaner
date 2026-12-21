@@ -27,6 +27,41 @@ The [CLI reference](cli-reference.md#options) explains the labels. The command
 exits `1` when the configuration or an effective `TMPCLEANER_*` setting is
 invalid, or when the last run failed.
 
+On a known `systemd-tmpfiles` version older than 256, `--status` does not check
+the configuration. The `config:` line says `not checked`. No `TMPCLEANER_*`
+value is validated, and an invalid value gives neither an error nor a warning.
+The `--env-file` is still checked for its syntax and its variable names.
+`--require-ready` always exits `1` there, because it requires a checked
+configuration. To validate the values on such a system, pass the service's
+settings to a manual mode that still works. Use `--env-file=FILE`, or name them
+as in this example:
+
+```sh
+sudo env TMPCLEANER_AGE=6h tmpcleaner --print-rules > /dev/null
+```
+
+An invalid value stops the command with an error and exit status `1`.
+
+`config:` has three forms:
+
+- `FILE: valid`
+- `FILE: invalid (errors on stderr)`
+- `FILE: not checked (--check-config needs systemd-tmpfiles 256 or newer)`
+
+`distribution timer:` and `timer:` give the name of the unit and then its state:
+
+- `STATE, ACTIVE (SUB)`: systemd loaded the unit. `STATE` is its unit file state,
+  such as `enabled`. `ACTIVE` and `SUB` are its active state and sub state, such
+  as `active` and `waiting`. A value that systemd did not report is `unknown`.
+- `not installed`: systemd found no such unit.
+- Any other load state from systemd, such as `masked`, or `unknown` when systemd
+  reported none.
+
+A `timer:` line can end with a hint after a semicolon. The hints are listed under
+`timer.hint` in [JSON status records](#json-status-records). When systemd has not
+loaded `tmpcleaner.timer`, the report has no `timer last trigger:` or
+`timer next run:` line.
+
 `timer last trigger:` gives a date, or `never`. `timer next run:` has two forms
 for a scheduled timer:
 
@@ -34,6 +69,30 @@ for a scheduled timer:
 - `Wed 2026-12-16 03:00:00 UTC` is a date. A timer with `OnCalendar=` uses this form.
 
 A timer with no next run shows `not scheduled`.
+
+`service:` has these forms:
+
+- `tmpcleaner.service from FILE`: systemd loaded the service from this unit file.
+- `tmpcleaner.service from an unknown file`: systemd loaded the service but did
+  not report its unit file.
+- `tmpcleaner.service not installed`: systemd found no such unit.
+- `tmpcleaner.service` and any other load state, such as `masked`, or `unknown`
+  when systemd reported none.
+
+When systemd has not loaded the service, the report ends at the `service:` line.
+
+`rehearsal:` has these forms:
+
+- `off`: timer runs do not rehearse.
+- `on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing`: the
+  service's `Environment=` enables it.
+- `on (TMPCLEANER_PREVIEW=1 in FILE): timer runs remove nothing`: the service's
+  `EnvironmentFile=` enables it. `FILE` is the `--env-file` path.
+- `unknown (pass the EnvironmentFile= as --env-file=FILE to check it)`: the
+  service reads an `EnvironmentFile=` that `--env-file` does not cover.
+
+When the service uses `TMPCLEANER_PREVIEW=summary`, the line shows that value in
+place of `TMPCLEANER_PREVIEW=1`.
 
 `last run:` has four forms:
 
@@ -60,7 +119,8 @@ A warning keeps the exit status, except for the `--max-run-age` warning. With
 Some rows name an effective setting. That is the value from the caller's
 environment. If it is unset there, the `--env-file` value counts, and then the
 value in the service's `Environment=`. An invalid value gets no row here. The
-configuration check reports it instead.
+configuration check reports it instead. On systemd older than 256 that check does
+not run, as [Status report](#status-report) explains.
 
 | Warning | Meaning | Remedy |
 | --- | --- | --- |
@@ -137,7 +197,8 @@ gate. Exit `0` requires a validated configuration, available systemd, a loaded,
 active and scheduled timer with no start or enable hint or reported target
 mismatch, a loaded service with rehearsal off and no failed last run, and no
 warnings from status or its configuration check. An unmet readiness condition
-exits `1` and appears in the usual report or diagnostics.
+exits `1` and appears in the usual report or diagnostics. The gate cannot pass on
+systemd older than 256, as [Status report](#status-report) explains.
 
 Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling
@@ -192,7 +253,7 @@ values are `null`. Lists with no reported entries are `[]`.
 - `config.path` is the plain path of the main configuration file. `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
 - `tmp_usage` contains integer percentages. `percent` is the larger of `blocks_percent` and `inodes_percent`. `distribution_cleaner` is an array of `age` and `rule` pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
 - `systemd_available` is a boolean once queried. The unit objects `distribution_timer`, `timer` and `service` are `null` when systemd is unavailable. Each one gives the systemd states `load_state`, `unit_file_state`, `active_state` and `sub_state`. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's `last_trigger` and `next_run` are systemd timestamp strings or `null` when absent. A relative `next_run` ends in ` after boot`. The service's `fragment_path` is the plain path of its unit file. Its `commands` lists command lines. Its `drop_in_paths`, `environment` and `environment_files` are systemd display strings.
-- `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `linked`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
+- `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `enabled-runtime`, `linked`, `linked-runtime`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
   - `start it with: systemctl start tmpcleaner.timer` when the timer is enabled but not active.
   - `enable it with: systemctl enable tmpcleaner.timer` when the timer is active but not enabled.
   - `start it with: systemctl enable --now tmpcleaner.timer` when the timer is neither enabled nor active.
@@ -650,8 +711,10 @@ ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
 
 Run `tmpcleaner --status` after the change. Its configuration check validates
-the `TMPCLEANER_METRICS` path syntax. See [Status warnings](#status-warnings) for
-the lines that report a destination the service cannot write.
+the `TMPCLEANER_METRICS` path syntax. On systemd older than 256 that check does
+not run, as [Status report](#status-report) explains. See
+[Status warnings](#status-warnings) for the lines that report a destination the
+service cannot write.
 
 ## Scratch directory
 
