@@ -1265,15 +1265,10 @@ PY
 		wait
 	' sh "$binder" "$dir" "$sockalias" "$cfg/listen.py" "$nlsock" "$forged" "$cfg/split" &
 	pids="$pids $!"
-	waited=0
-	until [ -e "$cfg/split" ] && [ -S "$dir/sock" ] && [ -S "$nlsock" ] && [ -S "$forged" ] && [ -S "$dir/sockdir/s" ] && [ -S "$dir/dotsock" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the socket"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	sock_ready() {
+		[ -e "$cfg/split" ] && [ -S "$dir/sock" ] && [ -S "$nlsock" ] && [ -S "$forged" ] && [ -S "$dir/sockdir/s" ] && [ -S "$dir/dotsock" ]
+	}
+	wait_until 'timed out waiting for the socket' sock_ready
 	# touch -h sets the times without opening the socket.
 	# The forging socket stays fresh: its own name is cut at the forged line.
 	touch -h -d '13 hours ago' "$dir/sock" "$nlsock" "$dir/sockdir/s" "$dir/dotsock"
@@ -1324,22 +1319,18 @@ signal.pause()
 ' "$dir/chrootsock" "$dir/sockjail" "$cfg/chrootsock.pids" &
 	chrootsock_pid=$!
 	pids="$pids $chrootsock_pid"
-	waited=0
 	chrootsock_peer_pid=
 	chrootsock_lookup_pid=
-	until [ -S "$dir/chrootsock" ] && [ -s "$cfg/chrootsock.pids" ] &&
-	      read -r chrootsock_peer_pid chrootsock_lookup_pid < "$cfg/chrootsock.pids" &&
-	      [ -n "$chrootsock_peer_pid" ] && [ -n "$chrootsock_lookup_pid" ] &&
-	      [ "$(readlink "/proc/$chrootsock_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
-	      [ "$(readlink "/proc/$chrootsock_peer_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
-	      [ "$(readlink "/proc/$chrootsock_lookup_pid/root" 2>/dev/null)" = / ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the chrooted socket holders"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	# Reads the two child PIDs into the globals the later checks name.
+	chrootsock_ready() {
+		[ -S "$dir/chrootsock" ] && [ -s "$cfg/chrootsock.pids" ] &&
+		read -r chrootsock_peer_pid chrootsock_lookup_pid < "$cfg/chrootsock.pids" &&
+		[ -n "$chrootsock_peer_pid" ] && [ -n "$chrootsock_lookup_pid" ] &&
+		[ "$(readlink "/proc/$chrootsock_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
+		[ "$(readlink "/proc/$chrootsock_peer_pid/root" 2>/dev/null)" = "$dir/sockjail" ] &&
+		[ "$(readlink "/proc/$chrootsock_lookup_pid/root" 2>/dev/null)" = / ]
+	}
+	wait_until 'timed out waiting for the chrooted socket holders' chrootsock_ready
 	rm -f "$cfg/chrootsock.pids"
 	old "$dir/chrootsock"
 	chrootsock_running=1
@@ -1523,15 +1514,8 @@ signal.pause()
 	' "$dir" &
 	sockbatch_pid=$!
 	pids="$pids $sockbatch_pid"
-	waited=0
-	until [ -S "$dir/s'1" ] && [ -S "$dir/b205" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the host-namespace socket batch"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	sockbatch_ready() { [ -S "$dir/s'1" ] && [ -S "$dir/b205" ]; }
+	wait_until 'timed out waiting for the host-namespace socket batch' sockbatch_ready
 	touch -h -d '13 hours ago' "$dir/s'1" "$dir"/b[0-9]*
 	sockbatch_running=1
 else
@@ -1598,19 +1582,14 @@ has_mapping() {
 	# The pathname starts at the first slash and may contain spaces or backslashes.
 	sed 's|^[^/]*||' "$1" 2>/dev/null | grep -Fxq -- "$2"
 }
-waited=0
-until [ "/proc/$workdir_pid/cwd" -ef "$dir/workdir" ] &&
-      [ "/proc/$held_pid/fd/0" -ef "$dir/open a%b.txt" ] &&
-      [ "/proc/$utf8_pid/fd/0" -ef "$utf8" ] &&
-      { [ -z "$exe_pid" ] || [ "/proc/$exe_pid/exe" -ef "$dir/sleep" ]; } &&
-      { [ -z "$map_pid" ] || has_mapping "/proc/$map_pid/maps" "$dir/mapped"; }; do
-	if [ "$waited" -ge 100 ]; then
-		echo "FAIL: timed out waiting for background jobs"
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+background_jobs_ready() {
+	[ "/proc/$workdir_pid/cwd" -ef "$dir/workdir" ] &&
+	[ "/proc/$held_pid/fd/0" -ef "$dir/open a%b.txt" ] &&
+	[ "/proc/$utf8_pid/fd/0" -ef "$utf8" ] &&
+	{ [ -z "$exe_pid" ] || [ "/proc/$exe_pid/exe" -ef "$dir/sleep" ]; } &&
+	{ [ -z "$map_pid" ] || has_mapping "/proc/$map_pid/maps" "$dir/mapped"; }
+}
+wait_until 'timed out waiting for background jobs' background_jobs_ready
 [ -z "$exe_pid" ] || old "$dir/sleep"
 [ -z "$map_pid" ] || old "$dir/mapped"
 
@@ -1630,16 +1609,11 @@ if [ -n "$exe_pid" ] && unshare -rm true 2>/dev/null; then
 	unshare -rm chroot "$dir/rootfs" /bin/env -C /bin /bin/sleep infinity &
 	rootfs_pid=$!
 	pids="$pids $rootfs_pid"
-	waited=0
-	until [ "$(readlink "/proc/$rootfs_pid/root" 2>/dev/null)" = "$dir/rootfs" ] && \
-	      [ "$(readlink "/proc/$rootfs_pid/cwd" 2>/dev/null)" = "$dir/rootfs/bin" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for chrooted process"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	rootfs_ready() {
+		[ "$(readlink "/proc/$rootfs_pid/root" 2>/dev/null)" = "$dir/rootfs" ] &&
+		[ "$(readlink "/proc/$rootfs_pid/cwd" 2>/dev/null)" = "$dir/rootfs/bin" ]
+	}
+	wait_until 'timed out waiting for chrooted process' rootfs_ready
 	rootfs_running=1
 else
 	echo 'SKIP: chroot executable fixture (needs executable /tmp and unshare -rm)'
@@ -1675,18 +1649,13 @@ if unshare -rm true 2>/dev/null; then
 		via_bind "$cfg/hold-map" "$bindpoint/mapped" & bind_map_pid=$!
 		pids="$pids $bind_map_pid"
 	fi
-	waited=0
-	until [ "$(readlink "/proc/$bind_pid/fd/0" 2>/dev/null)" = "$bindpoint/f" ] &&
-	      [ "$(readlink "/proc/$bind_pid/cwd" 2>/dev/null)" = "$bindpoint/cwd" ] &&
-	      { [ -z "$exe_pid" ] || [ "$(readlink "/proc/$bind_pid/exe" 2>/dev/null)" = "$bind_sleep" ]; } &&
-	      { [ -z "$map_pid" ] || has_mapping "/proc/$bind_map_pid/maps" "$bindpoint/mapped"; }; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for bind-mounted process"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	bind_ready() {
+		[ "$(readlink "/proc/$bind_pid/fd/0" 2>/dev/null)" = "$bindpoint/f" ] &&
+		[ "$(readlink "/proc/$bind_pid/cwd" 2>/dev/null)" = "$bindpoint/cwd" ] &&
+		{ [ -z "$exe_pid" ] || [ "$(readlink "/proc/$bind_pid/exe" 2>/dev/null)" = "$bind_sleep" ]; } &&
+		{ [ -z "$map_pid" ] || has_mapping "/proc/$bind_map_pid/maps" "$bindpoint/mapped"; }
+	}
+	wait_until 'timed out waiting for bind-mounted process' bind_ready
 	old "$dir/work/f" "$dir/work/unused" "$dir/work/cwd/f" "$dir/work/cwd" "$dir/work"
 	[ -z "$exe_pid" ] || old "$dir/work/sleep"
 	[ -z "$map_pid" ] || old "$dir/work/mapped"
@@ -1711,16 +1680,11 @@ if unshare -rm true 2>/dev/null; then
 	' sh "$dir" "$detachpoint" "$cfg" &
 	detached_pid=$!
 	pids="$pids $detached_pid"
-	waited=0
-	until [ -e "$cfg/detached" ] && \
-	      [ "$(stat -Lc '%d %i' "/proc/$detached_pid/fd/0" 2>/dev/null)" = "$(stat -c '%d %i' "$dir/detached/f")" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the lazily unmounted fd"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	detached_ready() {
+		[ -e "$cfg/detached" ] &&
+		[ "$(stat -Lc '%d %i' "/proc/$detached_pid/fd/0" 2>/dev/null)" = "$(stat -c '%d %i' "$dir/detached/f")" ]
+	}
+	wait_until 'timed out waiting for the lazily unmounted fd' detached_ready
 	old "$dir/detached/f"
 	detached_running=1
 else
@@ -1741,15 +1705,8 @@ if [ "$rootfs_running" = 1 ] && [ "$bind_running" = 1 ]; then
 	' sh "$dir" "$bindpoint/jail" &
 	jail_pid=$!
 	pids="$pids $jail_pid"
-	waited=0
-	until [ "$(readlink "/proc/$jail_pid/root" 2>/dev/null)" = "$bindpoint/jail" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the bind-mounted chroot"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	jail_ready() { [ "$(readlink "/proc/$jail_pid/root" 2>/dev/null)" = "$bindpoint/jail" ]; }
+	wait_until 'timed out waiting for the bind-mounted chroot' jail_ready
 	jail_running=1
 	# Chrooted below a bind mount of its parent, it lists no mount at all; the
 	# mount point lies in /tmp, where our own table would name the wrong tree.
@@ -1764,15 +1721,8 @@ if [ "$rootfs_running" = 1 ] && [ "$bind_running" = 1 ]; then
 	' sh "$dir" "$dir/aliasview" &
 	alias_pid=$!
 	pids="$pids $alias_pid"
-	waited=0
-	until [ "$(readlink "/proc/$alias_pid/root" 2>/dev/null)" = "$dir/aliasview/jail" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the chroot below a bind mount"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	alias_jail_ready() { [ "$(readlink "/proc/$alias_pid/root" 2>/dev/null)" = "$dir/aliasview/jail" ]; }
+	wait_until 'timed out waiting for the chroot below a bind mount' alias_jail_ready
 fi
 
 fail=0
@@ -1829,15 +1779,8 @@ printf 'd %s - - - mM:12h\n' "$walk_sibling" > "$cfg/walk.conf"
 sleep infinity 3< "$walk_sibling/held" 4< "$dir/walk/held" &
 walk_pid=$!
 pids="$pids $walk_pid"
-waited=0
-until [ "/proc/$walk_pid/fd/3" -ef "$walk_sibling/held" ] && [ "/proc/$walk_pid/fd/4" -ef "$dir/walk/held" ]; do
-	if [ "$waited" -ge 100 ]; then
-		echo 'FAIL: timed out waiting for the protection walk holder'
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+walk_holder_ready() { [ "/proc/$walk_pid/fd/3" -ef "$walk_sibling/held" ] && [ "/proc/$walk_pid/fd/4" -ef "$dir/walk/held" ]; }
+wait_until 'timed out waiting for the protection walk holder' walk_holder_ready
 for walk_case in default host pair; do
 	set --
 	case "$walk_case" in
@@ -7107,16 +7050,11 @@ for pair_order in 'a b' 'b a'; do
 	# shellcheck disable=SC2217 # sleep only holds both files open for the in-use scan
 	sleep infinity 3<"$pairdir/a" 4<"$pairdir/b" & pair_pid=$!
 	pids="$pids $pair_pid"
-	waited=0
-	until [ "$(readlink "/proc/$pair_pid/fd/3" 2>/dev/null)" = "$pairdir/a" ] && \
-	      [ "$(readlink "/proc/$pair_pid/fd/4" 2>/dev/null)" = "$pairdir/b" ]; do
-		if [ "$waited" -ge 100 ]; then
-			echo "FAIL: timed out waiting for the held pair"
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	pair_ready() {
+		[ "$(readlink "/proc/$pair_pid/fd/3" 2>/dev/null)" = "$pairdir/a" ] &&
+		[ "$(readlink "/proc/$pair_pid/fd/4" 2>/dev/null)" = "$pairdir/b" ]
+	}
+	wait_until 'timed out waiting for the held pair' pair_ready
 	printf '%s\0%s\0' "$pairdir/b" "$pairdir/a" > "$cfg/check-inuse-pair"
 	for pair_case in walk reversed; do
 		status=0
@@ -7791,10 +7729,8 @@ for dot_prot in exclude-prefix exclude-from0 marker in-use; do
 			dot_modes='--print-rules real --check'
 			(cd "$check_root/dot-keep" && exec sleep infinity) & dot_pid=$!
 			pids="$pids $dot_pid"
-			waited=0
-			while [ "$(readlink "/proc/$dot_pid/cwd" 2>/dev/null || :)" != "$check_root/dot-keep" ] && [ "$waited" -lt 100 ]; do
-				waited=$((waited + 1)); sleep 0.1
-			done ;;
+			dot_holder_ready() { [ "$(readlink "/proc/$dot_pid/cwd" 2>/dev/null)" = "$check_root/dot-keep" ]; }
+			wait_until 'timed out waiting for the dot-keep cwd holder' dot_holder_ready ;;
 	esac
 	for dot_rule in \
 		"d $check_root/fake/../dot-keep - - - amM:12h" \
@@ -8569,11 +8505,7 @@ old "$dir/reasons-hold/held" "$dir/reasons-hold" "$dir/reasons-marked/f" "$dir/r
 # shellcheck disable=SC2217 # sleep only holds the file open for the in-use scan
 sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
 pids="$pids $reasons_pid"
-waited=0
-until [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ] || [ "$waited" -ge 100 ]; do
-	waited=$((waited + 1))
-	sleep 0.1
-done
+wait_until 'timed out waiting for the reasons-hold fd holder' [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ]
 cat /proc/self/mountinfo > "$cfg/reasons.mountinfo"
 printf '999998 1 0:998 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/reasons-mount-parent/sub" >> "$cfg/reasons.mountinfo"
 printf '%s\0%s\0%s\0' "$dir/reasons-from0.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" > "$cfg/reasons.from0"
@@ -8672,16 +8604,8 @@ printf 'd %s - - - amM:12h\n' "$prec_top" > "$cfg/reasons-prec.conf"
 # shellcheck disable=SC2217 # sleep holds the directory cwd and descendant file open for precedence checks
 (cd "$prec_root" && exec sleep infinity < "$prec_root/sub/held") & prec_pid=$!
 pids="$pids $prec_pid"
-waited=0
-until [ "/proc/$prec_pid/cwd" -ef "$prec_root" ] &&
-	[ "/proc/$prec_pid/fd/0" -ef "$prec_root/sub/held" ]; do
-	if [ "$waited" -ge 100 ]; then
-		echo 'FAIL: timed out waiting for reasons precedence holder'
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+prec_holder_ready() { [ "/proc/$prec_pid/cwd" -ef "$prec_root" ] && [ "/proc/$prec_pid/fd/0" -ef "$prec_root/sub/held" ]; }
+wait_until 'timed out waiting for reasons precedence holder' prec_holder_ready
 status=0
 printf '%s\0%s\0%s\0' "$prec_root" "$prec_root/sub" "$prec_root/sub/other" |
 	TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/reasons-prec.conf sh "$here/tmpcleaner" \
@@ -10520,10 +10444,8 @@ for filter_name in keep 'keep[ab]' 'keep%root' "keep' quoted"; do
 		if [ "$filter_scope" = in-use ]; then
 			(cd "$filter_keep" && exec sleep infinity) & filter_pid=$!
 			pids="$pids $filter_pid"
-			waited=0
-			while [ "$(readlink "/proc/$filter_pid/cwd")" != "$filter_keep" ] && [ "$waited" -lt 100 ]; do
-				waited=$((waited + 1)); sleep 0.1
-			done
+			filter_holder_ready() { [ "$(readlink "/proc/$filter_pid/cwd" 2>/dev/null)" = "$filter_keep" ]; }
+			wait_until 'timed out waiting for the filter cwd holder' filter_holder_ready
 		else
 			set -- "$@" "--exclude-prefix=$filter_keep"
 		fi
@@ -17323,16 +17245,11 @@ pids="$pids $ctrl_fd_pid"
 (cd "$dir/$ctrl_name" && exec sleep infinity) &
 ctrl_cwd_pid=$!
 pids="$pids $ctrl_cwd_pid"
-waited=0
-until [ "$(readlink "/proc/$ctrl_fd_pid/fd/0" 2>/dev/null)" = "$dir/ctrlparent/$ctrl_name" ] && \
-      [ "$(readlink "/proc/$ctrl_cwd_pid/cwd" 2>/dev/null)" = "$dir/$ctrl_name" ]; do
-	if [ "$waited" -ge 100 ]; then
-		echo "FAIL: timed out waiting for control-byte holders"
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+ctrl_holders_ready() {
+	[ "$(readlink "/proc/$ctrl_fd_pid/fd/0" 2>/dev/null)" = "$dir/ctrlparent/$ctrl_name" ] &&
+	[ "$(readlink "/proc/$ctrl_cwd_pid/cwd" 2>/dev/null)" = "$dir/$ctrl_name" ]
+}
+wait_until 'timed out waiting for control-byte holders' ctrl_holders_ready
 status=0
 check_out=$(TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/ctrlparent" 2>"$cfg/check.err") || status=$?
 check_err=$(cat "$cfg/check.err")
@@ -17360,16 +17277,8 @@ cp /usr/bin/sleep "$cfg/$ctrl_name"
 "$cfg/$ctrl_name" infinity < "$dir/ctrlparent/$ctrl_name" &
 ctrl_comm_pid=$!
 pids="$pids $ctrl_comm_pid"
-waited=0
-until [ "/proc/$ctrl_comm_pid/exe" -ef "$cfg/$ctrl_name" ] &&
-      [ "/proc/$ctrl_comm_pid/fd/0" -ef "$dir/ctrlparent/$ctrl_name" ]; do
-	if [ "$waited" -ge 100 ]; then
-		echo "FAIL: timed out waiting for control-byte comm holder"
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+ctrl_comm_ready() { [ "/proc/$ctrl_comm_pid/exe" -ef "$cfg/$ctrl_name" ] && [ "/proc/$ctrl_comm_pid/fd/0" -ef "$dir/ctrlparent/$ctrl_name" ]; }
+wait_until 'timed out waiting for control-byte comm holder' ctrl_comm_ready
 kill "$ctrl_fd_pid" 2>/dev/null || :
 wait "$ctrl_fd_pid" 2>/dev/null || :
 forget_pid "$ctrl_fd_pid"
@@ -21646,15 +21555,8 @@ if [ "$bind_running" = 1 ]; then
 		else
 			alias_path=$bindpoint/big/f
 		fi
-		waited=0
-		until [ "$(readlink "/proc/$alias_pid/fd/0" 2>/dev/null)" = "$alias_path" ]; do
-			if [ "$waited" -ge 100 ]; then
-				echo "FAIL: timed out waiting for $mode bind-mounted process"
-				exit 1
-			fi
-			waited=$((waited + 1))
-			sleep 0.1
-		done
+		alias_fd_ready() { [ "$(readlink "/proc/$alias_pid/fd/0" 2>/dev/null)" = "$alias_path" ]; }
+		wait_until "timed out waiting for $mode bind-mounted process" alias_fd_ready
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" 2> "$cfg/alias.err"
 		gone big/f; kept held/f
 		kill "$alias_pid"
