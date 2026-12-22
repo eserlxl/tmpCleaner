@@ -187,7 +187,7 @@ dir-atime-selector	if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\
 dir-atime-inherit-262	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 262 ]; then	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 261 ]; then	FAIL: unaged X under abcmBCM:12h must refuse before walking on systemd 261 (real)
 atime-ready-marker	[ -s "$ready" ] || exit 125	:	FAIL: genuine atime-walk failure (unshare-noop) must abort before protection walks
 suggest-info-refused-gate	if (priority[1] % 8 != 6) {	if (!($0 in forged)) record_refused($0); if (priority[1] % 8 != 6) {	FAIL: info-priority preview lines must never suppress direct r/R warnings
-suggest-direct-r-guard	if (key in direct) {	if (0) {	FAIL: suggestions must name the direct removal rules to edit and protect the removable child
+suggest-direct-r-guard	if (key in direct) {	if (0) {	FAIL: info-priority preview lines must never suppress direct r/R warnings
 suggest-refused-root-filter	if (refused_root(root)) continue	if (0) continue	FAIL: --suggest-exclusions must not group entries under a refused aliased d root
 check-omit-ancestor-x	if (!((n in ancestor_x) && decode_action($0) ~ /^X/)) next	next	FAIL: --check must attribute child x rule under standalone X (overlap)
 check-active-cleanup-unaged	if (!(6 in f) || rule_age(f[6]) == "") next	if (0) next	FAIL: --check must preserve recorded ancestor X rules without re-probing them as drivers
