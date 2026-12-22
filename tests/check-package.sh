@@ -3,7 +3,8 @@
 # Hermetic package-time smoke checks for makepkg check(): every case exits
 # before tmpcleaner reads /proc, df or systemd-tmpfiles, so nothing here
 # depends on git, network, root, the user's home or live system state.
-# The full suite is tests/test.sh (make test).
+# The full suite is tests/test.sh (make test). A first argument "help" stops
+# after the --help layout checks; any other argument is ignored.
 set -u
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -73,6 +74,10 @@ if ! LC_ALL=C gawk '
 ' "$home/out"; then
 	echo "FAIL: tmpcleaner --help misclassified --prefix or --exclude-* options" >&2
 	fail=1
+fi
+if [ "${1-}" = help ]; then
+	[ "$fail" -eq 0 ] && echo PASS
+	exit "$fail"
 fi
 expect 2 'unsupported argument: --bogus' --bogus
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --summary-only
