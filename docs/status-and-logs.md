@@ -25,7 +25,11 @@ last run: succeeded (exit status 0) at Tue 2026-12-15 20:45:02 UTC
 
 The [CLI reference](cli-reference.md#options) explains the labels. The command
 exits `1` when the configuration or an effective `TMPCLEANER_*` setting is
-invalid, or when the last run failed.
+invalid, when the last run failed, when a `--require-ready` or `--max-run-age`
+condition is not met, or on an early setup failure such as an unreadable,
+non-regular or malformed `--env-file` or a scratch directory that cannot be
+created. The [exit statuses](cli-reference.md#exit-statuses) section gives the
+full list.
 
 On a known `systemd-tmpfiles` version older than 256, `--status` does not check
 the configuration. The `config:` line says `not checked`. No `TMPCLEANER_*`

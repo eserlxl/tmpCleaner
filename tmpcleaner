@@ -355,8 +355,10 @@ Options:
                    service run within DURATION (1 to 6 digits, positive,
                    with an optional s, m, min, h, d or w suffix).
                    Exit 0 on success, 1 on invalid configuration, a failed
-                   last service run, or an unmet --require-ready or
-                   --max-run-age condition, 2 for unsupported arguments
+                   last service run, an unmet --require-ready or
+                   --max-run-age condition, or an early setup failure such
+                   as an unreadable or malformed --env-file, 2 for
+                   unsupported arguments
 
 Cleanup filters (also accepted after --print-rules, --print-removable0, --suggest-exclusions, --check, --check0, --check-config):
   --exclude-prefix=PATH    Keep the absolute path PATH and everything below it
