@@ -186,7 +186,7 @@ The `--max-run-age` warning gives one of these reasons:
 | `the run in progress started N seconds ago` | A run is in progress and started longer ago than the limit. |
 | `the last run failed` | The `last run:` line gives the details. |
 | `no successful completion is confirmed` | systemd did not report the result of the last run. |
-| `no completion timestamp is recorded` | systemd has no completed run on record. |
+| `no completion timestamp is recorded` | systemd has no completed run on record, and the system has been up longer than the limit. |
 | `the completion timestamp is in the future` | The run ended later than the current system time. |
 | `the completion timestamp is unparseable` | systemd returned a time in an unexpected form. |
 | `the Unix completion timestamp query failed` | `systemctl --timestamp=unix` failed. It needs systemd 251 or newer. |
@@ -210,8 +210,11 @@ systemd older than 256, as [Status report](#status-report) explains.
 
 Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling
-delays. The check requires systemd >= 251. It uses `systemctl --timestamp=unix`
-to read the service completion timestamp in Unix seconds and compares it with
+delays. systemd keeps no completion timestamp across a reboot, and the shipped
+timer first runs 5 minutes after boot, so a missing completion fails the check
+only once the system has been up longer than the limit. The check requires
+systemd >= 251. It uses `systemctl --timestamp=unix` to read the service
+completion timestamp in Unix seconds and compares it with
 the current time. A successful completion exactly at the limit passes. While a
 run is in progress, the check reads that run's start timestamp instead and
 passes if the run started within the limit, so a probe during a normal run

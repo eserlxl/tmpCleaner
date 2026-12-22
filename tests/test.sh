@@ -741,6 +741,11 @@ fi
 if [ "\${AWK_SHIM_FAIL_STATUS_AGE:-}" = 1 ] && [ -n "\${RUN_TIMESTAMP:-}" ]; then
 	exit 7
 fi
+if [ -n "\${AWK_SHIM_STATUS_UPTIME+x}" ] && [ -n "\${EVENT:-}" ] && [ -n "\${RUN:-}" ]; then
+	# Stand in for the /proc/uptime reading of the --max-run-age check.
+	UPTIME=\$AWK_SHIM_STATUS_UPTIME
+	export UPTIME
+fi
 if [ "\${ACCOUNTING_SHIM_FAIL:-}" = report ] && [ -n "\${COUNTS:-}" ]; then
 	# Fail the final counts write after the formatter has seen the removals.
 	export COUNTS=/dev/full
@@ -13805,10 +13810,23 @@ st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999939
 st_age_check ready-but-stale 1min 1 'the last successful run was 61 seconds ago' --require-ready "--env-file=$cfg/st.env"
 
 st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" tmpcleaner.service
+# systemd keeps no completion timestamp across a reboot, so a missing one is
+# overdue only once the uptime exceeds the limit. The real uptime is above 1s
+# and below 999999w; the shim stands in for it in the finer cases.
 for st_age_missing in '' missing @0; do
 	st_env="SYSTEMCTL_SHIM_TIMESTAMP=$st_age_missing"
-	st_age_check never-run 1min 1 'no completion timestamp is recorded'
+	st_age_check never-run 1s 1 'no completion timestamp is recorded'
+	st_age_check never-run-since-boot 999999w 0 ''
 done
+st_env=SYSTEMCTL_SHIM_TIMESTAMP=@0 st_env2=AWK_SHIM_STATUS_UPTIME=60.00
+st_age_check never-run-uptime-at-limit 1min 0 ''
+st_env2=AWK_SHIM_STATUS_UPTIME=60.01
+st_age_check never-run-uptime-over-limit 1min 1 'no completion timestamp is recorded'
+st_env2=AWK_SHIM_STATUS_UPTIME=
+st_age_check never-run-uptime-unreadable 999999w 1 'no completion timestamp is recorded'
+st_env2=AWK_SHIM_STATUS_UPTIME=invalid
+st_age_check never-run-uptime-invalid 999999w 1 'no completion timestamp is recorded'
+st_env2=
 st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
 st_units "$cfg/st-bin/tmpcleaner" "$(printf '%s\nResult=exit-code' "$st_age_service")" "$st_live_timer" tmpcleaner.service
 st_age_check failed-run 1min 1 'the last run failed'
@@ -13826,6 +13844,10 @@ for st_age_missing in '' missing @0; do
 	st_env="SYSTEMCTL_SHIM_START=$st_age_missing"
 	st_age_check running-no-start 1min 1 'no start timestamp is recorded'
 done
+# The uptime allowance covers only a missing completion, never a missing start.
+st_env=SYSTEMCTL_SHIM_START=@0 st_env2=AWK_SHIM_STATUS_UPTIME=0.01
+st_age_check running-no-start-since-boot 999999w 1 'no start timestamp is recorded'
+st_env2=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
 st_env="SYSTEMCTL_SHIM_START=$st_age_time"
 st_age_check running-malformed-start 1min 1 'the start timestamp is unparseable'
 st_env=SYSTEMCTL_SHIM_START=@1800000001
