@@ -14574,7 +14574,7 @@ done
 # conflicts, and /proc visibility restrictions emit masked advisory warnings with exit 0.
 st_caller_env=0
 st_units "$cfg/st-bin/tmpcleaner" \
-	"$(printf 'NeedDaemonReload=no\nProtectSystem=strict\nReadWritePaths=/tmp\nReadOnlyPaths=\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nProtectProc=default\nDynamicUser=no\nUser=\nEnvironment="TMPCLEANER_CONF=%s/st.conf"' "$cfg")" \
+	"$(printf 'NeedDaemonReload=no\nProtectSystem=strict\nReadWritePaths=/tmp\nReadOnlyPaths=\nRuntimeDirectory=tmpcleaner\nRuntimeDirectoryPreserve=no\nProtectHome=read-only\nProtectProc=default\nDynamicUser=no\nUser=\nEnvironment="TMPCLEANER_CONF=%s/st.conf"' "$cfg")" \
 	'NeedDaemonReload=no'
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -14583,7 +14583,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! grep -Eq '^show --property=.*NeedDaemonReload.*ProtectSystem.*ReadWritePaths.*ReadOnlyPaths.*ProtectHome.*User.*DynamicUser.*RuntimeDirectory.*StateDirectory.*CacheDirectory.*LogsDirectory.*ConfigurationDirectory.* tmpcleaner\.service$' "$cfg/st.log" ||
 	grep -Fq -e 'changed on disk' -e 'covering /tmp' -e 'blocks writes to metrics directory' \
 		-e 'ProtectSystem=' -e 'ReadOnlyPaths=' -e 'ProtectHome=' -e 'ProtectProc=' \
-		-e 'DynamicUser=' -e 'has User=' -e 'PrivateTmp=' "$cfg/st.out"; then
+		-e 'DynamicUser=' -e 'has User=' -e 'PrivateTmp=' -e 'RuntimeDirectory=' "$cfg/st.out"; then
 	echo 'FAIL: --status must emit no warnings on the shipped tmpcleaner.service and tmpcleaner.timer defaults'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -14799,6 +14799,74 @@ for st_udir_miss in '/run/tmpcleaner2/m.prom' '/etc/m.prom'; do
 		fail=1
 	fi
 done
+# systemd removes RuntimeDirectory= each time the oneshot service stops unless
+# RuntimeDirectoryPreserve=yes, so a metrics file there loses its counters every run.
+st_rt_warning='metrics directory /run/tmpcleaner is in tmpcleaner.service RuntimeDirectory=, which systemd removes when the service stops; runs cannot keep metrics'
+for st_rt_preserve in no restart ''; do
+	for st_rt_kind in shipped bare; do
+		case $st_rt_kind in
+			shipped) st_rt_unit=$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nRuntimeDirectoryPreserve=%s' "$st_rt_preserve") ;;
+			*) st_rt_unit=$(printf 'RuntimeDirectory=tmpcleaner\nRuntimeDirectoryPreserve=%s' "$st_rt_preserve") ;;
+		esac
+		st_units "$cfg/st-bin/tmpcleaner" "$st_rt_unit"
+		st_env='TMPCLEANER_METRICS=/run/tmpcleaner/x.prom'
+		st_run
+		st_env=''
+		if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+			! st_has "warning: $st_rt_warning"; then
+			echo "FAIL: --status must warn when the metrics directory is in RuntimeDirectory= ($st_rt_kind, RuntimeDirectoryPreserve=$st_rt_preserve)"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+	done
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nRuntimeDirectoryPreserve=no')"
+st_env='TMPCLEANER_METRICS=/run/tmpcleaner/x.prom'
+st_run --require-ready
+if [ "$st_status" -ne 1 ] || ! st_untouched || ! st_has "warning: $st_rt_warning"; then
+	echo 'FAIL: --status --require-ready must exit 1 when the metrics directory is in RuntimeDirectory='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ "$(wc -l < "$cfg/st.out")" -ne 1 ] ||
+	! grep -Fq "\"$st_rt_warning\"" "$cfg/st.out"; then
+	echo 'FAIL: --status --json must list the RuntimeDirectory= metrics warning in warnings'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nRuntimeDirectoryPreserve=yes')"
+st_env='TMPCLEANER_METRICS=/run/tmpcleaner/x.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'which systemd removes' "$cfg/st.out"; then
+	echo 'FAIL: --status must not warn about RuntimeDirectory= metrics with RuntimeDirectoryPreserve=yes'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp /var/lib/node_exporter\nRuntimeDirectory=tmpcleaner/sub\nProtectHome=read-only\nRuntimeDirectoryPreserve=no')"
+for st_rt_outside in /run/tmpcleaner/x.prom /run/tmpcleaner2/sub/x.prom /var/lib/node_exporter/x.prom; do
+	st_env="TMPCLEANER_METRICS=$st_rt_outside"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'which systemd removes' "$cfg/st.out"; then
+		echo "FAIL: --status must not warn about RuntimeDirectory= metrics for $st_rt_outside outside every RuntimeDirectory="
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env='TMPCLEANER_METRICS=/run/tmpcleaner/sub/deeper/x.prom'
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'warning: metrics directory /run/tmpcleaner/sub/deeper is in tmpcleaner.service RuntimeDirectory=, which systemd removes when the service stops; runs cannot keep metrics'; then
+	echo 'FAIL: --status must warn when the metrics directory is below a RuntimeDirectory= entry'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp')"
 for st_api_prom in '/tmp/m.prom' '/dev/shm/m.prom' '/proc/m.prom' '/sys/m.prom'; do
 	st_env="TMPCLEANER_METRICS=$st_api_prom"

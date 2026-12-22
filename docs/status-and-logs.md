@@ -148,6 +148,7 @@ not run, as [Status report](#status-report) explains.
 | `tmpcleaner.service ReadOnlyPaths= blocks writes to metrics directory <directory>; allow the directory with ReadWritePaths=` | A `ReadOnlyPaths=` entry covers the directory of the effective `TMPCLEANER_METRICS`. No [writable path](#writable-paths-for-metrics) lifts the block. | Add the whole directory to `ReadWritePaths=`, as in [Prometheus metrics](#prometheus-metrics). |
 | `tmpcleaner.service ProtectSystem=<value> blocks writes to metrics directory <directory>; allow the directory with ReadWritePaths=` | `strict` blocks every directory outside the API file systems `/dev`, `/proc` and `/sys`. `full` blocks `/usr`, `/boot`, `/efi` and `/etc`. `yes` blocks `/usr`, `/boot` and `/efi`. No [writable path](#writable-paths-for-metrics) lifts the block. | Add the whole directory to `ReadWritePaths=`, as in [Prometheus metrics](#prometheus-metrics). |
 | `tmpcleaner.service ProtectHome=<value> blocks writes to metrics directory <directory>; runs cannot write metrics` | The metrics directory is in `/home`, `/root` or `/run/user`. `yes` and `tmpfs` block it even when `ReadWritePaths=` names it. `read-only` blocks it unless a [writable path](#writable-paths-for-metrics) lifts the block. | Choose a directory outside these three. With `read-only`, you can add the whole directory to `ReadWritePaths=` instead. |
+| `metrics directory <directory> is in tmpcleaner.service RuntimeDirectory=, which systemd removes when the service stops; runs cannot keep metrics` | The directory of the effective `TMPCLEANER_METRICS` is a `RuntimeDirectory=` directory under `/run`, or below one. Runs can write there, but systemd deletes the directory each time the service stops, unless `RuntimeDirectoryPreserve=yes`. `restart` keeps it only across restarts. The `.prom` file vanishes after every run, and the `_total` counters start again at the next run. | Choose a persistent directory, as in [Prometheus metrics](#prometheus-metrics). |
 | `tmpcleaner.service has DynamicUser=yes; running unprivileged hides other users' open files from in-use protection` | The service does not run as root. It cannot see which files other users have open. | Remove `DynamicUser=yes`. |
 | `tmpcleaner.service has User=<user>; running as a non-root user hides other users' open files from in-use protection` | The cause is the same as for `DynamicUser=yes`. An empty `User=`, `root` and `0` give no warning. | Remove `User=`, so that the service runs as root. |
 | `the service runs <program>, which is missing or not executable` | The program of an `ExecStart=` command is not an executable file, so the command cannot run. | Install the program again, or correct `ExecStart=`. |
@@ -167,7 +168,9 @@ count when they cover the metrics directory:
 - every `ReadWritePaths=` entry
 - the directories of `RuntimeDirectory=` under `/run`, `StateDirectory=` under
   `/var/lib`, `CacheDirectory=` under `/var/cache`, `LogsDirectory=` under
-  `/var/log` and `ConfigurationDirectory=` under `/etc`
+  `/var/log` and `ConfigurationDirectory=` under `/etc`. A `RuntimeDirectory=`
+  directory is writable, but systemd removes it when the service stops, so
+  metrics there do not last; `--status` warns about it
 - `/tmp` and `/var/tmp`, when `PrivateTmp=` has a value other than `no`
 
 A writable path lifts a block when it is at least as specific as the blocked
@@ -710,7 +713,8 @@ The service runs with `ProtectSystem=strict`, which makes the file system
 read-only except for the API file systems (`/dev`, which holds the `/dev/shm`
 scratch fallback, `/proc` and `/sys`). The shipped `tmpcleaner.service` makes
 `/tmp` writable with `ReadWritePaths=/tmp` and `/run/tmpcleaner` writable with
-`RuntimeDirectory=tmpcleaner`. Use `sudo systemctl edit tmpcleaner.service`
+`RuntimeDirectory=tmpcleaner`. systemd removes `/run/tmpcleaner` each time the
+service stops, so it cannot hold the metrics file. Use `sudo systemctl edit tmpcleaner.service`
 to allow writes to the whole collector directory so the service can create
 the staged temporary file and the persistent `<name>.lck` lock directory
 described above.
