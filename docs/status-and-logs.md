@@ -91,6 +91,14 @@ When systemd has not loaded the service, the report ends at the `service:` line.
 - `unknown (pass the EnvironmentFile= as --env-file=FILE to check it)`: the
   service reads an `EnvironmentFile=` that `--env-file` does not cover.
 
+An optional `EnvironmentFile=-PATH` whose path does not exist is not read, as
+systemd reads nothing from it, so `Environment=` alone decides rehearsal. The
+entry still counts as read when a dangling symlink lies at the path, when the
+path holds a wildcard or a backslash, or when a directory on it cannot be
+searched by the caller. A service that reads two or more existing
+`EnvironmentFile=` entries stays `unknown`, because `--env-file` covers only
+one file.
+
 When the service uses `TMPCLEANER_PREVIEW=summary`, the line shows that value in
 place of `TMPCLEANER_PREVIEW=1`.
 

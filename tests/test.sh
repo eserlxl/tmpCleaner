@@ -13697,6 +13697,18 @@ printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
 st_ready_check rehearsal-env-file 1 0 'rehearsal: on' "--env-file=$cfg/st.env"
 printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st.env"
 st_ready_check live-env-file 0 0 'rehearsal: off' "--env-file=$cfg/st.env"
+# systemd reads nothing from a missing optional EnvironmentFile=-PATH, so it
+# cannot hold rehearsal unknown; a missing required file still does.
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-absent.env (ignore_errors=yes)" \
+	"$st_live_timer" tmpcleaner.service
+st_ready_check optional-env-file-missing 0 0 'rehearsal: off'
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment=TMPCLEANER_PREVIEW=1\nEnvironmentFiles=%s/st-absent.env (ignore_errors=yes)' "$cfg")" \
+	"$st_live_timer" tmpcleaner.service
+st_ready_check optional-env-file-preview 1 0 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=)'
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-absent.env (ignore_errors=no)" \
+	"$st_live_timer" tmpcleaner.service
+st_ready_check required-env-file-missing 1 0 'rehearsal: unknown'
 
 cat > "$cfg/st-bin/date" <<'SHIM'
 #!/bin/sh
@@ -14118,6 +14130,83 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown for an existing optional EnvironmentFile= that --env-file does not cover'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# systemd reads nothing from a missing optional EnvironmentFile=-PATH, so
+# Environment= alone decides rehearsal. A required file, a dangling symlink, a
+# wildcard and a path this caller cannot search still keep rehearsal unknown.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'Environment=TMPCLEANER_PREVIEW=1\nEnvironmentFiles=%s/st-absent.env (ignore_errors=yes)' "$cfg")"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has "service environment files: $cfg/st-absent.env (ignore_errors=yes)" \
+		'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	echo 'FAIL: --status must report rehearsal from Environment= when the only EnvironmentFile= is a missing optional file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! grep -Fq '"rehearsal":{"state":"on","preview":"1","source":"Environment","env_file":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report rehearsal from Environment= when the only EnvironmentFile= is a missing optional file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st-other.env"
+st_run "--env-file=$cfg/st-other.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	echo 'FAIL: --status must not let --env-file override Environment= when the only EnvironmentFile= is a missing optional file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/st-other.env"
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-absent.env (ignore_errors=yes)"
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! grep -Fq '"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report rehearsal off when the only EnvironmentFile= is a missing optional file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'EnvironmentFiles=%s/st-absent.env (ignore_errors=yes)\nEnvironmentFiles=%s/st.env (ignore_errors=no)' "$cfg" "$cfg")"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off'; then
+	echo 'FAIL: --status must report rehearsal off when --env-file matches the EnvironmentFile= left after a missing optional file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-absent.env (ignore_errors=no)"
+st_run
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+	echo 'FAIL: --status must keep rehearsal unknown for a missing required EnvironmentFile='
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+ln -s "$cfg/st-absent.env" "$cfg/st-dangling.env"
+mkdir "$cfg/st-locked"
+printf 'TMPCLEANER_PREVIEW=1\n' > "$cfg/st-locked/st.env"
+printf 'TMPCLEANER_PREVIEW=1\n' > "$cfg/st-glob.env"
+for st_optional in dangling:st-dangling.env wildcard:'st-g*.env' unsearchable:st-locked/st.env; do
+	st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/${st_optional#*:} (ignore_errors=yes)"
+	chmod 000 "$cfg/st-locked"
+	st_run
+	chmod 700 "$cfg/st-locked"
+	if [ "$st_status" -ne 0 ] || ! st_untouched ||
+		! st_has 'rehearsal: unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'; then
+		echo "FAIL: --status must keep rehearsal unknown for an optional EnvironmentFile= it cannot prove missing (${st_optional%%:*})"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+rm -rf "$cfg/st-dangling.env" "$cfg/st-locked" "$cfg/st-glob.env"
 st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)"
 st_run "--env-file=$cfg/st-other.env"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||

@@ -3536,12 +3536,32 @@ $exec_files
 EOF
 		return 1
 	}
-	# Succeed when every service EnvironmentFile= entry matches --env-file.
+	# Succeed when EnvironmentFile= entry $2 is optional ($1 is yes) and nothing
+	# lies at its absolute path, so systemd reads nothing from it. A wildcard or
+	# backslash may match other files, and a path below a directory that this
+	# caller cannot search may exist for systemd, so those entries still count.
+	env_file_absent() {
+		[ "$1" = yes ] || return 1
+		case $2 in
+			''|[!/]*|*'*'*|*'?'*|*'['*|*'\'*) return 1 ;;
+		esac
+		[ ! -e "$2" ] && [ ! -L "$2" ] || return 1
+		env_file_dir=${2%/*}
+		while [ -n "$env_file_dir" ] && [ ! -e "$env_file_dir" ] && [ ! -L "$env_file_dir" ]; do
+			env_file_dir=${env_file_dir%/*}
+		done
+		[ -d "${env_file_dir:-/}" ] && [ -x "${env_file_dir:-/}" ]
+	}
+	# Succeed when every service EnvironmentFile= entry that systemd reads
+	# matches --env-file, and set env_files_read when any entry is read.
 	env_files_checked() {
-		[ -n "$unit_env_files" ] || return 0
-		[ -n "$env_file" ] || return 1
-		while IFS= read -r status_env_path; do
-			if [ -z "$status_env_path" ] || ! same_file "$status_env_path" "$env_file"; then
+		env_files_read=
+		while IFS= read -r status_env_entry; do
+			[ -n "$status_env_entry" ] || continue
+			status_env_path=${status_env_entry#* }
+			! env_file_absent "${status_env_entry%% *}" "$status_env_path" || continue
+			env_files_read=1
+			if [ -z "$env_file" ] || [ -z "$status_env_path" ] || ! same_file "$status_env_path" "$env_file"; then
 				return 1
 			fi
 		done <<EOF
@@ -3582,6 +3602,11 @@ EOF
 				EnvironmentFiles=*)
 					if [ -n "$unit_value" ]; then
 						unit_env_path=${unit_value%' (ignore_errors='*')'}
+						# Keep the ignore_errors flag in front of each path.
+						case $unit_value in
+							*' (ignore_errors=yes)') unit_env_path="yes $unit_env_path" ;;
+							*) unit_env_path="no $unit_env_path" ;;
+						esac
 						if [ -z "$unit_env_files" ]; then
 							unit_env_files=$unit_value
 							unit_env_paths=$unit_env_path
@@ -4252,7 +4277,7 @@ EOF
 		status_rehearsal=unknown
 		status_record rehearsal_state unknown
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
-	elif [ -n "$unit_env_files" ] && [ "$status_file_preview_set" = 1 ]; then
+	elif [ -n "$env_files_read" ] && [ "$status_file_preview_set" = 1 ]; then
 		if [ "$status_file_preview" = 1 ] || [ "$status_file_preview" = summary ]; then
 			status_rehearsal=on
 			status_record rehearsal_state on rehearsal_preview "$status_file_preview" \
