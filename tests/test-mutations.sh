@@ -10,7 +10,7 @@ cases() {
 	cat <<'EOF'
 in-use-open-file	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "fd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker fd must report the process PID once (live leader)
 in-use-cwd	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "cwd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker cwd must report the process PID once (live leader)
-marker-protection	-type f \( "$@" -printf '%h\0' -o	-type f \( "$@" -printf '' -o	FAIL: protection walk cleanup status or partial marker protection
+marker-protection	-type f \( "$@" -printf '%h\0' -o	-type f \( "$@" -printf '' -o	FAIL: the find shim must walk the fixture tree by default and the host /tmp only on request (default)
 x-rule-import	import_keep_action($0) {	0 {	FAIL: --print-rules should import /tmp X rules from --cat-config
 strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 stale-snapshot-refusal	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (0 && ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend

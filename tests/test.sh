@@ -18,6 +18,7 @@ shmdir=
 scope_outside=
 ctrl_top=
 marker_top=
+expiry_root=
 suggest_plain=
 suggest_awkward=
 suggest_kept=
@@ -30,7 +31,7 @@ tie_tops=
 tmpdir_link=
 walk_sibling=
 # Ignore further signals first: one that arrives here would cut the cleanup short.
-trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" $tie_tops' EXIT
+trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$expiry_root" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -398,11 +399,21 @@ if [ "\$1" = /tmp ]; then
 	esac
 	if [ -n "\$marker_walk" ]; then
 		walk_root=\${FIND_SHIM_ROOT:-/tmp}
-		# A fixture root is already one level below /tmp.
+		# Lower -maxdepth by the fixture root's own depth below /tmp, so a
+		# fixture marker counts only at a depth a walk from /tmp honours.
+		root_depth=0 root_rest=\${walk_root#/tmp/}
+		[ "\$walk_root" != /tmp ] || root_rest=
+		while [ -n "\$root_rest" ]; do
+			root_depth=\$((root_depth + 1))
+			case "\$root_rest" in
+				*/*) root_rest=\${root_rest#*/} ;;
+				*) root_rest= ;;
+			esac
+		done
 		previous=
 		for arg do
 			case "\$previous" in
-				-maxdepth) [ "\$walk_root" = /tmp ] || arg=\$((arg - 1)) ;;
+				-maxdepth) arg=\$((arg - root_depth)) ;;
 			esac
 			previous=\$arg
 			shift; set -- "\$@" "\$arg"
@@ -1748,6 +1759,18 @@ for walk_case in default host; do
 		fail=1
 	fi
 done
+# A fixture root two levels below /tmp keeps the real marker depth: the root itself
+# is a marked directory, while one directory below it is too deep at the default depth.
+mkdir "$dir/walk/deep"
+touch "$dir/walk/deep/.tmpcleaner-keep"
+status=0
+env FIND_SHIM_ROOT="$dir/walk" CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/walk.conf" \
+	sh "$here/tmpcleaner" --print-markers0 > "$cfg/walk.markers" 2> "$cfg/walk.err" || status=$?
+if [ "$status" -ne 0 ] || ! grep -Fzxq "$dir/walk" "$cfg/walk.markers" || grep -Fzxq "$dir/walk/deep" "$cfg/walk.markers" ||
+	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/walk/deep/.tmpcleaner-keep" "$cfg/walk.err"; then
+	echo 'FAIL: the find shim must count a marker below a deeper fixture root only at a depth a walk from /tmp honours'
+	fail=1
+fi
 kill "$walk_pid"
 wait "$walk_pid" 2>/dev/null || :
 forget_pid "$walk_pid"
@@ -7598,6 +7621,7 @@ done
 for dot_prot in exclude-prefix exclude-from0 marker in-use; do
 	dot_pid=
 	dot_arg=
+	dot_marker_depth=
 	dot_modes='--check-config --print-rules real --check'
 	case "$dot_prot" in
 		exclude-prefix)
@@ -7606,7 +7630,9 @@ for dot_prot in exclude-prefix exclude-from0 marker in-use; do
 		exclude-from0)
 			dot_arg="--exclude-from0=$cfg/check-roots.from0" ;;
 		marker)
+			# The marked directory lies three levels below /tmp.
 			: > "$check_root/dot-keep/.tmpcleaner-keep"
+			dot_marker_depth=3
 			dot_modes='--print-rules real --check' ;;
 		in-use)
 			dot_modes='--print-rules real --check'
@@ -7636,7 +7662,7 @@ for dot_prot in exclude-prefix exclude-from0 marker in-use; do
 			status=0
 			printf '%s\0' "$check_root/dot-keep/old" |
 				FIND_SHIM_ROOT=$check_root CLEAN_SHIM_STATUS=99 CLEAN_SHIM_MARKER=$cfg/check-roots.clean \
-				TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" "$@" \
+				TMPCLEANER_MARKER_DEPTH=$dot_marker_depth TMPCLEANER_CONF=$cfg/check-roots.conf sh "$here/tmpcleaner" "$@" \
 				> "$cfg/check-roots.out" 2> "$cfg/check-roots.err" || status=$?
 			if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/check-roots.out" ] || [ -e "$cfg/check-roots.clean" ] ||
 				! grep -Fq 'cleanup root has a . or .. component' "$cfg/check-roots.err" ||
@@ -21915,7 +21941,8 @@ if [ "$status" -ne 0 ] || [ -e "$dir/post-walk/.tmpcleaner-keep" ] || [ -e "$cfg
 fi
 rm -rf "$dir/post-walk" "$cfg/marker-walks.log" "$cfg/check-sort-bin" "$cfg/check-sort.log"
 # A cleanup preview names markers that TMPCLEANER_MARKER_AGE has expired, up to five.
-expiry_root=$(mktemp -d "$dir/marker-expiry.XXXXXX")
+# The root sits directly below /tmp, so its marked directories are at the default depth.
+expiry_root=$(mktemp -d /tmp/tmpcleaner-expiry.XXXXXX)
 mkdir "$expiry_root/stale" "$expiry_root/fresh"
 touch "$expiry_root/stale/.tmpcleaner-keep" "$expiry_root/fresh/.tmpcleaner-keep"
 touch -m -d '2 hours ago' "$expiry_root/stale/.tmpcleaner-keep"
@@ -21927,6 +21954,10 @@ if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
 	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/fresh/" "$cfg/marker-expiry.err"; then
 	echo 'FAIL: --dry-run must name a .tmpcleaner-keep marker that TMPCLEANER_MARKER_AGE expired, and only that one'
+	fail=1
+fi
+if grep -Fq 'ignored .tmpcleaner-keep at unsupported depth' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --dry-run must not call an active or expired .tmpcleaner-keep marker one at unsupported depth'
 	fail=1
 fi
 status=0
@@ -21950,6 +21981,10 @@ if [ "$status" -ne 0 ] ||
 	! grep -Fxq 'tmpcleaner: ... and 1 more' "$cfg/marker-expiry.err" ||
 	grep -Fq "expired under TMPCLEANER_MARKER_AGE: $expiry_root/fresh/" "$cfg/marker-expiry.err"; then
 	echo 'FAIL: --dry-run must cap expired marker warnings at five paths and count the rest'
+	fail=1
+fi
+if grep -Fq 'ignored .tmpcleaner-keep at unsupported depth' "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --dry-run must not call one of six expired .tmpcleaner-keep markers one at unsupported depth'
 	fail=1
 fi
 printf '%s\0' \
@@ -22224,6 +22259,11 @@ if [ "$status" -ne 0 ] ||
 	echo 'FAIL: --dry-run must not name an expired marker deeper than TMPCLEANER_MARKER_DEPTH'
 	fail=1
 fi
+if ! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $expiry_root/outer/inner/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
+	grep -Fq "at unsupported depth: $expiry_root/stale/" "$cfg/marker-expiry.err"; then
+	echo 'FAIL: --dry-run must call only the marker deeper than TMPCLEANER_MARKER_DEPTH one at unsupported depth'
+	fail=1
+fi
 status=0
 env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
@@ -22244,6 +22284,7 @@ for expiry_mode in --print-rules --suggest-exclusions --print-expired-markers0; 
 	fi
 done
 rm -rf "$expiry_root" "$cfg/marker-expiry.conf" "$cfg/marker-expiry.out" "$cfg/marker-expiry.err"
+expiry_root=
 # --check names the first x/X rule that keeps a path or one of its ancestors,
 # only when the preview without that rule removes the path: a fresh file, a
 # boot-only x! and a [:class:] glob never get a named rule.
