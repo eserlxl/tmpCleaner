@@ -28,9 +28,8 @@ private_tmp_top=
 tie_tops=
 tmpdir_link=
 walk_sibling=
-foreign_marker_top=
 # Ignore further signals first: one that arrives here would cut the cleanup short.
-trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$expiry_root" "$suggest_top" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" "$foreign_marker_top" $tie_tops' EXIT
+trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$expiry_root" "$suggest_top" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -393,7 +392,8 @@ if [ -n "\${FIND_SHIM_EXTRA_LINKS:-}" ] && [ "\${1:-}" = /proc/self/ns/mnt ]; th
 fi
 # Protection walks start at FIND_SHIM_ROOT, so they do not inherit the host's
 # /tmp subtrees. FIND_SHIM_ROOT2 names a second fixture top at the same depth
-# below /tmp, walked by the same find call. The best-effort deep-marker walk
+# below /tmp, walked by the same find call. Any other walk from /tmp is refused
+# unless FIND_SHIM_ROOT is /tmp. The best-effort deep-marker walk
 # stays out of FIND_SHIM_CHECK_LOG, and FIND_SHIM_CHECK_LOG_SKIP_TMP=1 also
 # leaves out every other walk tmpcleaner starts at /tmp.
 tmp_depth() {
@@ -407,13 +407,14 @@ tmp_depth() {
 		esac
 	done
 }
-marker_walk='' deep_marker_walk='' tmp_walk=''
+marker_walk='' deep_marker_walk='' tmp_walk='' inode_walk=''
 if [ "\$1" = /tmp ]; then
 	shift
 	tmp_walk=1
 	walk_root=/tmp
 	case "\$*" in
 		*"-printf %D:%i %y %p\0")
+			inode_walk=1
 			case "\${FIND_SHIM_FAIL:-}" in
 				walk) exit 1 ;;
 				walk-partial|walk-killed)
@@ -437,6 +438,16 @@ if [ "\$1" = /tmp ]; then
 			marker_walk=1 deep_marker_walk=1
 			[ "\${FIND_SHIM_DEPTH_ONE_MARKER:-}" != 1 ] || printf '%s\0' /tmp/.tmpcleaner-keep ;;
 	esac
+	# Any other walk from /tmp would read the host's /tmp, so it fails the
+	# fixture unless the fixture names FIND_SHIM_ROOT=/tmp. The refusal also
+	# goes to FIND_SHIM_REFUSED_LOG, which the suite checks at its end, because
+	# tmpcleaner discards the stderr of some walks.
+	if [ -z "\$inode_walk\$marker_walk" ] && [ "\${FIND_SHIM_ROOT:-/tmp}" != /tmp ]; then
+		echo "find shim: unclassified walk from /tmp: \$*" >&2
+		[ -z "\${FIND_SHIM_REFUSED_LOG:-}" ] ||
+			echo "find shim: unclassified walk from /tmp: \$*" 2>/dev/null >> "\$FIND_SHIM_REFUSED_LOG" || :
+		exit 2
+	fi
 	if [ -n "\$marker_walk" ]; then
 		walk_root=\${FIND_SHIM_ROOT:-/tmp}
 		# Lower -maxdepth by the fixture root's own depth below /tmp, so a
@@ -1081,10 +1092,14 @@ dfout=$shimdir/out
 catout=$shimdir/cat
 printf ' 50%%     -\n' > "$dfout"
 printf 'X %s/distro-* - - - amM:12h\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/tmp/other\n' "$dir" "$dir" > "$catout"
-# Runs walk only $dir unless the call names another FIND_SHIM_ROOT (the fixture's
-# own top directory) or adds a second top in FIND_SHIM_ROOT2. Only the shim
-# self-test and the nested-mount fixtures name /tmp.
-export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_ROOT="$dir" FIND_SHIM_TEST_PID=$$
+# The protection walks from /tmp cover only $dir unless the call names another
+# FIND_SHIM_ROOT (the fixture's own top directory) or adds a second top in
+# FIND_SHIM_ROOT2; the find shim refuses every other walk from /tmp. Only the
+# shim self-test, the nested-mount script and the --print-markers0 check of a
+# mount right below /tmp name FIND_SHIM_ROOT=/tmp and walk the host's /tmp.
+# Refused walks are also logged to FIND_SHIM_REFUSED_LOG, checked at the end.
+export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_ROOT="$dir" FIND_SHIM_TEST_PID=$$ \
+	FIND_SHIM_REFUSED_LOG="$cfg/find-refused.log"
 PATH=$shimdir:$PATH
 export PATH
 # Print PATH without the shim directory, wherever it sits, for the namespace
@@ -1831,21 +1846,27 @@ if [ "$status" -eq 0 ] || [ -s "$cfg/walk.markers" ]; then
 	echo 'FAIL: the find shim must refuse a second fixture top at another depth below /tmp'
 	fail=1
 fi
+# A walk from /tmp the shim does not recognize would read the host's /tmp, so
+# it fails loudly unless the call names FIND_SHIM_ROOT=/tmp.
+status=0
+FIND_SHIM_REFUSED_LOG=$cfg/walk.refused find /tmp -maxdepth 0 -print0 > "$cfg/walk.out" 2> "$cfg/walk.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/walk.out" ] ||
+	[ "$(cat "$cfg/walk.err")" != 'find shim: unclassified walk from /tmp: -maxdepth 0 -print0' ] ||
+	! cmp -s "$cfg/walk.err" "$cfg/walk.refused"; then
+	echo 'FAIL: the find shim must refuse an unclassified walk from /tmp'
+	fail=1
+fi
+status=0
+FIND_SHIM_ROOT=/tmp find /tmp -maxdepth 0 -print0 > "$cfg/walk.out" 2> "$cfg/walk.err" || status=$?
+if [ "$status" -ne 0 ] || [ -s "$cfg/walk.err" ] || [ "$(tr '\0' '\n' < "$cfg/walk.out")" != /tmp ]; then
+	echo 'FAIL: the find shim must walk the host /tmp when the call names FIND_SHIM_ROOT=/tmp'
+	fail=1
+fi
 kill "$walk_pid"
 wait "$walk_pid" 2>/dev/null || :
 forget_pid "$walk_pid"
-rm -rf "$walk_sibling" "$dir/walk" "$cfg/walk.conf" "$cfg/walk.inuse" "$cfg/walk.markers" "$cfg/walk.err"
+rm -rf "$walk_sibling" "$dir/walk" "$cfg/walk.conf" "$cfg/walk.inuse" "$cfg/walk.markers" "$cfg/walk.err" "$cfg/walk.out" "$cfg/walk.refused"
 walk_sibling=
-# Misplaced markers in an unrelated /tmp directory, four levels below it and
-# deeper, change no fixture result from here on: every later run walks fixture
-# tops only, except the nested-mount fixtures, which step them aside.
-place_foreign_markers() {
-	foreign_marker_top=$(mktemp -d /tmp/tmpcleaner-foreign.XXXXXX)
-	mkdir -p "$foreign_marker_top/a/b/c/d" "$foreign_marker_top/e/f/g/h"
-	touch "$foreign_marker_top/a/b/c/.tmpcleaner-keep" "$foreign_marker_top/a/b/c/d/.tmpcleaner-keep" \
-		"$foreign_marker_top/e/f/g/.tmpcleaner-keep" "$foreign_marker_top/e/f/g/h/.tmpcleaner-keep"
-}
-place_foreign_markers
 # TMPDIR protects idle job files only when opted in, and only while its holder lives.
 tmpdir_root=$dir/tmpdir
 mkdir -p "$tmpdir_root/job"
@@ -16812,15 +16833,11 @@ if [ -e "$root/source/disappears" ] || [ -s "$cfg/mount.out" ]; then
 	echo 'FAIL: removing a file behind a bind mount must not produce a removal record'; exit 1
 fi
 MOUNT_TEST
-# These checks walk the host /tmp, so the foreign markers step aside for them.
-rm -rf "$foreign_marker_top"
-foreign_marker_top=
 if unshare -rm true 2>/dev/null; then
 	if ! unshare -rm sh "$cfg/mount-roots.sh" "$here" "$dir" "$cfg"; then fail=1; fi
 else
 	echo 'SKIP: nested mount roots (unshare -rm is not permitted or unavailable)'
 fi
-place_foreign_markers
 rm -rf "$dir/bind.[ab]" "$dir/bind.a"
 # Exercise both marker depths and literal mount names without a mount namespace.
 marker_mount="$dir/scan.[ab]"
@@ -27443,6 +27460,12 @@ fi
 
 if [ -e "$noawkdir/called" ]; then
 	echo 'FAIL: tests/test.sh must invoke gawk explicitly when awk on PATH fails'
+	fail=1
+fi
+# A refused walk fails the suite even where tmpcleaner discarded the shim's stderr.
+if [ -s "$cfg/find-refused.log" ]; then
+	cat "$cfg/find-refused.log"
+	echo 'FAIL: a fixture walked /tmp in a way the find shim does not recognize; give it FIND_SHIM_ROOT=/tmp or a fixture-top rule'
 	fail=1
 fi
 [ "$fail" = 0 ] && echo "PASS"
