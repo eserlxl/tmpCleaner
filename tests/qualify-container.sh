@@ -274,21 +274,39 @@ DROPIN
 	systemctl daemon-reload
 	systemctl start tmpcleaner.service &
 	start_pid=$!
-	sleep 3
-	props=$(systemctl show --property=ActiveState,Result,ExecMainStartTimestamp --timestamp=unix tmpcleaner.service 2>&1 || :)
-	recent_rc=0
-	recent_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1h 2>&1) || recent_rc=$?
-	old_rc=0
-	old_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1s 2>&1) || old_rc=$?
-	if ! printf '%s\n' "$props" | grep -Fxq 'ActiveState=activating' ||
-		! printf '%s\n' "$props" | grep -Fxq 'Result=success' ||
-		! printf '%s\n' "$props" | grep -Eq '^ExecMainStartTimestamp=@[1-9][0-9]*$'; then
-		svc_err="unexpected properties of a run in progress: $props"
-	elif [ "$recent_rc" -ne 0 ] || printf '%s\n' "$recent_out" | grep -Fq -- '--max-run-age='; then
-		svc_err="--status --max-run-age=1h exited $recent_rc during a recent run: $recent_out"
-	elif [ "$old_rc" -ne 1 ] || ! printf '%s\n' "$old_out" |
-		grep -Eq 'max-run-age=1s check failed \(the run in progress started [0-9]+ seconds ago\)$'; then
-		svc_err="--status --max-run-age=1s exited $old_rc during an older run: $old_out"
+	# A loaded host can activate the unit late, so wait for evidence instead of a
+	# fixed delay: the unit is activating and its run started at least 2s ago.
+	run_ready=0
+	wait_props=
+	wait_deadline=$(($(date +%s) + 15))
+	while [ "$(date +%s)" -lt "$wait_deadline" ]; do
+		wait_props=$(systemctl show --property=ActiveState,ExecMainStartTimestamp --timestamp=unix tmpcleaner.service 2>&1 || :)
+		run_started=$(printf '%s\n' "$wait_props" | sed -n 's/^ExecMainStartTimestamp=@\([1-9][0-9]*\)$/\1/p')
+		if printf '%s\n' "$wait_props" | grep -Fxq 'ActiveState=activating' &&
+			[ -n "$run_started" ] && [ "$(($(date +%s) - run_started))" -ge 2 ]; then
+			run_ready=1
+			break
+		fi
+		sleep 0.2
+	done
+	if [ "$run_ready" -ne 1 ]; then
+		svc_err="timed out after 15s waiting for a run in progress started at least 2s ago: $wait_props"
+	else
+		props=$(systemctl show --property=ActiveState,Result,ExecMainStartTimestamp --timestamp=unix tmpcleaner.service 2>&1 || :)
+		recent_rc=0
+		recent_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1h 2>&1) || recent_rc=$?
+		old_rc=0
+		old_out=$(/usr/local/bin/tmpcleaner --status --max-run-age=1s 2>&1) || old_rc=$?
+		if ! printf '%s\n' "$props" | grep -Fxq 'ActiveState=activating' ||
+			! printf '%s\n' "$props" | grep -Fxq 'Result=success' ||
+			! printf '%s\n' "$props" | grep -Eq '^ExecMainStartTimestamp=@[1-9][0-9]*$'; then
+			svc_err="unexpected properties of a run in progress: $props"
+		elif [ "$recent_rc" -ne 0 ] || printf '%s\n' "$recent_out" | grep -Fq -- '--max-run-age='; then
+			svc_err="--status --max-run-age=1h exited $recent_rc during a recent run: $recent_out"
+		elif [ "$old_rc" -ne 1 ] || ! printf '%s\n' "$old_out" |
+			grep -Eq 'max-run-age=1s check failed \(the run in progress started [0-9]+ seconds ago\)$'; then
+			svc_err="--status --max-run-age=1s exited $old_rc during an older run: $old_out"
+		fi
 	fi
 	if ! wait "$start_pid" && [ -z "$svc_err" ]; then
 		svc_err='the sleeping service run failed'
