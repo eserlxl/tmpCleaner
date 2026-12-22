@@ -223,7 +223,7 @@ if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
 					# The parent shell may still have an exited worker to reap.
 					while [ -L "\$arg" ] || { [ "\$STAT_SHIM_VISIBILITY" != closed ] &&
 						[ -d "\$worker_task" ] && ! grep -Eq '^State:[[:space:]]+[ZX] ' "\$worker_task/status" 2>/dev/null; }; do
-						tries=\$((tries + 1)); [ "\$tries" -lt 100 ] || exit 1
+						tries=\$((tries + 1)); [ "\$tries" -lt 1000 ] || exit 1
 						sleep 0.01
 					done ;;
 			esac
@@ -259,7 +259,7 @@ if [ -n "\${STAT_SHIM_VERIFY_DENY:-}" ]; then
 					printf 'exited\n' > "\$STAT_SHIM_VERIFY_COMMAND"
 					tries=0
 					while [ -d "\$verify_task" ] && ! grep -Eq '^State:[[:space:]]+[ZX] ' "\$verify_task/status" 2>/dev/null; do
-						tries=\$((tries + 1)); [ "\$tries" -lt 100 ] || exit 1
+						tries=\$((tries + 1)); [ "\$tries" -lt 1000 ] || exit 1
 						sleep 0.01
 					done
 				fi
@@ -1073,6 +1073,23 @@ backend_at_least() {
 	echo "SKIP: $2 (needs systemd-tmpfiles $1, found $backend_major)"
 	return 1
 }
+# Wait for a background fixture: run CMD every 0.01 s until it succeeds, and
+# after ten seconds print "FAIL: MESSAGE" and stop the suite. A loaded host or a
+# parallel mutation run can take seconds to start a holder. CMD is run as given,
+# so a condition that reads $(...) or joins tests belongs in a function.
+wait_until() {
+	wait_until_message=$1
+	shift
+	wait_until_tries=0
+	until "$@"; do
+		if [ "$wait_until_tries" -ge 1000 ]; then
+			echo "FAIL: $wait_until_message"
+			exit 1
+		fi
+		wait_until_tries=$((wait_until_tries + 1))
+		sleep 0.01
+	done
+}
 
 old() { touch -d '13 hours ago' "$@"; }
 failure_metrics_ok() {
@@ -1738,6 +1755,33 @@ if [ "$backend_gate_status" -ne 0 ] || [ -n "$backend_gate_out" ]; then
 	echo 'FAIL: a version-gated check must run silently on a new enough systemd-tmpfiles'
 	fail=1
 fi
+# wait_until polls every 0.01 s and gives a holder ten seconds before it stops
+# the suite. A stub sleep counts the polls, so neither case waits for real.
+wait_probe_status=0
+wait_probe_out=$(
+	wait_probe_polls=0
+	sleep() { [ "$1" = 0.01 ] || exit 3; wait_probe_polls=$((wait_probe_polls + 1)); }
+	wait_probe_ready() { [ "$wait_probe_polls" -ge 1000 ]; }
+	wait_until 'fixture slow holder' wait_probe_ready
+	echo "ready after $wait_probe_polls polls"
+) || wait_probe_status=$?
+if [ "$wait_probe_status" -ne 0 ] || [ "$wait_probe_out" != 'ready after 1000 polls' ]; then
+	echo 'FAIL: wait_until must keep polling a holder every 0.01 s for ten seconds'
+	fail=1
+fi
+wait_probe_status=0
+wait_probe_out=$(
+	wait_probe_polls=0
+	sleep() { wait_probe_polls=$((wait_probe_polls + 1)); }
+	trap 'echo "stopped after $wait_probe_polls polls"' EXIT
+	wait_until 'fixture holder never started' false
+	echo 'went on'
+) || wait_probe_status=$?
+if [ "$wait_probe_status" -ne 1 ] ||
+	[ "$wait_probe_out" != "$(printf 'FAIL: fixture holder never started\nstopped after 1000 polls')" ]; then
+	echo 'FAIL: wait_until must print its FAIL line and stop the suite after ten seconds'
+	fail=1
+fi
 # The protection walks cover $dir by default, so other users of /tmp cannot
 # change a run. A fixture beside $dir is seen only by a call that names /tmp
 # or names it as the second fixture top.
@@ -1835,19 +1879,11 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 	(cd / && TMPDIR=$tmpdir_value exec sleep infinity) </dev/null >/dev/null 2>&1 &
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
-	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_value LC_ALL=C gawk '
+	wait_until 'timed out waiting for TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_value" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
-	' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
-			echo 'FAIL: timed out waiting for TMPDIR holder'
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.01
-	done
+	' "/proc/$tmpdir_pid/environ" 2>/dev/null
 	if [ -n "$tmpdir_valid" ]; then
 		for tmpdir_option in unset empty; do
 			status=0
@@ -1904,19 +1940,11 @@ for tmpdir_value in /tmp/. "$tmpdir_link/.." /tmp/../etc/sub; do
 	(cd / && TMPDIR=$tmpdir_value exec sleep infinity) </dev/null >/dev/null 2>&1 &
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
-	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_value LC_ALL=C gawk '
+	wait_until 'timed out waiting for lexical-scope TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_value" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
-	' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
-			echo 'FAIL: timed out waiting for lexical-scope TMPDIR holder'
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.01
-	done
+	' "/proc/$tmpdir_pid/environ" 2>/dev/null
 	rm -f "$cfg/tmpdir.stat"
 	if ! STAT_SHIM_VERIFY_LOG=$cfg/tmpdir.stat TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf \
 		sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
@@ -1949,19 +1977,11 @@ while [ "$tmpdir_batch_i" -le 201 ]; do
 done
 set --
 for tmpdir_pid in $tmpdir_batch_pids; do set -- "$@" "/proc/$tmpdir_pid/environ"; done
-waited=0
-until TMPDIR_TEST_ROOT=$tmpdir_root LC_ALL=C gawk '
+wait_until 'timed out waiting for the 201 TMPDIR holders' env TMPDIR_TEST_ROOT="$tmpdir_root" LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	index($0, "TMPDIR=" ENVIRON["TMPDIR_TEST_ROOT"] "/batch") == 1 { found++ }
 	END { exit found != 201 }
-' "$@" 2>/dev/null; do
-	if [ "$waited" -ge 100 ]; then
-		echo 'FAIL: timed out waiting for the 201 TMPDIR holders'
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.1
-done
+' "$@" 2>/dev/null
 tmpdir_batch_listed() {
 	TMPDIR_TEST_ROOT=$tmpdir_root LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
@@ -2013,8 +2033,7 @@ threading.Thread(target=time.sleep, args=(3600,), daemon=True).start()
 time.sleep(3600)') </dev/null >/dev/null 2>&1 &
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
-	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C gawk '
+	wait_until 'timed out waiting for the two-thread TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_root/job" LC_ALL=C gawk '
 		BEGIN { RS = "\0"; status = ARGV[2]; ARGV[2] = "" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END {
@@ -2022,14 +2041,7 @@ time.sleep(3600)') </dev/null >/dev/null 2>&1 &
 			while ((getline line < status) > 0) if (line ~ /^Threads:[ \t]+2$/) threads = 1
 			exit !(found && threads)
 		}
-	' "/proc/$tmpdir_pid/environ" "/proc/$tmpdir_pid/status" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
-			echo 'FAIL: timed out waiting for the two-thread TMPDIR holder'
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.1
-	done
+	' "/proc/$tmpdir_pid/environ" "/proc/$tmpdir_pid/status" 2>/dev/null
 	rm -f "$cfg/tmpdir.stat"
 	status=0
 	check_out=$(STAT_SHIM_VERIFY_LOG=$cfg/tmpdir.stat TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf \
@@ -2060,19 +2072,11 @@ old "$tmpdir_root/job/f"
 (cd / && TMPDIR=$tmpdir_overlong exec sleep infinity) </dev/null >/dev/null 2>&1 &
 tmpdir_pid=$!
 pids="$pids $tmpdir_pid"
-waited=0
-until TMPDIR_TEST_VALUE=$tmpdir_overlong LC_ALL=C gawk '
+wait_until 'timed out waiting for overlong TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_overlong" LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 	END { exit !found }
-' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-	if [ "$waited" -ge 100 ]; then
-		echo 'FAIL: timed out waiting for overlong TMPDIR holder'
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.01
-done
+' "/proc/$tmpdir_pid/environ" 2>/dev/null
 status=0
 check_out=$(TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" \
 	--check "$tmpdir_root/job/f" 2>"$cfg/tmpdir.err") || status=$?
@@ -2099,19 +2103,11 @@ while [ "$tmpdir_count" -lt 50 ]; do
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
 	tmpdir_long_pids="$tmpdir_long_pids $tmpdir_pid"
-	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_long LC_ALL=C gawk '
+	wait_until 'timed out waiting for long TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_long" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
-	' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
-			echo 'FAIL: timed out waiting for long TMPDIR holder'
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.01
-	done
+	' "/proc/$tmpdir_pid/environ" 2>/dev/null
 	tmpdir_count=$((tmpdir_count + 1))
 done
 status=0
@@ -2145,19 +2141,11 @@ if [ -n "$tmpdir_foreign" ]; then
 	(cd / && TMPDIR=$tmpdir_foreign exec sleep infinity) </dev/null >/dev/null 2>&1 &
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
-	waited=0
-	until TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C gawk '
+	wait_until 'timed out waiting for foreign TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_foreign" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
-	' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
-			echo 'FAIL: timed out waiting for foreign TMPDIR holder'
-			exit 1
-		fi
-		waited=$((waited + 1))
-		sleep 0.01
-	done
+	' "/proc/$tmpdir_pid/environ" 2>/dev/null
 	if ! FIND_SHIM_ROOT=$tmpdir_foreign TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-default" ||
 		! FIND_SHIM_ROOT=$tmpdir_foreign TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-protected" ||
 		! TMPDIR_TEST_VALUE=$tmpdir_foreign LC_ALL=C gawk '
@@ -2178,19 +2166,11 @@ fi
 (cd / && TMPDIR=$tmpdir_root/job exec sleep infinity) </dev/null >/dev/null 2>&1 &
 tmpdir_pid=$!
 pids="$pids $tmpdir_pid"
-waited=0
-until TMPDIR_TEST_VALUE=$tmpdir_root/job LC_ALL=C gawk '
+wait_until 'timed out waiting for shimmed foreign TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_root/job" LC_ALL=C gawk '
 	BEGIN { RS = "\0" }
 	$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 	END { exit !found }
-' "/proc/$tmpdir_pid/environ" 2>/dev/null; do
-	if [ "$waited" -ge 100 ]; then
-		echo 'FAIL: timed out waiting for shimmed foreign TMPDIR holder'
-		exit 1
-	fi
-	waited=$((waited + 1))
-	sleep 0.01
-done
+' "/proc/$tmpdir_pid/environ" 2>/dev/null
 if ! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid + 1)) \
 	TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/tmpdir.inuse-default" ||
 	! STAT_SHIM_FOREIGN_DIR=$tmpdir_root/job STAT_SHIM_FOREIGN_UID=$((tmpdir_uid + 1)) \
@@ -3426,11 +3406,8 @@ printf 'd %s - - - amM:12h\nx %s/static\n' "$raw_root" "$raw_root" > "$cfg/raw.c
 ln -s "$raw_tmp" "$cfg/raw-tmp"
 # shellcheck disable=SC2217 # sleep holds the file open for the in-use scan
 (cd "$raw_cwd" && exec sleep infinity < "$raw_open") & raw_pid=$!; pids="$pids $raw_pid"
-tries=0
-until [ "$(readlink "/proc/$raw_pid/cwd")" = "$raw_cwd" ] && [ "/proc/$raw_pid/fd/0" -ef "$raw_open" ]; do
-	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: raw inventory holder did not start'; exit 1; }
-	sleep 0.01
-done
+raw_holder_ready() { [ "$(readlink "/proc/$raw_pid/cwd")" = "$raw_cwd" ] && [ "/proc/$raw_pid/fd/0" -ef "$raw_open" ]; }
+wait_until 'raw inventory holder did not start' raw_holder_ready
 status=0
 FIND_SHIM_FOREIGN_PATH=$raw_root/other-device TMPDIR=$cfg/raw-tmp TMPCLEANER_CONF=$cfg/raw.conf TMPCLEANER_LIST=nul TMPCLEANER_METRICS=$cfg/raw.prom \
 	CLEAN_SHIM_MARKER=$cfg/raw.clean sh "$here/tmpcleaner" --print-in-use0 > "$cfg/raw.out" 2> "$cfg/raw.err" || status=$?
@@ -3653,6 +3630,9 @@ int main(int argc, char **argv)
 C
 	worker_root=$dir/thread-group
 	printf 'd %s - - - amM:12h\n' "$worker_root" > "$cfg/thread.conf"
+	thread_group_ready() {
+		[ -s "$cfg/thread.$leader" ] && { [ "$leader" = live ] || grep -Eq '^State:[[:space:]]+Z ' "/proc/$group_pid/status"; }
+	}
 	for leader in live exited; do
 		mkdir -p "$worker_root/cwd"
 		touch "$worker_root/fd" "$worker_root/shared" "$worker_root/cwd/old" "$worker_root/unused"
@@ -3660,11 +3640,7 @@ C
 		"$cfg/thread-holder" "$worker_root/shared" "$worker_root/cwd" "$leader" > "$cfg/thread.$leader" &
 		group_pid=$!
 		pids="$pids $group_pid"
-		tries=0
-		until [ -s "$cfg/thread.$leader" ] && { [ "$leader" = live ] || grep -Eq '^State:[[:space:]]+Z ' "/proc/$group_pid/status"; }; do
-			tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo "FAIL: worker with $leader leader did not start"; exit 1; }
-			sleep 0.01
-		done
+		wait_until "worker with $leader leader did not start" thread_group_ready
 		visible=
 		for task in /proc/"$group_pid"/task/[0-9]*; do
 			if [ "$task/cwd" -ef "$worker_root/cwd" ]; then visible=1; break; fi
@@ -17562,11 +17538,7 @@ start_scan_worker() {
 	worker=$!
 	pids="$pids $worker"
 	worker_task=/proc/$worker/task/$worker
-	tries=0
-	until [ "$worker_task/fd/8" -ef "$fresh/worker-held" ]; do
-		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: scan worker did not open its file'; exit 1; }
-		sleep 0.01
-	done
+	wait_until 'scan worker did not open its file' [ "$worker_task/fd/8" -ef "$fresh/worker-held" ]
 }
 finish_scan_worker() {
 	printf 'done\n' >&7
@@ -18012,15 +17984,11 @@ start_tmpdir_verify_worker() {
 	verify_worker=$!
 	pids="$pids $verify_worker"
 	verify_task=/proc/$verify_worker/task/$verify_worker
-	tries=0
-	until TMPDIR_TEST_VALUE=$1 LC_ALL=C gawk '
+	wait_until 'TMPDIR verification worker did not publish TMPDIR' env TMPDIR_TEST_VALUE="$1" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
 		END { exit !found }
-	' "$verify_task/environ" 2>/dev/null; do
-		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: TMPDIR verification worker did not publish TMPDIR'; exit 1; }
-		sleep 0.01
-	done
+	' "$verify_task/environ" 2>/dev/null
 }
 finish_tmpdir_verify_worker() {
 	printf 'done\n' >&7
@@ -18230,11 +18198,7 @@ signal.pause()
 	sock_worker=$!
 	pids="$pids $sock_worker"
 	sock_task=/proc/$sock_worker/task/$sock_worker
-	tries=0
-	until [ -S "$fresh/worker.sock" ]; do
-		tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: socket verification worker did not bind'; exit 1; }
-		sleep 0.01
-	done
+	wait_until 'socket verification worker did not bind' [ -S "$fresh/worker.sock" ]
 	touch -h -d '13 hours ago' "$fresh/worker.sock"
 	# Denying only the holder root view while the unconfined host view succeeds stays complete.
 	touch "$fresh/old"
@@ -18365,12 +18329,11 @@ signal.pause()
 		jail_worker=$!
 		pids="$pids $jail_worker"
 		jail_task=/proc/$jail_worker/task/$jail_worker
-		tries=0
-		until [ -S "$fresh/verify-jail$jail_sock" ] &&
-			[ "$(readlink "/proc/$jail_worker/root" 2>/dev/null)" = "$fresh/verify-jail" ]; do
-			tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: chrooted socket verification worker did not bind'; exit 1; }
-			sleep 0.01
-		done
+		jail_worker_ready() {
+			[ -S "$fresh/verify-jail$jail_sock" ] &&
+				[ "$(readlink "/proc/$jail_worker/root" 2>/dev/null)" = "$fresh/verify-jail" ]
+		}
+		wait_until 'chrooted socket verification worker did not bind' jail_worker_ready
 		touch -h -d '13 hours ago' "$fresh/verify-jail$jail_sock"
 		touch "$fresh/old"
 		old "$fresh/old" "$fresh/held"
@@ -24770,11 +24733,7 @@ touch "$list_root/held"
 old "$list_root/held"
 # shellcheck disable=SC2217 # sleep holds this file open for protection
 sleep infinity < "$list_root/held" & list_pid=$!; pids="$pids $list_pid"
-tries=0
-until [ "/proc/$list_pid/fd/0" -ef "$list_root/held" ]; do
-	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: NUL listing holder did not start'; exit 1; }
-	sleep 0.01
-done
+wait_until 'NUL listing holder did not start' [ "/proc/$list_pid/fd/0" -ef "$list_root/held" ]
 for list_status in 0 42; do
 	: > "$cfg/list.expected"
 	for list_name in "line${nl}end" 'back\slash' 'glob[*]?' "$(printf 'control\001\tend')"; do
@@ -25025,13 +24984,11 @@ mkdir -p "$deep_ancestor"
 	exec sleep infinity < "$literal_file" 3< "$escaped_child"
 ) & deep_pid=$!
 pids="$pids $deep_pid"
-tries=0
 # readlink cannot report a cwd longer than PATH_MAX, so wait for the fixture through the link.
-until [ -f "/proc/$deep_pid/cwd/kept" ] &&
-	[ "$(cat "/proc/$deep_pid/comm" 2>/dev/null)" = sleep ]; do
-	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: deep cwd holder did not start'; exit 1; }
-	sleep 0.01
-done
+deep_holder_ready() {
+	[ -f "/proc/$deep_pid/cwd/kept" ] && [ "$(cat "/proc/$deep_pid/comm" 2>/dev/null)" = sleep ]
+}
+wait_until 'deep cwd holder did not start' deep_holder_ready
 deep_sibling=${deep_ancestor%/*}/unprotected
 touch "$deep_sibling"
 old "$deep_sibling"
@@ -25137,14 +25094,13 @@ old "$alias_sup_held" "$alias_sup_nested" "$alias_sup_real/sub/aged-sibling" "$a
 # shellcheck disable=SC2217 # sleep holds the deep canonical files and glob directory open
 sleep infinity < "$alias_raw_held" 3< "$alias_esc_child_canon" 4< "$alias_sup_held" 5< "$alias_sup_nested" & alias_deep_pid=$!
 pids="$pids $alias_deep_pid"
-tries=0
-until [ "/proc/$alias_deep_pid/fd/0" -ef "$alias_raw_held" ] &&
-	[ "/proc/$alias_deep_pid/fd/3" -ef "$alias_esc_child_canon" ] &&
-	[ "/proc/$alias_deep_pid/fd/4" -ef "$alias_sup_held" ] &&
-	[ "/proc/$alias_deep_pid/fd/5" -ef "$alias_sup_nested" ]; do
-	tries=$((tries + 1)); [ "$tries" -lt 100 ] || { echo 'FAIL: aliased deep holder did not start'; exit 1; }
-	sleep 0.01
-done
+alias_deep_holder_ready() {
+	[ "/proc/$alias_deep_pid/fd/0" -ef "$alias_raw_held" ] &&
+		[ "/proc/$alias_deep_pid/fd/3" -ef "$alias_esc_child_canon" ] &&
+		[ "/proc/$alias_deep_pid/fd/4" -ef "$alias_sup_held" ] &&
+		[ "/proc/$alias_deep_pid/fd/5" -ef "$alias_sup_nested" ]
+}
+wait_until 'aliased deep holder did not start' alias_deep_holder_ready
 printf 'd %s - - - amM:12h\nd %s - - - amM:12h\nd %s - - - amM:12h\n' \
 	"$alias_link_sub" "$alias_sup_root" "$alias_other_root" > "$cfg/alias-deep.conf"
 status=0
