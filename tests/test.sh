@@ -2757,8 +2757,10 @@ if [ "$is_inner" = 1 ]; then
 	# Delay entering --private until the outer atime-walk shell finishes its
 	# readiness check; a shared marker truncated by this nested invocation
 	# stays empty during that window and fails the outer walk with exit 125.
+	# Giving up would run a weaker fixture that misses that race, so a
+	# handshake that outlasts wait_until's ten seconds fails the run loudly.
 	tries=0
-	while [ "$tries" -lt 200 ]; do
+	while [ "$tries" -lt 1000 ]; do
 		if [ -s "$UNSHARE_SHIM_STATE/outer-pid" ]; then
 			read -r outer_pid < "$UNSHARE_SHIM_STATE/outer-pid" || outer_pid=
 			if [ -n "$outer_pid" ] && { [ ! -e "/proc/$outer_pid/status" ] ||
@@ -2769,15 +2771,23 @@ if [ "$is_inner" = 1 ]; then
 		tries=$((tries + 1))
 		sleep 0.01
 	done
+	if [ "$tries" -ge 1000 ]; then
+		: > "$UNSHARE_SHIM_STATE/handshake-timeout"
+		exit 2
+	fi
 fi
 rc=0
 MOUNTINFO_SHIM_FILE=$ns_mountinfo "$@" || rc=$?
 if [ "$is_outer" = 1 ]; then
 	tries=0
-	while [ ! -e "$UNSHARE_SHIM_STATE/inner-started" ] && [ "$tries" -lt 200 ]; do
+	while [ ! -e "$UNSHARE_SHIM_STATE/inner-started" ] && [ "$tries" -lt 1000 ]; do
 		tries=$((tries + 1))
 		sleep 0.01
 	done
+	if [ ! -e "$UNSHARE_SHIM_STATE/inner-started" ]; then
+		: > "$UNSHARE_SHIM_STATE/handshake-timeout"
+		exit 2
+	fi
 fi
 exit "$rc"
 SHIM
@@ -2791,7 +2801,8 @@ for atime_glob_type in X x; do
 	touch "$atime_glob_dir/a/sub-1/fresh" "$atime_glob_dir/b/sub-2/fresh"
 	printf '%s %s/*/sub-* - - - A:1h\n' "$atime_glob_type" "$atime_glob_dir" > "$cfg/atime.conf"
 	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
-		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.out" "$cfg/atime.err"
+		"$cfg/atime-state/handshake-timeout" "$cfg/atime.unshare" "$cfg/atime.mount" \
+		"$cfg/atime.out" "$cfg/atime.err"
 	status=0
 	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
 		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
@@ -2799,17 +2810,20 @@ for atime_glob_type in X x; do
 		GLOB_OUTER_BASE=$atime_glob_dir CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root \
 		TMPCLEANER_CONF=$cfg/atime.conf \
 		sh "$here/tmpcleaner" --print-rules > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
-	if [ "$status" -ne 0 ] || [ -s "$cfg/atime.err" ] ||
+	atime_handshake=
+	[ ! -e "$cfg/atime-state/handshake-timeout" ] ||
+		atime_handshake=' (unshare shim handshake timed out after ten seconds)'
+	if [ -n "$atime_handshake" ] || [ "$status" -ne 0 ] || [ -s "$cfg/atime.err" ] ||
 		[ ! -e "$cfg/atime-state/inner-started" ] || [ ! -s "$cfg/atime.mount" ] ||
 		! grep -Fxq "x $atime_glob_dir/*/sub-*" "$cfg/atime.out" ||
 		! grep -Fxq "$atime_glob_type \"$atime_glob_dir/a/sub-1\" - - - A:1h" "$cfg/atime.out" ||
 		! grep -Fxq "$atime_glob_type \"$atime_glob_dir/b/sub-2\" - - - A:1h" "$cfg/atime.out"; then
-		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for --print-rules"
+		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for --print-rules$atime_handshake"
 		fail=1
 	fi
 	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
-		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.ready-count" \
-		"$cfg/atime.out" "$cfg/atime.err"
+		"$cfg/atime-state/handshake-timeout" "$cfg/atime.unshare" "$cfg/atime.mount" \
+		"$cfg/atime.ready-count" "$cfg/atime.out" "$cfg/atime.err"
 	status=0
 	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
 		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
@@ -2817,20 +2831,24 @@ for atime_glob_type in X x; do
 		ATIME_READY_COUNT=$cfg/atime.ready-count GLOB_OUTER_BASE=$atime_glob_dir \
 		CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root TMPCLEANER_CONF=$cfg/atime.conf \
 		sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
-	if [ "$status" -ne 0 ] ||
+	atime_handshake=
+	[ ! -e "$cfg/atime-state/handshake-timeout" ] ||
+		atime_handshake=' (unshare shim handshake timed out after ten seconds)'
+	if [ -n "$atime_handshake" ] || [ "$status" -ne 0 ] ||
 		grep -Fq 'cannot enumerate' "$cfg/atime.err" ||
 		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
 		[ ! -e "$cfg/atime-state/inner-started" ] ||
 		! grep -Fq 'systemd-tmpfiles --clean' "$cfg/atime.unshare" ||
 		[ ! -s "$cfg/atime.ready-count" ] || [ "$(cat "$cfg/atime.ready-count")" != 1 ] ||
 		[ ! -f "$atime_glob_dir/a/sub-1/fresh" ] || [ ! -f "$atime_glob_dir/b/sub-2/fresh" ]; then
-		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for cleanup without leaking markers"
+		echo "FAIL: recursive multi-level $atime_glob_type glob under A:1h must succeed for cleanup without leaking markers$atime_handshake"
 		fail=1
 	fi
 	touch -d '2 hours ago' "$atime_glob_dir/a/sub-1/old" "$atime_glob_dir/b/sub-2/old"
 	printf '%s %s/*/sub-* - - - mA:1h\n' "$atime_glob_type" "$atime_glob_dir" > "$cfg/atime.conf"
 	rm -f "$cfg/atime-state/outer-pid" "$cfg/atime-state/inner-started" \
-		"$cfg/atime.unshare" "$cfg/atime.mount" "$cfg/atime.out" "$cfg/atime.err"
+		"$cfg/atime-state/handshake-timeout" "$cfg/atime.unshare" "$cfg/atime.mount" \
+		"$cfg/atime.out" "$cfg/atime.err"
 	status=0
 	PATH="$cfg/atime-nested-bin:$PATH" MOUNTINFO_SHIM_FILE=$cfg/atime.relatime \
 		MOUNTINFO_NODIRATIME=$cfg/atime.nodiratime UNSHARE_SHIM_STATE=$cfg/atime-state \
@@ -2838,14 +2856,17 @@ for atime_glob_type in X x; do
 		GLOB_OUTER_BASE=$atime_glob_dir CAT_SHIM_OUT=/dev/null FIND_SHIM_ROOT=$atime_root \
 		TMPCLEANER_CONF=$cfg/atime.conf \
 		sh "$here/tmpcleaner" > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
-	if [ "$status" -ne 0 ] ||
+	atime_handshake=
+	[ ! -e "$cfg/atime-state/handshake-timeout" ] ||
+		atime_handshake=' (unshare shim handshake timed out after ten seconds)'
+	if [ -n "$atime_handshake" ] || [ "$status" -ne 0 ] ||
 		grep -Fq 'cannot enumerate' "$cfg/atime.err" ||
 		grep -Fq 'cannot preserve directory access time' "$cfg/atime.err" ||
 		! grep -Fq 'tmpcleaner: 2 files and 0 directories disappeared during the run' "$cfg/atime.err" ||
 		[ ! -e "$cfg/atime-state/inner-started" ] ||
 		[ -e "$atime_glob_dir/a/sub-1/old" ] || [ -e "$atime_glob_dir/b/sub-2/old" ] ||
 		[ ! -f "$atime_glob_dir/a/sub-1/fresh" ] || [ ! -f "$atime_glob_dir/b/sub-2/fresh" ]; then
-		echo "FAIL: recursive multi-level $atime_glob_type glob under mA:1h must clean aged entries and keep fresh ones"
+		echo "FAIL: recursive multi-level $atime_glob_type glob under mA:1h must clean aged entries and keep fresh ones$atime_handshake"
 		fail=1
 	fi
 done
