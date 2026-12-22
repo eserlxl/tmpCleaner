@@ -154,8 +154,8 @@ gawk '$1 == "d" { gsub(/[bcBC]/, "", $6) } { print }' "$here/tmpcleaner.conf" |
 	sed "s#/tmp#$dir#" > "$conf"
 printf '%s' "$(cat "$conf")" > "$conf"
 
-# df, stat, find, mktemp, and systemd-tmpfiles shims: every pressure or
-# scan-failure test runs with $shimdir first on PATH. DF_SHIM_OUT holds the
+# df, stat, find, mktemp, and systemd-tmpfiles shims: the whole suite runs
+# with $shimdir first on PATH. DF_SHIM_OUT holds the
 # data line, DF_SHIM_STATUS the exit; STAT_SHIM_FAIL, FIND_SHIM_FAIL,
 # MKTEMP_SHIM_FAIL, and CAT_SHIM_FAIL select which step fails; CAT_SHIM_OUT
 # answers --cat-config and --tldr from a file.
@@ -1030,7 +1030,6 @@ printf 'X %s/distro-* - - - amM:12h\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/
 export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_ROOT="$dir" FIND_SHIM_TEST_PID=$$
 PATH=$shimdir:$PATH
 export PATH
-shim() { PATH=$shimdir:$PATH "$@"; }
 setdf() { printf '%s\n' "$1" > "$dfout"; DF_SHIM_STATUS=${2:-0}; export DF_SHIM_STATUS; }
 # Read the backend version once. A check that needs a newer systemd-tmpfiles
 # runs only when backend_at_least VERSION NAME succeeds; otherwise it prints a
@@ -2911,7 +2910,7 @@ for mkfail in both readonly-both; do
 	status=0
 	rm -f "$cfg/partial"
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
-	noscratch_err=$(shim env MKTEMP_SHIM_FAIL="$mkfail" MKTEMP_SHIM_PARTIAL="$cfg/partial" \
+	noscratch_err=$(env MKTEMP_SHIM_FAIL="$mkfail" MKTEMP_SHIM_PARTIAL="$cfg/partial" \
 		TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_CONF="$cfg/noscratch.conf" \
 		sh "$here/tmpcleaner" 2>&1 > "$cfg/noscratch.out") || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
@@ -2931,7 +2930,7 @@ for mkfail in both readonly-both; do
 		esac
 		status=0
 		rm -f "$cfg/partial"
-		noscratch_mode_err=$(printf '%s\0' "$noscratch/old" | shim env MKTEMP_SHIM_FAIL="$mkfail" \
+		noscratch_mode_err=$(printf '%s\0' "$noscratch/old" | env MKTEMP_SHIM_FAIL="$mkfail" \
 			MKTEMP_SHIM_PARTIAL="$cfg/partial" TMPCLEANER_CONF="$cfg/noscratch.conf" \
 			sh "$here/tmpcleaner" "$@" 2>&1 > "$cfg/noscratch.out") || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
@@ -2953,7 +2952,7 @@ for noscratch_jmode in clean --check; do
 	fi
 	status=0
 	rm -f "$cfg/partial"
-	shim env JOURNAL_STREAM="$noscratch_jstream" MKTEMP_SHIM_FAIL=readonly-both \
+	env JOURNAL_STREAM="$noscratch_jstream" MKTEMP_SHIM_FAIL=readonly-both \
 		MKTEMP_SHIM_PARTIAL="$cfg/partial" TMPCLEANER_CONF="$cfg/noscratch.conf" \
 		sh "$here/tmpcleaner" "$@" > "$cfg/noscratch.out" 2> "$cfg/noscratch.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/noscratch.out" ] || [ ! -e "$noscratch/old" ] ||
@@ -4490,7 +4489,7 @@ for clean_lit_type in d D v q Q C; do
 done
 rm -rf "$clean_lit_root" "$clean_lit_conf" "$cfg/clean-literal-source" "$cfg/clean-literal.err"
 configured_age=$(printf '%s\n' "$rules" | grep '^d ')
-pr() { shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
+pr() { env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules; }
 setdf ' 50%     -'
 status=0; low=$(pr 2>"$cfg/pr.err") || status=$?
 [ "$status" = 0 ] && [ "$(printf '%s\n' "$low" | grep '^d ')" = "$configured_age" ] &&
@@ -4509,24 +4508,24 @@ status=0; low=$(pr 2>"$cfg/pr.err") || status=$?
 }
 rm -f "$cfg/pr.err"
 setdf ' 50%     -'
-shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --dry-run 2>&1 >/dev/null |
+env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --dry-run 2>&1 >/dev/null |
 	grep -Fxq 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), below 90%; keeping the configured age' || {
 	echo "FAIL: --dry-run should report below-threshold usage"
 	fail=1
 }
-shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-in-use0 2>&1 >/dev/null |
+env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-in-use0 2>&1 >/dev/null |
 	grep -Fxq 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), below 90%; keeping the configured age' || {
 	echo "FAIL: --print-in-use0 should report below-threshold usage"
 	fail=1
 }
-{ shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --check "$dir/old.txt" 2>&1 >/dev/null || :; } |
+{ env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --check "$dir/old.txt" 2>&1 >/dev/null || :; } |
 	grep -Fxq 'tmpcleaner: /tmp is 50% full (blocks 50%, inodes 0%), below 90%; keeping the configured age' || {
 	echo "FAIL: --check should report below-threshold usage"
 	fail=1
 }
 lowscratch=$(mktemp -d /tmp/tmpcleaner-low.XXXXXX)
 sed "s#$dir#$lowscratch#" "$conf" > "$cfg/low.conf"
-low_err=$(shim env FIND_SHIM_ROOT="$lowscratch" TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
+low_err=$(env FIND_SHIM_ROOT="$lowscratch" TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
 [ "$low_err" = 'tmpcleaner: 0 files and 0 directories disappeared during the run' ] &&
 	grep -Fxq 'tmpcleaner_pressure_mode_active 0' "$cfg/pressure.prom" || {
 	echo "FAIL: a real run below the pressure threshold must not log the below-threshold line"
@@ -4540,7 +4539,7 @@ for case_ in ' 90%     -' ' 95%     -' ' 50%   95%' ' 95%   50%' ' -   95%'; do
 		fail=1
 	}
 	status=0
-	shim env FIND_SHIM_ROOT="$lowscratch" TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	env FIND_SHIM_ROOT="$lowscratch" TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 	if [ "$status" -ne 0 ] || ! grep -Fxq 'tmpcleaner_pressure_mode_active 1' "$cfg/pressure.prom" ||
 		! grep -Fxq 'tmpcleaner_last_exit_status 0' "$cfg/pressure.prom" ||
@@ -4559,7 +4558,7 @@ for pressure_json_case in '95%|true|1' '50%|false|0'; do
 	pressure_json_tail=",\"counts_available\":true,\"pressure_active\":$pressure_json_want,\"partial_protection_walk\":false}"
 	rm -f "$cfg/pressure.prom"
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/pressure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" >/dev/null 2>"$cfg/pressure-json.err" || status=$?
 	if [ "$status" -ne 0 ] || ! grep -Fxq "tmpcleaner_pressure_mode_active $pressure_json_gauge" "$cfg/pressure.prom" ||
 		[ "$(grep '^[{]' "$cfg/pressure-json.err")" != '{"tmpcleaner":"run","exit_status":0,"failure":null,"removed_files":0,"removed_directories":0,"removed_bytes":0'"$pressure_json_tail" ]; then
@@ -4567,7 +4566,7 @@ for pressure_json_case in '95%|true|1' '50%|false|0'; do
 		fail=1
 	fi
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+	env FIND_SHIM_ROOT="$dir" TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_CONF="$cfg/low.conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>"$cfg/pressure-json.err" || status=$?
 	pressure_json_record=$(grep '^[{]' "$cfg/pressure-json.err" || :)
 	case "$pressure_json_record" in
@@ -4590,7 +4589,7 @@ setdf ' 95%     -'
 no_age_root=$(mktemp -d "$dir/no-age-pressure.XXXXXX")
 no_age_rules "$no_age_root" 6h > "$cfg/no-age.conf"
 status=0
-pressure_no_age_out=$(shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
+pressure_no_age_out=$(env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
 	sh "$here/tmpcleaner" --print-rules 2>"$cfg/no-age.err") || status=$?
 pressure_no_age_rules=$(printf '%s\n' "$pressure_no_age_out" | grep '^[dD]' || :)
 pressure_no_age_expected=$(no_age_rules "$no_age_root" 30m)
@@ -4605,7 +4604,7 @@ for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 
 	old "$no_age_root/$no_age_sub/old"
 done
 status=0
-shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
+env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF="$cfg/no-age.conf" \
 	sh "$here/tmpcleaner" >/dev/null 2>"$cfg/no-age.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$no_age_root/aged/old" ]; then
 	echo "FAIL: pressure override should clean aged directories alongside unaged rules"
@@ -4618,17 +4617,17 @@ for no_age_sub in plain omitted dquoted squoted empty hex hex-upper oct u16 u32 
 	fi
 done
 rm -rf "$no_age_root" "$cfg/no-age.conf" "$cfg/no-age.err"
-if shim env TMPCLEANER_AGE=bogus TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
+if env TMPCLEANER_AGE=bogus TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
 	[ "$(cat "$cfg/bad.err")" != 'tmpcleaner: invalid TMPCLEANER_AGE: bogus' ]; then
 	echo "FAIL: invalid TMPCLEANER_AGE should fail under pressure too"
 	fail=1
 fi
-if shim env TMPCLEANER_FULL_PERCENT=101 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
+if env TMPCLEANER_FULL_PERCENT=101 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
 	[ "$(cat "$cfg/bad.err")" != 'tmpcleaner: invalid TMPCLEANER_FULL_PERCENT: 101' ]; then
 	echo "FAIL: invalid pressure threshold should fail"
 	fail=1
 fi
-if shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE='1h; x' TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
+if env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_FULL_AGE='1h; x' TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" ||
 	[ "$(cat "$cfg/bad.err")" != 'tmpcleaner: invalid TMPCLEANER_FULL_AGE: 1h; x' ]; then
 	echo "FAIL: invalid pressure age should fail"
 	fail=1
@@ -4651,7 +4650,7 @@ while IFS='|' read -r age_override_status age_marker_status age_scan_status age_
 			echo 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE' > "$cfg/age-validation.expected"
 		fi
 		status=0
-		shim env CAT_SHIM_OUT=/dev/null "$age_setting=$age_input" TMPCLEANER_CONF="$cfg/age-validation.conf" \
+		env CAT_SHIM_OUT=/dev/null "$age_setting=$age_input" TMPCLEANER_CONF="$cfg/age-validation.conf" \
 			sh "$here/tmpcleaner" --check-config < /dev/null > "$cfg/age-validation.out" 2> "$cfg/age-validation.err" || status=$?
 		if [ "$status" -ne "$age_expected_status" ] || [ -s "$cfg/age-validation.out" ] ||
 			! cmp -s "$cfg/age-validation.expected" "$cfg/age-validation.err"; then
@@ -4737,7 +4736,7 @@ rm -f "$cfg/age-validation.conf" "$cfg/age-validation.expected" "$cfg/age-valida
 # The checks are anchored regexes: pin the values just outside and inside them.
 for badvar in TMPCLEANER_AGE= TMPCLEANER_FULL_PERCENT=0 TMPCLEANER_FULL_PERCENT=01 TMPCLEANER_FULL_PERCENT= TMPCLEANER_FULL_AGE=; do
 	status=0
-	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
 	if [ "$status" -ne 1 ] || [ "$(cat "$cfg/bad.err")" != "tmpcleaner: invalid ${badvar%%=*}: ${badvar#*=}" ]; then
 		echo "FAIL: boundary value $badvar should be rejected"
 		fail=1
@@ -4748,13 +4747,13 @@ done
 for badvar in TMPCLEANER_AGE=99999999999999999999d TMPCLEANER_FULL_AGE=99999999999999999999d \
 	TMPCLEANER_AGE=9000000000000000000us TMPCLEANER_FULL_AGE=9000000000000000000 TMPCLEANER_AGE=14880953w; do
 	status=0
-	shim env "$badvar" TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	env "$badvar" TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
 	if [ "$status" -ne 1 ] || [ "$(cat "$cfg/bad.err")" != "tmpcleaner: invalid ${badvar%%=*}: ${badvar#*=}" ]; then
 		echo "FAIL: overflowing duration $badvar should be rejected"
 		fail=1
 	fi
 	status=0
-	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
+	env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
 	[ "$status" = 2 ] || {
 		echo "FAIL: overflowing duration $badvar should make --check exit 2"
 		fail=1
@@ -4763,34 +4762,34 @@ done
 for goodvar in TMPCLEANER_AGE=999999w TMPCLEANER_FULL_AGE=999999w TMPCLEANER_AGE=8999999999999998976us \
 	TMPCLEANER_AGE=00000000000000000000001d TMPCLEANER_AGE=14880952w; do
 	status=0
-	shim env "$goodvar" TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+	env "$goodvar" TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
 	if [ "$status" -ne 0 ] || grep -q 'invalid' "$cfg/bad.err"; then
 		echo "FAIL: representable duration $goodvar should be accepted"
 		fail=1
 	fi
 done
 status=0
-shim env TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_FULL_AGE=1800 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
+env TMPCLEANER_FULL_PERCENT=100 TMPCLEANER_FULL_AGE=1800 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules > /dev/null 2> "$cfg/bad.err" || status=$?
 if [ "$status" -ne 0 ] || grep -q 'invalid' "$cfg/bad.err"; then
 	echo 'FAIL: TMPCLEANER_FULL_PERCENT=100 with a unitless TMPCLEANER_FULL_AGE should be accepted'
 	fail=1
 fi
 for badvar in "TMPCLEANER_FULL_PERCENT=abc" "TMPCLEANER_FULL_AGE=bogus"; do
 	status=0
-	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>&1 || status=$?
+	env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules >/dev/null 2>&1 || status=$?
 	[ "$status" = 1 ] || {
 		echo "FAIL: lone invalid $badvar should exit 1"
 		fail=1
 	}
 	status=0
-	shim env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
+	env "$badvar" TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
 	[ "$status" = 2 ] || {
 		echo "FAIL: lone invalid $badvar should make --check exit 2"
 		fail=1
 	}
 done
-percent_only=$(shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/percent_only.err")
-age_only=$(shim env TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/age_only.err")
+percent_only=$(env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/percent_only.err")
+age_only=$(env TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules 2>"$cfg/age_only.err")
 [ "$(cat "$cfg/percent_only.err")" = 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT' ] &&
 	[ "$(cat "$cfg/age_only.err")" = 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE' ] || {
 	echo "FAIL: lone pressure variable should print a warning"
@@ -4823,7 +4822,7 @@ for journal_sources_mode in clean --dry-run -h --help; do
 		fail=1
 	fi
 done
-JOURNAL_STREAM=$journal_stream shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
+JOURNAL_STREAM=$journal_stream env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/journal.err"
 if [ "$(cat "$cfg/journal.err")" != '<4>tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT' ]; then
 	echo "FAIL: JOURNAL_STREAM matching stderr should prefix warnings with <4>"
@@ -4851,7 +4850,7 @@ for journal_sources_mode in clean --help; do
 		fail=1
 	fi
 done
-JOURNAL_STREAM=$journal_other shim env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
+JOURNAL_STREAM=$journal_other env TMPCLEANER_FULL_PERCENT=1 TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --print-rules >/dev/null 2>"$cfg/journal.err"
 if [ "$(cat "$cfg/journal.err")" != 'tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT' ]; then
 	echo "FAIL: JOURNAL_STREAM naming another file should not prefix warnings"
@@ -4868,7 +4867,7 @@ done
 for bad in ' x%  y%' ' 50%' ' 50% 20% 3%' '50% -x'; do
 	setdf "$bad"
 	for mode in --print-rules --dry-run; do
-		status=0; pr_out=$(shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" $mode 2>&1) || status=$?
+		status=0; pr_out=$(env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" $mode 2>&1) || status=$?
 		[ "$status" = 1 ] && printf '%s\n' "$pr_out" | grep -Fq 'cannot read /tmp usage' || {
 			echo "FAIL: unparseable df output '$bad' should abort $mode with exit 1"
 			fail=1
@@ -4877,7 +4876,7 @@ for bad in ' x%  y%' ' 50%' ' 50% 20% 3%' '50% -x'; do
 done
 setdf ' 50%     -' 1
 for mode in --print-rules --dry-run; do
-	status=0; shim env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" $mode >/dev/null 2>&1 || status=$?
+	status=0; env TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" $mode >/dev/null 2>&1 || status=$?
 	[ "$status" = 1 ] || {
 		echo "FAIL: failing df should abort $mode with exit 1"
 		fail=1
@@ -4891,7 +4890,7 @@ touch "$failscratch/old.txt"; old "$failscratch/old.txt"
 for badstate in ' 50%     -|1' ' x%  y%|0'; do
 	setdf "${badstate%|*}" "${badstate#*|}"
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
-	status=0; shim env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
+	status=0; env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_METRICS=$cfg/failure.prom TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 	[ "$status" = 1 ] && [ -e "$failscratch/old.txt" ] && failure_metrics_ok &&
 		grep -Fxq 'tmpcleaner_last_failure{category="config"} 0' "$cfg/failure.prom" &&
 		grep -Fxq 'tmpcleaner_last_failure{category="protection"} 0' "$cfg/failure.prom" &&
@@ -4903,13 +4902,13 @@ for badstate in ' 50%     -|1' ' x%  y%|0'; do
 		fail=1
 	}
 	# An unclassified failure after validation reports the documented "error" class.
-	status=0; summary_err=$(shim env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
+	status=0; summary_err=$(env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_SUMMARY=json TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
 	[ "$status" = 1 ] && printf '%s\n' "$summary_err" | grep -Fq '{"tmpcleaner":"run","exit_status":1,"failure":"error",' &&
 		printf '%s\n' "$summary_err" | grep -Fq '"counts_available":false,"pressure_active":false,"partial_protection_walk":null}' || {
 		echo "FAIL: df error should report failure \"error\" in the JSON summary ($badstate)"
 		fail=1
 	}
-	status=0; shim env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" --check "$failscratch/old.txt" >/dev/null 2>&1 || status=$?
+	status=0; env FIND_SHIM_ROOT="$failscratch" TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m TMPCLEANER_CONF=$failconf sh "$here/tmpcleaner" --check "$failscratch/old.txt" >/dev/null 2>&1 || status=$?
 	[ "$status" = 2 ] || {
 		echo "FAIL: df error should make --check exit 2 ($badstate), got $status"
 		fail=1
@@ -9418,7 +9417,7 @@ touch "$check0_perf/nldir/$(printf 'bad\nname')" "$check0_perf/crdir/$(printf 'b
 status=0
 printf '%s\0' "$check0_perf/d1" "$check0_perf/d1/f1" "$check0_perf/d1/f2" "$check0_perf/d1/f3" \
 	"$check0_perf/d2" "$check0_perf/d2/f1" |
-	shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find.log" REALPATH_SHIM_LOG="$cfg/rp.log" \
+	env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find.log" REALPATH_SHIM_LOG="$cfg/rp.log" \
 		CLEAN_SHIM_POST_UNLINK="$check0_perf/d2/f1" TMPCLEANER_CONF=$conf \
 		sh "$here/tmpcleaner" --check0 > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
 printf 'removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0removed\0%s\0' \
@@ -9430,7 +9429,7 @@ if [ "$status" -ne 0 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [
 	fail=1
 fi
 status=0
-check_out=$(shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find1.log" TMPCLEANER_CONF=$conf \
+check_out=$(env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find1.log" TMPCLEANER_CONF=$conf \
 	sh "$here/tmpcleaner" --check "$check0_perf/d1" 2> "$cfg/check0.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $check0_perf/d1" ] ||
 	[ -s "$cfg/check0.err" ] || [ "$(wc -l < "$cfg/find1.log")" -ne 1 ]; then
@@ -16747,14 +16746,14 @@ touch "$xdev_dir/sub/old"
 old "$xdev_dir/sub/old" "$xdev_dir/sub" "$xdev_dir"
 printf 'd %s - - - amM:12h\n' "$xdev_root" > "$cfg/xdev.conf"
 status=0
-xdev_out=$(shim env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
+xdev_out=$(env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
 	sh "$here/tmpcleaner" --check "$xdev_dir" 2>"$cfg/xdev.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$xdev_out" != "would be removed: $xdev_dir" ] || [ -s "$cfg/xdev.err" ]; then
 	echo "FAIL: --check directory walks must pass -xdev to find"
 	fail=1
 fi
 status=0
-xdev0_out=$(printf '%s\0' "$xdev_dir" | shim env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
+xdev0_out=$(printf '%s\0' "$xdev_dir" | env FIND_SHIM_XDEV_CHECK="$xdev_dir" TMPCLEANER_CONF="$cfg/xdev.conf" \
 	sh "$here/tmpcleaner" --check0 2>"$cfg/xdev.err" | tr '\0' ' ') || status=$?
 if [ "$status" -ne 0 ] || [ "$xdev0_out" != "removed $xdev_dir " ] || [ -s "$cfg/xdev.err" ]; then
 	echo "FAIL: --check0 directory walks must pass -xdev to find"
@@ -17321,7 +17320,7 @@ if [ "$chrootsock_running" = 1 ] || [ "$sockbatch_running" = 1 ]; then
 		fb_netns="net:[0]"
 		fb_sock="$dir/b205"
 	fi
-	fb_rules=$(shim env FIND_SHIM_FAIL=netns-fallback FIND_SHIM_PID="$fb_pid" FIND_SHIM_NETNS="$fb_netns" \
+	fb_rules=$(env FIND_SHIM_FAIL=netns-fallback FIND_SHIM_PID="$fb_pid" FIND_SHIM_NETNS="$fb_netns" \
 		TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules) || {
 		echo "FAIL: netns fallback should succeed when a later member is readable"
 		fail=1
@@ -17365,7 +17364,7 @@ else
 fi
 for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=verify-short STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
-	shim_rules=$(shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
+	shim_rules=$(env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
 	if [ "$status" -ne 1 ] || [ -n "$shim_rules" ]; then
 		echo "FAIL: --print-rules should exit 1 with empty stdout when the scan fails ($scanfail)"
 		fail=1
@@ -17385,13 +17384,13 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 			;;
 	esac
 	status=0
-	shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-in-use0 > "$cfg/raw.out" 2>/dev/null || status=$?
+	env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-in-use0 > "$cfg/raw.out" 2>/dev/null || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/raw.out" ]; then
 		echo "FAIL: --print-in-use0 should exit 1 with empty stdout when the scan fails ($scanfail)"
 		fail=1
 	fi
 	status=0
-	shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>&1 || status=$?
+	env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --dry-run >/dev/null 2>&1 || status=$?
 	if [ "$status" -ne 1 ]; then
 		echo "FAIL: --dry-run should exit 1 when the scan fails ($scanfail)"
 		fail=1
@@ -17405,7 +17404,7 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 	scan_threshold=90 scan_pressure=0
 	if [ "$scanfail" = CAT_SHIM_FAIL=1 ]; then scan_threshold=50 scan_pressure=1; fi
 	status=0
-	shim env "$scanfail" TMPCLEANER_FULL_PERCENT=$scan_threshold TMPCLEANER_FULL_AGE=30m \
+	env "$scanfail" TMPCLEANER_FULL_PERCENT=$scan_threshold TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_METRICS=$cfg/failure.prom CLEAN_SHIM_MARKER=$cfg/failed-clean TMPCLEANER_CONF="$cfg/scan.conf" sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 	# A failed marker walk leaves completeness unknown, unless the in-use walk already
 	# proved it partial (on hosts whose /tmp holds unreadable directories).
@@ -17419,7 +17418,7 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 	fi
 	rm -rf "$fresh" "$cfg/scan.conf"
 	status=0
-	shim env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
+	env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --check "$dir/old.txt" >/dev/null 2>&1 || status=$?
 	if [ "$status" -ne 2 ] || [ ! -e "$dir/old.txt" ]; then
 		echo "FAIL: --check should exit 2 and keep the file when the scan fails ($scanfail)"
 		fail=1
@@ -17493,7 +17492,7 @@ for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied '
 		if [ "$complete_scan" = 1 ] && [ -n "$scanwalk" ]; then expected_status=2; fi
 		printf 'preview sentinel\n' > "$cfg/complete-scan.prom"
 		status=0
-		check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+		check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ]; then
 			echo "FAIL: protection walk check status ($scanwalk, complete=$complete_scan)"
 			fail=1
@@ -17516,7 +17515,7 @@ for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied '
 		fi
 		rm -f "$cfg/complete-scan.called"
 		status=0
-		shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 		if [ -n "$affected" ] && { [ ! -L "$worker_task/fd/8" ] ||
 			! grep -Fq "incomplete visibility into live processes ($affected)" "$cfg/complete-scan.err"; }; then
 			echo "FAIL: a denied live worker must report partial visibility ($scanwalk, complete=$complete_scan)"
@@ -17557,7 +17556,7 @@ for visibility in closed exited denied-exited; do
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	shim env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY="$visibility" STAT_SHIM_COMMAND="$cfg/worker-command" \
+	env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY="$visibility" STAT_SHIM_COMMAND="$cfg/worker-command" \
 		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -L "$worker_task/fd/8" ] || [ -e "$fresh/worker-held" ] || [ -e "$fresh/old" ] ||
@@ -17582,7 +17581,7 @@ for zombie_case in leader-single worker; do
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
 	status=0
-	check_out=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+	check_out=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
 		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $fresh/old" ] || [ ! -e "$fresh/old" ] ||
@@ -17592,7 +17591,7 @@ for zombie_case in leader-single worker; do
 	fi
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+	env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
 		FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
@@ -17612,7 +17611,7 @@ for complete_scan in 1 unset ''; do
 	expected_status=0
 	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 	status=0
-	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
 		! grep -Fq 'incomplete visibility into live processes (/proc/999999002)' "$cfg/complete-scan.err"; then
 		echo "FAIL: multi-threaded zombie leader check must report partial visibility (complete=$complete_scan)"
@@ -17630,7 +17629,7 @@ for complete_scan in 1 unset ''; do
 	fi
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] ||
 		! grep -Fq 'incomplete visibility into live processes (/proc/999999002)' "$cfg/complete-scan.err" ||
 		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
@@ -17676,7 +17675,7 @@ printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0' \
 	/proc/999999101/task/999999102/ns/mnt 'mnt:[4026539990]' \
 	/proc/999999101/task/999999102/root / > "$cfg/extra-links"
 status=0
-fb_rules=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+fb_rules=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 	MOUNTINFO_SHIM_FILE="$cfg/sbdev-mountinfo" sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
 if [ "$status" -ne 0 ] || ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$fresh/mapped-fallback\"" ||
@@ -17693,7 +17692,7 @@ touch "$fresh/old"
 old "$fresh/old" "$fresh/held" "$fresh/mapped-fallback" "$fresh/mapped-sbdev" "$fresh/mapped-otherdev"
 rm -f "$cfg/complete-scan.prom"
 status=0
-shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 	MOUNTINFO_SHIM_FILE="$cfg/sbdev-mountinfo" \
 	TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
@@ -17720,7 +17719,7 @@ for complete_scan in 1 unset ''; do
 	expected_status=0
 	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 	status=0
-	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
 		! grep -Eq 'incomplete visibility into live processes \(/proc/999999101/task/99999910[12]\)' "$cfg/complete-scan.err"; then
 		echo "FAIL: unreadable maps on all threads check must report partial visibility (complete=$complete_scan)"
@@ -17738,7 +17737,7 @@ for complete_scan in 1 unset ''; do
 	fi
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] ||
 		! grep -Eq 'incomplete visibility into live processes \(/proc/999999101/task/99999910[12]\)' "$cfg/complete-scan.err" ||
 		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
@@ -17781,7 +17780,7 @@ for env_case in shared leader-unreadable; do
 	fi
 	rm -f "$cfg/envthread.stat"
 	status=0
-	shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" STAT_SHIM_VERIFY_LOG="$cfg/envthread.stat" \
+	env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" STAT_SHIM_VERIFY_LOG="$cfg/envthread.stat" \
 		FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		sh "$here/tmpcleaner" --print-in-use0 > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || ! ENV_TEST_PATH=/proc/999999301/task/$env_task/root$fresh/envthread LC_ALL=C gawk '
@@ -17822,7 +17821,7 @@ printf '%s\0%s\0%s\0%s\0%s\0%s\0' \
 	/proc/999999202/task/999999202/ns/mnt "$host_mntns" \
 	/proc/999999202/task/999999202/ns/net 'net:[4026539991]' > "$cfg/extra-links"
 status=0
-fb_rules=$(shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+fb_rules=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 	sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
 if [ "$status" -ne 0 ] || { [ -n "$netns_sock" ] && ! printf '%s\n' "$fb_rules" | grep -Fxq "x \"$netns_sock\""; } ||
@@ -17834,7 +17833,7 @@ touch "$fresh/old"
 old "$fresh/old" "$fresh/held"
 rm -f "$cfg/complete-scan.prom"
 status=0
-shim env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 	TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || { [ -n "$netns_sock" ] && [ ! -S "$netns_sock" ]; } || [ ! -e "$fresh/held" ] ||
@@ -17855,7 +17854,7 @@ for complete_scan in 1 unset ''; do
 	expected_status=0
 	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 	status=0
-	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
 		! grep -Eq 'incomplete visibility into live processes \(/proc/99999920[12]/task/99999920[12]\)' "$cfg/complete-scan.err"; then
 		echo "FAIL: unreadable net/unix on all members check must report partial visibility (complete=$complete_scan)"
@@ -17873,7 +17872,7 @@ for complete_scan in 1 unset ''; do
 	fi
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] ||
 		! grep -Eq 'incomplete visibility into live processes \(/proc/99999920[12]/task/99999920[12]\)' "$cfg/complete-scan.err" ||
 		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
@@ -17939,7 +17938,7 @@ for complete_scan in 1 unset '' eio; do
 	expected_status=0
 	if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 	status=0
-	check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+	check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
 		! grep -Fq "incomplete visibility into live processes ($verify_task)" "$cfg/complete-scan.err"; then
 		echo "FAIL: denied live TMPDIR check must report partial visibility (complete=$complete_scan)"
@@ -17957,7 +17956,7 @@ for complete_scan in 1 unset '' eio; do
 	fi
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] ||
 		! grep -Fq "incomplete visibility into live processes ($verify_task)" "$cfg/complete-scan.err" ||
 		! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
@@ -17982,7 +17981,7 @@ touch "$fresh/old" "$fresh/worker-tmpdir/old"
 old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
 rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 status=0
-shim env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 \
+env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 \
 	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 	CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
 	sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
@@ -18020,7 +18019,7 @@ for verify_bad in bad-header short-line unclosed-dquote unclosed-squote bad-esca
 	old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim env STAT_SHIM_FAIL="$verify_fail" STAT_SHIM_VERIFY_LINE="$verify_line" \
+	env STAT_SHIM_FAIL="$verify_fail" STAT_SHIM_VERIFY_LINE="$verify_line" \
 		STAT_SHIM_VERIFY_TARGET="$verify_target" FIND_SHIM_ROOT="$dir" \
 		TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
@@ -18041,7 +18040,7 @@ old "$fresh/old" "$fresh/worker-tmpdir/old" "$fresh/held"
 start_tmpdir_verify_worker "$fresh/worker-tmpdir"
 rm -f "$cfg/complete-scan.prom"
 status=0
-shim env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker-tmpdir" \
+env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker-tmpdir" \
 	STAT_SHIM_VERIFY_COMMAND="$cfg/worker-command" FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
@@ -18075,7 +18074,7 @@ for vanished_case in enoent enotdir double-quoted escaped-squote ansi-c-ctrl ans
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	env FIND_SHIM_ROOT="$dir" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
 		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
@@ -18096,7 +18095,7 @@ rm -f "$cfg/complete-scan.prom"
 verify_ansi_line="/usr/bin/stat: cannot stat \$'$verify_task/root$fresh"'/ansi-\\\"\'
 verify_ansi_line="${verify_ansi_line}'x': No such file or directory"
 status=0
-shim env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$verify_ansi_tmpdir" \
+env STAT_SHIM_VERIFY_WORKER="$verify_worker" STAT_SHIM_VERIFY_DENY="$verify_ansi_tmpdir" \
 	STAT_SHIM_VERIFY_LINE="$verify_ansi_line" FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
@@ -18134,7 +18133,7 @@ signal.pause()
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	verify_rules=$(shim env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
+	verify_rules=$(env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
 		STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" sh "$here/tmpcleaner" --print-rules 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne 0 ] || ! printf '%s\n' "$verify_rules" | grep -Fxq "x \"$fresh/worker.sock\"" ||
@@ -18143,7 +18142,7 @@ signal.pause()
 		fail=1
 	fi
 	status=0
-	shim env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
+	env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
 		STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
 		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
@@ -18164,7 +18163,7 @@ signal.pause()
 		expected_status=0
 		if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 		status=0
-		check_out=$(shim "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
+		check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
 			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err"; then
 			echo "FAIL: denied live socket check must report partial visibility (complete=$complete_scan)"
@@ -18182,7 +18181,7 @@ signal.pause()
 		fi
 		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 		status=0
-		shim "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] ||
 			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err" ||
 			! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
@@ -18208,7 +18207,7 @@ signal.pause()
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom" \
 		sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$fresh/worker.sock" ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
@@ -18222,7 +18221,7 @@ signal.pause()
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 	status=0
-	shim env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+	env STAT_SHIM_FAIL=verify-silent FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ -e "$cfg/complete-scan.called" ] ||
@@ -18269,7 +18268,7 @@ signal.pause()
 		old "$fresh/old" "$fresh/held"
 		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
 		status=0
-		shim env STAT_SHIM_VERIFY_WORKER="$jail_worker" STAT_SHIM_VERIFY_DENY="$jail_sock" \
+		env STAT_SHIM_VERIFY_WORKER="$jail_worker" STAT_SHIM_VERIFY_DENY="$jail_sock" \
 			STAT_SHIM_VERIFY_ROOT_ONLY=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 			TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
 			TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
@@ -18297,7 +18296,7 @@ for complete_scan in 0 yes 01; do
 		old "$fresh/old"
 		rm -f "$cfg/complete-scan.called"
 		status=0
-		shim env TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		env TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 			CLEAN_SHIM_MARKER="$cfg/complete-scan.called" sh "$here/tmpcleaner" "$@" \
 			> /dev/null 2> "$cfg/complete-scan.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] || [ -e "$cfg/complete-scan.called" ] ||
@@ -18725,7 +18724,7 @@ for walk_case in after:0 after:42 before:0 both:0; do
 			: > "$cfg/summary.prom"
 			status=0
 			: > "$cfg/partial-walk.called"
-			shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_MARKER=$cfg/partial-walk.called CLEAN_SHIM_POST_STATUS=$backend_status \
+			env FIND_SHIM_ROOT="$dir" FIND_SHIM_FAIL="snapshot-$partial_walk-partial" CLEAN_SHIM_MARKER=$cfg/partial-walk.called CLEAN_SHIM_POST_STATUS=$backend_status \
 				TMPCLEANER_SUMMARY="$summary_setting" TMPCLEANER_METRICS=$cfg/summary.prom \
 				TMPCLEANER_LIST="$list_setting" TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 				> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -19107,7 +19106,7 @@ printf 'race bytes\n' > "$summary_root/racedir/old"
 race_bytes=$(wc -c < "$summary_root/racedir/old")
 old "$summary_root/racedir/old" "$summary_root/racedir"
 status=0
-check_out=$(shim env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+check_out=$(env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" --check "$summary_root/racedir" \
 	2> "$cfg/summary.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $summary_root/racedir" ] || [ -s "$cfg/summary.err" ]; then
@@ -19115,7 +19114,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $summary_root/rac
 	fail=1
 fi
 status=0
-check_out=$(shim env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+check_out=$(env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" --check "$summary_root/kept" \
 	2> "$cfg/summary.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $summary_root/kept" ]; then
@@ -19123,7 +19122,7 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $summary_root/kept" ]; then
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+env FIND_SHIM_RACE=1 FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_SUMMARY=json \
 	TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 	> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -19162,7 +19161,7 @@ for summary_failure in CLEAN_SHIM_STATUS=42 CLEAN_SHIM_POST_STATUS=42 TMPCLEANER
 		scan-failure) set -- STAT_SHIM_FAIL=tmp; expected_partial=null ;;
 	esac
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
+	env FIND_SHIM_ROOT="$dir" "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
 		TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" \
 		> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 	if [ "$status" -ne "$expected_status" ] || [ -s "$cfg/summary.out" ] ||
@@ -19212,7 +19211,7 @@ for partial_case in \
 		old "$summary_root/old"
 		rm -f "$cfg/summary.prom" "$cfg/summary.called"
 		status=0
-		shim env "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
+		env "$@" CLEAN_SHIM_MARKER=$cfg/summary.called TMPCLEANER_SUMMARY=json \
 			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf \
 			sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		run_files=0 run_bytes=0 run_counts=false
@@ -19239,7 +19238,7 @@ for partial_case in \
 			partial_preview_arg=
 		fi
 		status=0
-		shim env "$@" TMPCLEANER_PREVIEW="$partial_preview_env" TMPCLEANER_SUMMARY=json \
+		env "$@" TMPCLEANER_PREVIEW="$partial_preview_env" TMPCLEANER_SUMMARY=json \
 			TMPCLEANER_METRICS=$cfg/summary.prom TMPCLEANER_CONF=$cfg/summary.conf \
 			sh "$here/tmpcleaner" ${partial_preview_arg:+"$partial_preview_arg"} \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -19268,7 +19267,7 @@ for mode in --dry-run --check --check0 --print-rules --print-in-use0 --print-hol
 	case "$mode" in --check|--check0) expected_status=1 ;; esac
 	for summary_failure in CLEAN_SHIM_STATUS=0 TMPCLEANER_AGE=bogus; do
 		status=0
-		printf '%s\0' "$summary_root/old" | shim env "$summary_failure" TMPCLEANER_SUMMARY=json \
+		printf '%s\0' "$summary_root/old" | env "$summary_failure" TMPCLEANER_SUMMARY=json \
 			TMPCLEANER_CONF=$cfg/summary.conf sh "$here/tmpcleaner" "$@" \
 			> "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 		if [ "$summary_failure" = CLEAN_SHIM_STATUS=0 ] && [ "$status" -ne "$expected_status" ]; then
@@ -19339,7 +19338,7 @@ for large_preview_mode in --dry-run --dry-run-summary preview-1 preview-summary;
 	esac
 	rm -f "$cfg/summary.prom"
 	status=0
-	shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+	env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
 		TMPCLEANER_PREVIEW="$large_preview_env" TMPCLEANER_SUMMARY=json TMPCLEANER_TOP=bytes \
 		TMPCLEANER_METRICS="$cfg/summary.prom" TMPCLEANER_CONF="$cfg/large.conf" \
 		sh "$here/tmpcleaner" "$@" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
@@ -19358,7 +19357,7 @@ for large_preview_mode in --dry-run --dry-run-summary preview-1 preview-summary;
 done
 rm -rf "$cfg/summary.prom" "$cfg/summary.lck"
 status=0
-shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
 	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/summary.prom" TMPCLEANER_CONF="$cfg/large.conf" \
 	sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
@@ -19376,7 +19375,7 @@ mkdir "$large_root/olddir"
 : > "$large_root/olddir/b"
 old "$large_root/a" "$large_root/olddir/b" "$large_root/olddir"
 status=0
-shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
+env FIND_SHIM_ROOT="$dir" FIND_SHIM_SIZE=5764607523034234880 \
 	TMPCLEANER_LIST=top TMPCLEANER_TOP=bytes TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS="$cfg/summary.prom" \
 	TMPCLEANER_CONF="$cfg/large.conf" sh "$here/tmpcleaner" > "$cfg/summary.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/summary.out" ] ||
@@ -19445,7 +19444,7 @@ for earlyfail in "TMPCLEANER_CONF=$cfg/missing.conf" TMPCLEANER_AGE=bogus TMPCLE
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
 	rm -f "$cfg/failed-clean"
 	status=0
-	shim env TMPCLEANER_CONF="$conf" TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m "$earlyfail" \
+	env TMPCLEANER_CONF="$conf" TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m "$earlyfail" \
 		TMPCLEANER_METRICS=$cfg/failure.prom CLEAN_SHIM_MARKER=$cfg/failed-clean sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 	if [ "$status" -ne 1 ] || [ -e "$cfg/failed-clean" ] || ! failure_metrics_ok; then
 		echo "FAIL: initialized real-run failure must refresh metrics without cleaning ($earlyfail)"
@@ -19462,7 +19461,7 @@ for invalid_setting in TMPCLEANER_SUMMARY TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_R
 	printf 'tmpcleaner_last_exit_status 0\n' > "$cfg/failure.prom"
 	rm -f "$cfg/failed-clean"
 	status=0
-	shim env "$invalid_setting=bogus" TMPCLEANER_CONF="$conf" TMPCLEANER_METRICS=$cfg/failure.prom \
+	env "$invalid_setting=bogus" TMPCLEANER_CONF="$conf" TMPCLEANER_METRICS=$cfg/failure.prom \
 		CLEAN_SHIM_MARKER=$cfg/failed-clean sh "$here/tmpcleaner" >/dev/null 2> "$cfg/invalid-setting.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -e "$cfg/failed-clean" ] || ! failure_metrics_ok ||
 		! grep -Fxq 'tmpcleaner_last_failure{category="config"} 1' "$cfg/failure.prom" ||
@@ -19483,7 +19482,7 @@ for mode in --print-rules --print-in-use0 --dry-run --check preview; do
 		rm -f "$cfg/duration.called"
 		status=0
 		# An empty value is accepted as an unset shim failure flag.
-		shim env "${previewfail:-CAT_SHIM_FAIL=}" TMPCLEANER_PREVIEW=$preview_env TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m \
+		env "${previewfail:-CAT_SHIM_FAIL=}" TMPCLEANER_PREVIEW=$preview_env TMPCLEANER_FULL_PERCENT=50 TMPCLEANER_FULL_AGE=30m \
 			DURATION_SHIM_MARKER=$cfg/duration.called SCAN_AGE_SHIM_MARKER=$cfg/duration.called TMPCLEANER_METRICS=$cfg/metrics.prom TMPCLEANER_CONF="$conf" \
 			sh "$here/tmpcleaner" "$@" >/dev/null 2>&1 || status=$?
 		if ! cmp -s "$cfg/metrics.expected" "$cfg/metrics.prom" || [ -e "$cfg/duration.called" ]; then
@@ -19518,7 +19517,7 @@ mkdir "$dir/duration"
 printf 'd %s/duration - - - amM:12h\n' "$dir" > "$cfg/duration.conf"
 rm -f "$cfg/duration.prom"
 status=0
-shim env CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
+env CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 42 ] ||
 	! grep -Fxq 'tmpcleaner_last_success_timestamp_seconds 0' "$cfg/duration.prom" ||
@@ -19563,7 +19562,7 @@ old "$dir/backend-gauges/old"
 printf 'd %s/backend-gauges - - - amM:12h\n' "$dir" > "$cfg/backend-gauges.conf"
 rm -f "$cfg/backend-gauges.prom"
 status=0
-shim env CLEAN_SHIM_POST_STATUS=42 TMPCLEANER_CONF=$cfg/backend-gauges.conf TMPCLEANER_METRICS=$cfg/backend-gauges.prom \
+env CLEAN_SHIM_POST_STATUS=42 TMPCLEANER_CONF=$cfg/backend-gauges.conf TMPCLEANER_METRICS=$cfg/backend-gauges.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/backend-gauges.err" || status=$?
 if [ "$status" -ne 42 ] || [ -e "$dir/backend-gauges/old" ] ||
 	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/backend-gauges.prom" ||
@@ -19622,14 +19621,14 @@ if [ "$status" -ne 0 ] || [ -e "$counter_root/d2" ] ||
 	fail=1
 fi
 status=0
-shim env TMPCLEANER_SUMMARY=bogus TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
+env TMPCLEANER_SUMMARY=bogus TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 1 ]; then
 	echo 'FAIL: config failure counter fixture should exit 1'
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 FIND_SHIM_ROOT="$dir" \
+env FIND_SHIM_FAIL=walk-partial TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 1 ]; then
@@ -19637,7 +19636,7 @@ if [ "$status" -ne 1 ]; then
 	fail=1
 fi
 status=0
-shim env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_MAX_SCAN_AGE=1 FIND_SHIM_ROOT="$dir" \
+env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_MAX_SCAN_AGE=1 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 1 ]; then
@@ -19647,7 +19646,7 @@ fi
 printf 'backend-fail-bytes' > "$counter_root/bfail"
 old "$counter_root/bfail"
 status=0
-shim env CLEAN_SHIM_POST_STATUS=42 FIND_SHIM_ROOT="$dir" \
+env CLEAN_SHIM_POST_STATUS=42 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 42 ] || [ -e "$counter_root/bfail" ] ||
@@ -19661,7 +19660,7 @@ if [ "$status" -ne 42 ] || [ -e "$counter_root/bfail" ] ||
 	fail=1
 fi
 status=0
-shim env DF_SHIM_STATUS=1 TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
+env DF_SHIM_STATUS=1 TMPCLEANER_FULL_PERCENT=90 TMPCLEANER_FULL_AGE=30m \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 1 ] ||
@@ -19682,7 +19681,7 @@ printf 'partial-walk' > "$counter_root/partial"
 old "$counter_root/partial"
 rm -f "$cfg/counters.clean"
 status=0
-shim env FIND_SHIM_FAIL=snapshot-after-partial CLEAN_SHIM_MARKER=$cfg/counters.clean \
+env FIND_SHIM_FAIL=snapshot-after-partial CLEAN_SHIM_MARKER=$cfg/counters.clean \
 	FIND_SHIM_ROOT="$dir" TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ] || [ -e "$counter_root/partial" ] ||
@@ -19784,7 +19783,7 @@ if [ "$status" -ne 0 ] || [ -e "$counter_root/overflowbytes" ] ||
 fi
 printf 'tmpcleaner_last_success_timestamp_seconds 1%0309d\ntmpcleaner_runs_total 3\ntmpcleaner_failures_total{category="backend"} 1\n' 0 > "$cfg/counters-corrupt.prom"
 status=0
-shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 42 ] ||
@@ -19796,7 +19795,7 @@ if [ "$status" -ne 42 ] ||
 fi
 printf 'tmpcleaner_last_success_timestamp_seconds 002000000000\ntmpcleaner_runs_total 4\ntmpcleaner_failures_total{category="backend"} 2\n' > "$cfg/counters-corrupt.prom"
 status=0
-shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 42 ] ||
@@ -19823,7 +19822,7 @@ tmpcleaner_removed_bytes_total 8
 tmpcleaner_removed_bytes_total 99
 EOF
 status=0
-shim env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
+env CLEAN_SHIM_STATUS=42 FIND_SHIM_ROOT="$dir" \
 	TMPCLEANER_CONF=$cfg/counters.conf TMPCLEANER_METRICS=$cfg/counters-corrupt.prom \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 42 ] ||
@@ -19843,7 +19842,7 @@ rm -rf "$counter_root" "$cfg/counters.conf" "$cfg/counters.prom" "$cfg/counters.
 	"$cfg/counters-corrupt.prom" "$cfg/counters-corrupt.lck"
 for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 	status=0
-	shim env DATE_SHIM_VALUE=${duration_case%:*} CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=${duration_case#*:} \
+	env DATE_SHIM_VALUE=${duration_case%:*} CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=${duration_case#*:} \
 		TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
 		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 	if [ "${duration_case#*:}" = 0 ]; then
@@ -19866,7 +19865,7 @@ for duration_case in 2000000000:0 2000000000:0 1000000000:42; do
 	fi
 done
 status=0
-shim env DURATION_SHIM_FAIL=1 CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
+env DURATION_SHIM_FAIL=1 CLEAN_SHIM_STATUS=42 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/duration.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN' "$cfg/duration.prom" ||
 	! grep -Eq '^tmpcleaner_scan_duration_seconds [0-9]+[.][0-9][0-9]$' "$cfg/duration.prom" ||
@@ -19883,7 +19882,7 @@ if [ "$status" -ne 42 ] || ! grep -Fxq 'tmpcleaner_last_run_duration_seconds NaN
 fi
 rm -f "$cfg/scan-duration.prom"
 status=0
-shim env FIND_SHIM_SNAPSHOT_DELAY=0.2 CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=0 \
+env FIND_SHIM_SNAPSHOT_DELAY=0.2 CLEAN_SHIM_DELAY=0.2 CLEAN_SHIM_STATUS=0 \
 	TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/scan-duration.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 0 ] ||
@@ -19899,7 +19898,7 @@ touch "$dir/duration/old"
 old "$dir/duration/old"
 rm -f "$cfg/scan-duration.prom"
 status=0
-shim env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/scan-duration.prom \
+env SCAN_AGE_SHIM_FAIL=1 TMPCLEANER_CONF=$cfg/duration.conf TMPCLEANER_METRICS=$cfg/scan-duration.prom \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/duration.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$dir/duration/old" ] ||
 	! grep -Fxq 'tmpcleaner_scan_duration_seconds NaN' "$cfg/scan-duration.prom" ||
@@ -19975,7 +19974,7 @@ for order in 42:0 0:42; do
 done
 rm -rf "$metrics_race"
 rm -f "$cfg/duration.called"
-shim env DURATION_SHIM_MARKER=$cfg/duration.called SCAN_AGE_SHIM_MARKER=$cfg/duration.called CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/duration.conf \
+env DURATION_SHIM_MARKER=$cfg/duration.called SCAN_AGE_SHIM_MARKER=$cfg/duration.called CLEAN_SHIM_STATUS=0 TMPCLEANER_CONF=$cfg/duration.conf \
 	sh "$here/tmpcleaner" >/dev/null 2>&1
 if [ -e "$cfg/duration.called" ]; then
 	echo 'FAIL: metrics-disabled run must not invoke the duration calculation'
@@ -19983,9 +19982,8 @@ if [ -e "$cfg/duration.called" ]; then
 fi
 rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release"
 term_tmp=$(mktemp -d "$cfg/term-tmp.XXXXXX")
-# Not through shim(): $! must be the tmpcleaner shell itself, not a wrapper subshell.
 # The clean shim holds the foreground backend until the signal has been sent.
-env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
+env FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
 	CLEAN_SHIM_RELEASE="$cfg/term.release" \
 	TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 &
@@ -20014,7 +20012,7 @@ if [ "$status" -ne 143 ] ||
 fi
 rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release"
 # Repeat the gated TERM run with JSON completion reporting enabled.
-env PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
+env FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" CLEAN_SHIM_MARKER="$cfg/term.marker" \
 	CLEAN_SHIM_RELEASE="$cfg/term.release" \
 	TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 	sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
@@ -20055,7 +20053,7 @@ for sig_case in HUP:129 INT:130; do
 	rm -f "$cfg/duration.prom" "$cfg/term.marker" "$cfg/term.release" "$cfg/summary.err"
 	# Reset HUP and INT to SIG_DFL so background job dispositions and inherited ignores
 	# cannot prevent tmpcleaner from installing its own signal traps.
-	env --default-signal=HUP,INT PATH="$shimdir:$PATH" FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" \
+	env --default-signal=HUP,INT FIND_SHIM_ROOT="$dir" TMPDIR="$term_tmp" \
 		CLEAN_SHIM_MARKER="$cfg/term.marker" CLEAN_SHIM_RELEASE="$cfg/term.release" \
 		TMPCLEANER_CONF="$cfg/duration.conf" TMPCLEANER_METRICS="$cfg/duration.prom" TMPCLEANER_SUMMARY=json \
 		sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" &
@@ -20687,7 +20685,7 @@ old "$size_root/olddir/f" "$size_root/olddir"
 sed "s#$dir#$size_root#" "$conf" > "$cfg/size.conf"
 rm -f "$cfg/find.fprintf"
 status=0
-shim env FIND_SHIM_FPRINTF_MARKER=$cfg/find.fprintf TMPCLEANER_CONF=$cfg/size.conf \
+env FIND_SHIM_FPRINTF_MARKER=$cfg/find.fprintf TMPCLEANER_CONF=$cfg/size.conf \
 	sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ] || [ -e "$size_root/olddir/f" ] || [ -e "$cfg/find.fprintf" ]; then
 	echo 'FAIL: metrics-disabled run must not pass -fprintf to find'
@@ -20828,7 +20826,7 @@ old "$dir/top/1" "$dir/top/2" "$dir/top/sub/3" "$dir/top/sub" "$dir/top" "$ctrl_
 for bad_top in bogus 0 1 "bytes${nl}"; do
 	rm -f "$cfg/top.called"
 	status=0
-	shim env CLEAN_SHIM_MARKER=$cfg/top.called TMPCLEANER_LIST=top TMPCLEANER_TOP="$bad_top" \
+	env CLEAN_SHIM_MARKER=$cfg/top.called TMPCLEANER_LIST=top TMPCLEANER_TOP="$bad_top" \
 		TMPCLEANER_SUMMARY=json TMPCLEANER_CONF=$cfg/top.conf sh "$here/tmpcleaner" \
 		> "$cfg/top.out" 2> "$cfg/summary.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/top.out" ] || [ -e "$cfg/top.called" ] ||
@@ -20856,7 +20854,7 @@ for bad_depth in 0 6 x 10 "3${nl}"; do
 	old "$dir/jobs/a/1"
 	rm -f "$cfg/top-depth.called"
 	status=0
-	shim env CLEAN_SHIM_MARKER=$cfg/top-depth.called TMPCLEANER_LIST=top TMPCLEANER_TOP_DEPTH="$bad_depth" \
+	env CLEAN_SHIM_MARKER=$cfg/top-depth.called TMPCLEANER_LIST=top TMPCLEANER_TOP_DEPTH="$bad_depth" \
 		TMPCLEANER_CONF=$cfg/top-depth.conf sh "$here/tmpcleaner" > "$cfg/top-depth.out" 2> "$cfg/top-depth.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/top-depth.out" ] || [ -e "$cfg/top-depth.called" ] || [ ! -f "$dir/jobs/a/1" ] ||
 		! grep -q '^tmpcleaner: invalid TMPCLEANER_TOP_DEPTH: ' "$cfg/top-depth.err"; then
@@ -20929,7 +20927,7 @@ for bad_group in bogus OWNER user "owner${nl}"; do
 	old "$dir/jobs/a/1"
 	rm -f "$cfg/top-group.called"
 	status=0
-	shim env CLEAN_SHIM_MARKER=$cfg/top-group.called TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP="$bad_group" \
+	env CLEAN_SHIM_MARKER=$cfg/top-group.called TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP="$bad_group" \
 		TMPCLEANER_CONF=$cfg/top-group.conf sh "$here/tmpcleaner" > "$cfg/top-group.out" 2> "$cfg/top-group.err" || status=$?
 	if [ "$status" -ne 1 ] || [ -s "$cfg/top-group.out" ] || [ -e "$cfg/top-group.called" ] || [ ! -f "$dir/jobs/a/1" ] ||
 		! grep -Fxq 'tmpcleaner: invalid TMPCLEANER_TOP_GROUP (expected path, owner or empty)' "$cfg/top-group.err"; then
@@ -20953,7 +20951,7 @@ for top_mode in entries bytes; do
 			printf '0123456789' > "$dir/jobs/b/1"
 			old "$dir/jobs/a/1" "$dir/jobs/a/2" "$dir/jobs/b/1"
 			status=0
-			shim env TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=$group_mode TMPCLEANER_SUMMARY=$summary_mode \
+			env TMPCLEANER_LIST=top TMPCLEANER_TOP_GROUP=$group_mode TMPCLEANER_SUMMARY=$summary_mode \
 				TMPCLEANER_TOP=$top_mode TMPCLEANER_CONF=$cfg/top-group.conf \
 				sh "$here/tmpcleaner" > "$cfg/top-group.out" 2> "$cfg/top-group.err${group_mode:+.owner}" || status=$?
 			if [ "$status" -ne 0 ] || [ -s "$cfg/top-group.out" ] || [ -e "$dir/jobs/a/1" ] || [ -e "$dir/jobs/b/1" ]; then
@@ -21857,7 +21855,7 @@ SHIM
 chmod +x "$cfg/check-sort-bin/sort"
 rm -f "$cfg/marker-walks.log" "$cfg/check-sort.log"
 status=0
-check_out=$(shim env FIND_SHIM_ROOT="$dir" FIND_SHIM_MARKER_AGE_AFTER="$dir/post-walk/.tmpcleaner-keep" \
+check_out=$(env FIND_SHIM_ROOT="$dir" FIND_SHIM_MARKER_AGE_AFTER="$dir/post-walk/.tmpcleaner-keep" \
 	FIND_SHIM_MARKER_LOG="$cfg/marker-walks.log" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF="$cfg/marker.conf" \
 	sh "$here/tmpcleaner" --check "$dir/post-walk/old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
@@ -21884,7 +21882,7 @@ touch "$expiry_root/stale/.tmpcleaner-keep" "$expiry_root/fresh/.tmpcleaner-keep
 touch -m -d '2 hours ago' "$expiry_root/stale/.tmpcleaner-keep"
 printf 'd %s - - - mM:12h\n' "$expiry_root" > "$cfg/marker-expiry.conf"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
@@ -21893,7 +21891,7 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
 	echo 'FAIL: --dry-run must not warn about expired markers when TMPCLEANER_MARKER_AGE is unset'
@@ -21905,7 +21903,7 @@ for expiry_job in 1 2 3 4 5 6; do
 	touch -m -d '2 hours ago' "$expiry_root/stale$expiry_job/.tmpcleaner-keep"
 done
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	[ "$(grep -c '^tmpcleaner: \.tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: ' "$cfg/marker-expiry.err")" -ne 5 ] ||
@@ -21923,7 +21921,7 @@ printf '%s\0' \
 	"$expiry_root/stale5/.tmpcleaner-keep" \
 	"$expiry_root/stale6/.tmpcleaner-keep" > "$cfg/marker-expiry.expected"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	TMPCLEANER_METRICS=$cfg/marker-expiry-export.prom TMPCLEANER_SUMMARY=json \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -e "$cfg/marker-expiry-export.prom" ] ||
@@ -21934,7 +21932,7 @@ if [ "$status" -ne 0 ] || [ -e "$cfg/marker-expiry-export.prom" ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
@@ -21942,7 +21940,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
+env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
 	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
@@ -21951,7 +21949,7 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
+env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_MARKER_AGE=1h \
 	TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
@@ -21968,7 +21966,7 @@ rm -f "$cfg/marker-expiry.expected"
 touch "$expiry_root/stale1/old" "$expiry_root/fresh/old"
 old "$expiry_root/stale1/old" "$expiry_root/fresh/old"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	TMPCLEANER_METRICS=$cfg/marker-expiry-unset.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
@@ -21982,7 +21980,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 fi
 printf 'd %s - - - mM:12h\nd /var/tmp/outside - - - mM:12h\n' "$expiry_root" > "$cfg/marker-expiry-fail.conf"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
 	TMPCLEANER_CONF=$cfg/marker-expiry-fail.conf TMPCLEANER_METRICS=$cfg/marker-expiry-fail.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
@@ -21995,7 +21993,7 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	TMPCLEANER_METRICS=$cfg/marker-expiry.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
@@ -22063,7 +22061,7 @@ for expired_fail_case in expired-dir expired-trunc; do
 		expired-dir) set -- "AWK_SHIM_METRICS_EXPIRED=$cfg" ;;
 		expired-trunc) set -- "AWK_SHIM_METRICS_EXPIRED=$cfg/metrics-expired-trunc" ;;
 	esac
-	shim env "$@" AWK_SHIM_METRICS_STATUS="$cfg/expired-loader.status" \
+	env "$@" AWK_SHIM_METRICS_STATUS="$cfg/expired-loader.status" \
 		FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h \
 		TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/expired-loader.prom \
 		sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
@@ -22087,7 +22085,7 @@ rm -rf "$cfg/metrics-expired-trunc" "$cfg/expired-loader.prom" "$cfg/expired-loa
 rm -f "$expiry_root/fresh/old"
 rm -rf "$expiry_root"/stale*
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	TMPCLEANER_METRICS=$cfg/marker-expiry-zero.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
@@ -22098,7 +22096,7 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ -s "$cfg/marker-expiry.out" ] ||
 	grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
@@ -22110,7 +22108,7 @@ mkdir "$expiry_root/stale"
 touch -m -d '2 hours ago' "$expiry_root/stale/.tmpcleaner-keep"
 # A real cleanup run names an expired marker too, not only the preview.
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
@@ -22124,7 +22122,7 @@ mkdir "$expiry_root/crossing"
 touch "$expiry_root/crossing/.tmpcleaner-keep"
 rm -f "$cfg/marker-walks.log"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
+env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
 	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
@@ -22136,7 +22134,7 @@ fi
 touch "$expiry_root/crossing/.tmpcleaner-keep"
 rm -f "$cfg/marker-walks.log"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
+env FIND_SHIM_ROOT="$expiry_root" FIND_SHIM_MARKER_AGE_AFTER="$expiry_root/crossing/.tmpcleaner-keep" FIND_SHIM_MARKER_LOG=$cfg/marker-walks.log \
 	TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf TMPCLEANER_METRICS=$cfg/marker-crossing.prom \
 	sh "$here/tmpcleaner" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || [ "$(wc -l < "$cfg/marker-walks.log")" -ne 1 ] ||
@@ -22154,7 +22152,7 @@ touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
 cat /proc/self/mountinfo > "$cfg/mount.expiry"
 printf '999 1 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
@@ -22167,7 +22165,7 @@ touch -m -d '2 hours ago' "$expiry_root/mounted-dir/.tmpcleaner-keep"
 cp "$cfg/mount.expiry" "$cfg/mount.expiry.export"
 printf '998 1 0:97 /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry.export"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
 	! printf '%s\0' "$expiry_root/stale/.tmpcleaner-keep" | cmp -s - "$cfg/marker-expiry.out"; then
@@ -22179,7 +22177,7 @@ rm -rf "$expiry_root/mounted" "$expiry_root/mounted-dir" "$cfg/mount.expiry" "$c
 mkdir -p "$expiry_root/outer/inner"
 touch -m -d '2 hours ago' "$expiry_root/outer/inner/.tmpcleaner-keep"
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: $expiry_root/stale/.tmpcleaner-keep" "$cfg/marker-expiry.err" ||
@@ -22188,7 +22186,7 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err" ||
 	! printf '%s\0' "$expiry_root/stale/.tmpcleaner-keep" | cmp -s - "$cfg/marker-expiry.out"; then
@@ -22199,7 +22197,7 @@ rm -rf "$expiry_root/outer"
 # Rule and exclusion printers stay silent about expired markers.
 for expiry_mode in --print-rules --suggest-exclusions --print-expired-markers0; do
 	status=0
-	shim env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
+	env FIND_SHIM_ROOT="$expiry_root" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 		sh "$here/tmpcleaner" "$expiry_mode" > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
 	if [ "$status" -ne 0 ] || grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker-expiry.err"; then
 		echo "FAIL: $expiry_mode must not warn about expired markers"
@@ -22573,7 +22571,7 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub/
 	fail=1
 fi
 status=0
-check_out=$(shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find-multi.log" TMPCLEANER_CONF=$cfg/rulekeep-override.conf \
+check_out=$(env FIND_SHIM_ROOT=/tmp FIND_SHIM_CHECK_LOG="$cfg/find-multi.log" TMPCLEANER_CONF=$cfg/rulekeep-override.conf \
 	sh "$here/tmpcleaner" --check "$dir/rulekeep/overridden/sub" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/overridden/sub" ] ||
 	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by configuration rule: x $dir/rulekeep/overridden/sub" ] ||
@@ -22901,7 +22899,7 @@ done
 rm -rf "$dir/rulekeep" "$suggest_awkward" "$cfg/rulekeep-suggest.conf" "$cfg/rulekeep-spec.conf" "$spec_pkg_root"
 suggest_awkward=
 status=0
-shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_CONF=$cfg/marker.conf \
+env FIND_SHIM_ROOT=/tmp FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_CONF=$cfg/marker.conf \
 	TMPCLEANER_METRICS=$cfg/marker-with.prom sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ] || [ ! -e "$dir/job/old" ] || [ ! -e "$marker_top/old" ] || [ -e "$dir/symlink-job/old" ]; then
 	echo 'FAIL: real run must keep regular .tmpcleaner-keep directories and remove symlinked-marker contents'
@@ -22933,7 +22931,7 @@ touch "$marker_top/.tmpcleaner-keep" "$marker_top/old" \
 old "$marker_top/.tmpcleaner-keep" "$marker_top/old" "$marker_top" \
 	"$dir/job/deep/.tmpcleaner-keep" "$dir/job/deep/old" "$dir/job/deep" "$dir/job"
 status=0
-shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_DEPTH_ONE_MARKER=1 TMPCLEANER_CONF=$cfg/marker.conf \
+env FIND_SHIM_ROOT=/tmp FIND_SHIM_DEPTH_ONE_MARKER=1 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq 'tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: /tmp/.tmpcleaner-keep' "$cfg/marker.err" ||
@@ -22946,7 +22944,7 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_ROOT=/tmp FIND_SHIM_DEPTH_ONE_MARKER=1 markers_warned=1 TMPCLEANER_CONF=$cfg/marker.conf \
+env FIND_SHIM_ROOT=/tmp FIND_SHIM_DEPTH_ONE_MARKER=1 markers_warned=1 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq 'tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: /tmp/.tmpcleaner-keep' "$cfg/marker.err" ||
@@ -22957,7 +22955,7 @@ fi
 # TMPCLEANER_MARKER_DEPTH=3 lets a marker one level deeper keep its directory
 # in every mode, while the default still warns about it and cleans below it.
 status=0
-shim env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker.err" ||
@@ -22968,7 +22966,7 @@ if [ "$status" -ne 0 ] ||
 fi
 for marker_depth_value in 3 ''; do
 	status=0
-	shim env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
+	env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
 		sh "$here/tmpcleaner" --print-markers0 > "$cfg/marker.markers0" 2>"$cfg/marker.err" || status=$?
 	if [ "$status" -ne 0 ] ||
 		! DEPTH=$marker_depth_value DEEP=$dir/job/deep TOP=$marker_top LC_ALL=C gawk '
@@ -22982,7 +22980,7 @@ for marker_depth_value in 3 ''; do
 	fi
 done
 status=0
-check_out=$(shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+check_out=$(env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/job/deep/old" ] ||
 	[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept by a .tmpcleaner-keep marker in $dir/job/deep" ]; then
@@ -22990,14 +22988,14 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/job/deep/old" ] ||
 	fail=1
 fi
 status=0
-printf '%s\0' "$dir/job/deep/old" | shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
+printf '%s\0' "$dir/job/deep/old" | env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --check0 > "$cfg/marker.check0" 2>"$cfg/check.err" || status=$?
 if [ "$status" -ne 1 ] || ! printf 'kept\0%s\0' "$dir/job/deep/old" | cmp -s - "$cfg/marker.check0"; then
 	echo 'FAIL: TMPCLEANER_MARKER_DEPTH=3 --check0 must keep a depth-3 marked directory'
 	fail=1
 fi
 status=0
-check_out=$(shim env TMPCLEANER_CONF=$cfg/marker.conf \
+check_out=$(env TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old" ]; then
 	echo 'FAIL: --check must report a file below a depth-3 marker as removable by default'
@@ -23005,7 +23003,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old
 fi
 # The marker is 13 hours old, so a 1h expiry lapses it and the note names it.
 status=0
-check_out=$(shim env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
+check_out=$(env TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --check "$dir/job/deep/old" 2>"$cfg/check.err") || status=$?
 if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old" ] ||
 	[ "$(cat "$cfg/check.err")" != "tmpcleaner: note: the .tmpcleaner-keep marker in $dir/job/deep expired under TMPCLEANER_MARKER_AGE" ]; then
@@ -23014,7 +23012,7 @@ if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $dir/job/deep/old
 fi
 for marker_depth_value in 3 ''; do
 	status=0
-	shim env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
+	env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker.conf \
 		sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker.expired0" 2>"$cfg/marker.err" || status=$?
 	if [ "$status" -ne 0 ] ||
 		grep -Fq 'expired under TMPCLEANER_MARKER_AGE' "$cfg/marker.err" ||
@@ -23038,7 +23036,7 @@ for marker_depth_value in 1 6 0 x ' ' '3 ' "3${nl}"; do
 		expected_status=1
 		[ "$marker_depth_mode" != --check ] || { set -- --check "$dir/job/deep/old"; expected_status=2; }
 		status=0
-		shim env TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
+		env TMPCLEANER_MARKER_DEPTH="$marker_depth_value" TMPCLEANER_CONF=$cfg/marker.conf \
 			sh "$here/tmpcleaner" "$@" > /dev/null 2>"$cfg/marker.err" || status=$?
 		if [ "$status" -ne "$expected_status" ] || [ ! -e "$dir/job/deep/old" ] || [ ! -e "$marker_top/old" ] ||
 			[ "$(cat "$cfg/marker.err")" != "tmpcleaner: invalid TMPCLEANER_MARKER_DEPTH: $(printf '%s' "$marker_depth_value" | tr '\n' '?')" ]; then
@@ -23048,13 +23046,13 @@ for marker_depth_value in 1 6 0 x ' ' '3 ' "3${nl}"; do
 	done
 done
 status=0
-shim env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-with.prom \
+env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH=3 TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-with.prom \
 	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker.err" || status=$?
 kept_deep=0
 [ ! -e "$dir/job/deep/old" ] || kept_deep=1
 marked_with=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-with.prom" 2>/dev/null || :)
 status_without=0
-shim env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH= TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-without.prom \
+env FIND_SHIM_ROOT=/tmp TMPCLEANER_MARKER_DEPTH= TMPCLEANER_CONF=$cfg/marker.conf TMPCLEANER_METRICS=$cfg/marker-without.prom \
 	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-default.err" || status_without=$?
 marked_without=$(LC_ALL=C gawk '$1 == "tmpcleaner_marked_directories" { print $2; exit }' "$cfg/marker-without.prom" 2>/dev/null || :)
 case "$marked_with" in ''|*[!0-9]*) marked_with=-1 ;; esac
@@ -23082,7 +23080,7 @@ old "$dir/job/d5/a/b/.tmpcleaner-keep" "$dir/job/d5/a/b/old" "$dir/job/d5/a/b" "
 	"$dir/job/d7/a/b/c/d/.tmpcleaner-keep" "$dir/job/d7/a/b/c/d" "$dir/job/d7/a/b/c" "$dir/job/d7/a/b" "$dir/job/d7/a" "$dir/job/d7" \
 	"$dir/job"
 status=0
-shim env TMPCLEANER_MARKER_DEPTH=5 TMPCLEANER_CONF=$cfg/marker.conf \
+env TMPCLEANER_MARKER_DEPTH=5 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	grep -Fq "ignored .tmpcleaner-keep at unsupported depth: $dir/job/d5/a/b/.tmpcleaner-keep" "$cfg/marker.err" ||
@@ -23133,7 +23131,7 @@ touch "$dir/kept/.tmpcleaner-keep" "$dir/kept/old"
 old "$dir/kept/.tmpcleaner-keep" "$dir/kept/old" "$dir/kept"
 printf 'd %s - - - amM:12h\nd %s/job - - - amM:12h\n' "$dir" "$dir" > "$cfg/marker.conf"
 status=0
-shim env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF=$cfg/marker.conf \
+env FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" --dry-run > /dev/null 2>"$cfg/marker-strict.err" || status=$?
 if [ "$status" -ne 0 ] ||
 	! grep -Fxq "tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: $dir/job/deep/.tmpcleaner-keep" "$cfg/marker-strict.err" ||
@@ -23143,7 +23141,7 @@ if [ "$status" -ne 0 ] ||
 	fail=1
 fi
 status=0
-shim env FIND_SHIM_FAIL=markers-warn-fail FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
+env FIND_SHIM_FAIL=markers-warn-fail FIND_SHIM_ROOT="$dir" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
 	TMPCLEANER_METRICS=$cfg/marker-strict.prom TMPCLEANER_CONF=$cfg/marker.conf \
 	sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-strict.err" || status=$?
 if [ "$status" -ne 0 ] ||
@@ -23156,7 +23154,7 @@ mkdir -p "$dir/job/deep"
 touch "$dir/job/deep/old"
 old "$dir/job/deep/old" "$dir/job/deep"
 status=0
-shim env FIND_SHIM_FAIL=markers-partial FIND_SHIM_ROOT="$dir" FIND_SHIM_PARTIAL_MARKER="$dir/kept" \
+env FIND_SHIM_FAIL=markers-partial FIND_SHIM_ROOT="$dir" FIND_SHIM_PARTIAL_MARKER="$dir/kept" \
 	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_METRICS=$cfg/marker-strict.prom \
 	TMPCLEANER_CONF=$cfg/marker.conf sh "$here/tmpcleaner" > /dev/null 2>"$cfg/marker-strict.err" || status=$?
 if [ "$status" -ne 1 ] ||
@@ -25225,7 +25223,7 @@ for writefail in destination timestamp; do
 	[ "$writefail" != timestamp ] || metric_target=$cfg/metrics.prom
 	for cleanfail in '' CAT_SHIM_FAIL=1; do
 		status=0
-		mfail_log=$(shim env "${cleanfail:-CAT_SHIM_FAIL=}" "DATE_SHIM_FAIL=$([ "$writefail" != timestamp ] || printf 1)" \
+		mfail_log=$(env "${cleanfail:-CAT_SHIM_FAIL=}" "DATE_SHIM_FAIL=$([ "$writefail" != timestamp ] || printf 1)" \
 			FIND_SHIM_ROOT="$dir2" TMPCLEANER_METRICS=$metric_target TMPCLEANER_CONF=$conf2 sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
 		expected_status=0
 		[ -z "$cleanfail" ] || expected_status=1
