@@ -32,24 +32,41 @@ expect() {
 }
 
 sh -n "$here/tmpcleaner" || { echo "FAIL: tmpcleaner does not parse" >&2; fail=1; }
-expect 0 'Usage: tmpcleaner' --help
-expect 0 'Cleanup filters' --help
-expect 0 'Cleanup options' --help
-expect 0 '(exit 1, or 2 with --check/--check0)' --help
-expect 0 "owned by that process's" --help
-expect 0 '--check-config   Validate the configuration' --help
-expect 0 '--print-missing-exclusions=new|pacnew' --help
-expect 0 '--drop-in=[NAME=]FILE' --help
-expect 0 '--env-file=FILE' --help
-expect 0 'EnvironmentFile=' --help
-expect 0 '--print-expired-markers0' --help
-expect 0 'TMPCLEANER_CONF_D' --help
-expect 0 '--status         Report the systemd-tmpfiles version' --help
-expect 0 '--json (a single JSON status record on stdout)' --help
-expect 0 '--require-ready' --help
-expect 0 '--max-run-age=DURATION' --help
-expect 0 '--summary-only           Omit per-path preview lines' --help
-expect 0 'summary for the same preview' --help
+# Start --help once and check every wanted string and the layout in that one output.
+want_arg=--help
+run
+help_rc=$?
+mv -- "$home/out" "$home/help"
+help_fail=0
+while IFS= read -r want_text; do
+	if [ "$help_rc" -ne 0 ] || ! grep -qF -- "$want_text" "$home/help"; then
+		echo "FAIL: tmpcleaner --help (): rc $help_rc, want 0 and '$want_text'" >&2
+		help_fail=1
+	fi
+done <<'EOF'
+Usage: tmpcleaner
+Cleanup filters
+Cleanup options
+(exit 1, or 2 with --check/--check0)
+owned by that process's
+--check-config   Validate the configuration
+--print-missing-exclusions=new|pacnew
+--drop-in=[NAME=]FILE
+--env-file=FILE
+EnvironmentFile=
+--print-expired-markers0
+TMPCLEANER_CONF_D
+--status         Report the systemd-tmpfiles version
+--json (a single JSON status record on stdout)
+--require-ready
+--max-run-age=DURATION
+--summary-only           Omit per-path preview lines
+summary for the same preview
+EOF
+if [ "$help_fail" -ne 0 ]; then
+	sed 's/^/  /' "$home/help" >&2
+	fail=1
+fi
 if ! LC_ALL=C gawk '
 	/^$/ { section = ""; next }
 	/^Cleanup filters/ { section = "filters"; if ($0 ~ /(^|[[:space:]])--prefix([=[:space:]]|$)/) bad = 1; next }
@@ -71,7 +88,7 @@ if ! LC_ALL=C gawk '
 	END {
 		exit !(has_exclude_prefix && has_exclude_from0 && has_prefix && has_summary_only && !bad)
 	}
-' "$home/out"; then
+' "$home/help"; then
 	echo "FAIL: tmpcleaner --help misclassified --prefix or --exclude-* options" >&2
 	fail=1
 fi

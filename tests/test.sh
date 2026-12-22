@@ -128,7 +128,7 @@ for pkg_case in exclude-in-options exclude-moved-to-options exclude-from0-missin
 		exit 1
 	fi
 done
-# The help selector passes on the real help text and starts tmpcleaner only for --help.
+# The help selector passes on the real help text and starts tmpcleaner exactly once, for --help.
 if ! {
 	sed -n 1p "$here/tmpcleaner" &&
 		printf '%s\n' 'echo "${1-}" >> "${0%/*}/starts"' &&
@@ -139,10 +139,10 @@ if ! {
 fi
 rm -f -- "$pkg_check_dir/starts"
 if ! pkg_check_out=$(sh "$pkg_check_dir/tests/check-package.sh" help 2>&1) || [ "$pkg_check_out" != PASS ] ||
-	! [ -s "$pkg_check_dir/starts" ] || grep -qvx -- '--help' "$pkg_check_dir/starts"; then
+	[ "$(grep -c '' "$pkg_check_dir/starts" 2>/dev/null)" != 1 ] || grep -qvx -- '--help' "$pkg_check_dir/starts"; then
 	[ -z "$pkg_check_out" ] || printf '%s\n' "$pkg_check_out"
 	[ ! -f "$pkg_check_dir/starts" ] || sed 's/^/  start: /' "$pkg_check_dir/starts"
-	echo 'FAIL: package smoke check help selector must pass and start tmpcleaner only for --help'
+	echo 'FAIL: package smoke check help selector must pass and start tmpcleaner exactly once, for --help'
 	exit 1
 fi
 rm -rf "$pkg_check_dir"
