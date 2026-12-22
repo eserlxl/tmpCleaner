@@ -19,9 +19,7 @@ scope_outside=
 ctrl_top=
 marker_top=
 expiry_root=
-suggest_plain=
-suggest_awkward=
-suggest_kept=
+suggest_top=
 lowscratch=
 failscratch=
 preview_root=
@@ -32,7 +30,7 @@ tmpdir_link=
 walk_sibling=
 foreign_marker_top=
 # Ignore further signals first: one that arrives here would cut the cleanup short.
-trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$expiry_root" "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" "$foreign_marker_top" $tie_tops' EXIT
+trap 'trap "" HUP INT TERM; kill $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; chmod -R u+rwX -- ${dir:+"$dir"} ${cfg:+"$cfg"} 2>/dev/null || :; rm -rf "$dir" "$cfg" "$dir2" "$bindpoint" "$detachpoint" "$sockalias" "$shmdir" "$scope_outside" "$ctrl_top" "$marker_top" "$expiry_root" "$suggest_top" "$lowscratch" "$failscratch" "$preview_root" "$rt_dir" "$private_tmp_top" "$tmpdir_link" "$walk_sibling" "$foreign_marker_top" $tie_tops' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -6333,31 +6331,23 @@ if [ "$status" -ne 0 ] || [ -s "$cfg/owners.out" ] ||
 fi
 rm -rf "$dir/owners" "$dir/owners-real" "$dir/owners-alias" "$cfg/owners.conf" "$cfg/owners.map" \
 	"$cfg/owners-alias.conf" "$cfg/owners-alias.map" "$cfg/owners.out" "$cfg/owners.err"
-suggest_plain=$(mktemp -d /tmp/tmpcleaner-suggest-plain.XXXXXX)
-suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *%dir.XXXXXX')
-suggest_kept=$(mktemp -d /tmp/tmpcleaner-suggest-kept.XXXXXX)
+# The cleanup root is a fixture top of its own, so the previews and snapshots see
+# only these three directories and never the host's /tmp.
+suggest_top=$(mktemp -d /tmp/tmpcleaner-suggest.XXXXXX)
+suggest_plain=$suggest_top/plain
+suggest_awkward="$suggest_top/awkward *%dir"
+suggest_kept=$suggest_top/kept
+mkdir "$suggest_plain" "$suggest_awkward" "$suggest_kept"
 touch "$suggest_plain/a" "$suggest_plain/b" "$suggest_awkward/c" "$suggest_kept/fresh"
 old "$suggest_plain/a" "$suggest_plain/b" "$suggest_plain" "$suggest_awkward/c" "$suggest_awkward" "$suggest_kept"
-# These previews walk the real /tmp: a process that unpacks old-dated files there
-# during the preview makes tmpcleaner warn about unverifiable lines. Ignore only that.
-suggest_err() {
-	grep -v '^tmpcleaner: --suggest-exclusions skipped [0-9]* preview line(s) whose path could not be verified against the pre-preview snapshot$' "$cfg/suggest.err" || :
-}
-# Keep this ranking preview out of the host marker directory and the newline fixtures.
-printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\nx "%s"\n' "$dir" > "$cfg/suggest.conf"
+printf 'd %s - - - amM:12h\n' "$suggest_top" > "$cfg/suggest.conf"
 status=0
 suggest_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_awkward_escaped=$(printf '%s' "$suggest_awkward" | sed -e 's/[][*?\\]/\\&/g' -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
-# ENVIRON, not -v: -v would decode the backslashes the escaped rule must keep.
-suggest_filtered=$(printf '%s\n' "$suggest_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped K=$suggest_kept gawk '
-	BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"]; k = ENVIRON["K"] }
-	index($0, k) ||
-	$0 == "# 3 entries would be removed under " p || $0 == "x \"" p "\"" ||
-	$0 == "# 2 entries would be removed under " a || $0 == "x \"" ae "\"" { print }')
 suggest_expected=$(printf '# 3 entries would be removed under %s\nx "%s"\n# 2 entries would be removed under %s\nx "%s"' \
 	"$suggest_plain" "$suggest_plain" "$suggest_awkward" "$suggest_awkward_escaped")
-if [ "$status" -ne 0 ] || [ -n "$(suggest_err)" ] || [ -e "$cfg/suggest.prom" ] ||
-	[ "$suggest_filtered" != "$suggest_expected" ] ||
+if [ "$status" -ne 0 ] || [ -s "$cfg/suggest.err" ] || [ -e "$cfg/suggest.prom" ] ||
+	[ "$suggest_out" != "$suggest_expected" ] ||
 	[ ! -e "$suggest_plain/a" ] || [ ! -e "$suggest_plain/b" ] || [ ! -e "$suggest_awkward/c" ] || [ ! -e "$suggest_kept/fresh" ]; then
 	echo "FAIL: --suggest-exclusions should print candidate x rules in count order without deleting or writing metrics"
 	fail=1
@@ -6367,11 +6357,8 @@ printf '%s\0' "$suggest_plain" > "$cfg/suggest.from0"
 for suggest_filter in "--exclude-prefix=$suggest_plain" "--exclude-from0=$cfg/suggest.from0"; do
 	status=0
 	suggest_filter_out=$(TMPCLEANER_METRICS=$cfg/suggest.prom TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions "$suggest_filter" 2>"$cfg/suggest.err") || status=$?
-	suggest_filtered=$(printf '%s\n' "$suggest_filter_out" | P=$suggest_plain A=$suggest_awkward AE=$suggest_awkward_escaped gawk '
-		BEGIN { p = ENVIRON["P"]; a = ENVIRON["A"]; ae = ENVIRON["AE"] }
-		index($0, p) || $0 == "# 2 entries would be removed under " a || $0 == "x \"" ae "\"" { print }')
-	if [ "$status" -ne 0 ] || [ -n "$(suggest_err)" ] || [ -e "$cfg/suggest.prom" ] ||
-		[ "$suggest_filtered" != "$(printf '# 2 entries would be removed under %s\nx "%s"' "$suggest_awkward" "$suggest_awkward_escaped")" ] ||
+	if [ "$status" -ne 0 ] || [ -s "$cfg/suggest.err" ] || [ -e "$cfg/suggest.prom" ] ||
+		[ "$suggest_filter_out" != "$(printf '# 2 entries would be removed under %s\nx "%s"' "$suggest_awkward" "$suggest_awkward_escaped")" ] ||
 		[ ! -e "$suggest_plain/a" ] || [ ! -e "$suggest_plain/b" ] || [ ! -e "$suggest_awkward/c" ]; then
 		echo "FAIL: --suggest-exclusions $suggest_filter should suggest only the entries that filter leaves removable"
 		fail=1
@@ -6399,9 +6386,8 @@ for suggest_copy_case in winning shadowed boot-only; do
 	esac
 	status=0
 	suggest_copy_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-	if [ "$status" -ne 0 ] || [ "$(suggest_err)" != "$suggest_copy_expected" ] ||
-		printf '%s\n' "$suggest_copy_out" | grep -q '^tmpcleaner:' ||
-		! printf '%s\n' "$suggest_copy_out" | grep -Fxq "x \"$suggest_plain\""; then
+	if [ "$status" -ne 0 ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_copy_expected" ] ||
+		[ "$suggest_copy_out" != "$suggest_expected" ]; then
 		echo "FAIL: --suggest-exclusions should print exclusions and warn only for a winning aged C /tmp rule ($suggest_copy_case)"
 		fail=1
 	fi
@@ -6410,20 +6396,26 @@ mkdir -p "$cfg/suggest.conf.d"
 printf '%s\n' "$suggest_out" > "$cfg/suggest.conf.d/50-keep.conf"
 status=0
 suggest_dry=$(TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --dry-run 2>&1) || status=$?
-if { [ "$status" -ne 0 ] && [ "$status" -ne 73 ]; } ||
-	printf '%s\n' "$suggest_dry" | grep -Fq "$suggest_plain" ||
-	printf '%s\n' "$suggest_dry" | grep -Fq "$suggest_awkward" ||
+# Besides the summary, the backend may only announce the old directory that its
+# fresh file keeps and restoring the root's times; neither depends on the drop-in.
+suggest_dry_rest=$(printf '%s\n' "$suggest_dry" | T=$suggest_top K=$suggest_kept gawk '
+	$0 != "Would remove directory \"" ENVIRON["K"] "\"" &&
+	index($0, "Would restore access and modification time on \"" ENVIRON["T"] "\": ") != 1')
+if [ "$status" -ne 0 ] ||
+	[ "$suggest_dry_rest" != 'tmpcleaner: would remove 0 files and 0 directories (about 0 bytes)' ] ||
 	[ ! -e "$suggest_plain/a" ] || [ ! -e "$suggest_plain/b" ] || [ ! -e "$suggest_awkward/c" ]; then
 	echo "FAIL: suggested exclusions written to a drop-in should make --dry-run remove nothing under those entries"
 	fail=1
 fi
+# The remaining runs check the suggestions without the drop-in again.
+rm -rf "$cfg/suggest.conf.d"
 printf 'q /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_aged_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
 suggest_warn_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: q /tmp 1777 root root 10d' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_aged_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_warn_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_aged_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_warn_expected" ]; then
 	echo "FAIL: --suggest-exclusions should warn on stderr when --cat-config ages /tmp and keep stdout clean"
 	fail=1
 fi
@@ -6433,7 +6425,7 @@ suggest_ctrl_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.co
 suggest_ctrl_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: q?/tmp 1777 root root 10d ?[2J' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_ctrl_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_ctrl_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_ctrl_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_ctrl_expected" ]; then
 	echo "FAIL: --suggest-exclusions should mask control bytes in the quoted aged /tmp rule"
 	fail=1
 fi
@@ -6444,7 +6436,7 @@ suggest_age_ctrl_expected=$(printf '%s\n%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d?[31m, kept paths included: q /tmp 1777 root root "10d?[31m"' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 5d??[31m?, kept paths included: e /tmp - - - "5d??[31m?"' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_age_ctrl_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_age_ctrl_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_age_ctrl_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_age_ctrl_expected" ]; then
 	echo 'FAIL: --suggest-exclusions should mask control bytes in both the age and rule fields of /tmp age warnings'
 	fail=1
 fi
@@ -6454,14 +6446,14 @@ suggest_bigq_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.co
 suggest_bigq_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: Q /tmp 1777 root root 10d' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigq_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_bigq_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_bigq_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_bigq_expected" ]; then
 	echo "FAIL: --suggest-exclusions should warn on stderr when --cat-config uses aged Q for /tmp"
 	fail=1
 fi
 printf 'Q /tmp 1777 root root -\nQ /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_bigq_shadowed=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigq_shadowed" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_bigq_shadowed" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when an unaged Q /tmp line precedes an aged one"
 	fail=1
 fi
@@ -6471,21 +6463,21 @@ suggest_bigd_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.co
 suggest_bigd_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: D /tmp 1777 root root 10d' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigd_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_bigd_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_bigd_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_bigd_expected" ]; then
 	echo "FAIL: --suggest-exclusions should warn on stderr when --cat-config uses aged D for /tmp"
 	fail=1
 fi
 printf 'D /tmp 1777 root root -\nq /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_bigd_shadowed=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_bigd_shadowed" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_bigd_shadowed" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when an unaged D /tmp line precedes an aged rule"
 	fail=1
 fi
 printf 'q /tmp 1777 root root -\n' > "$cfg/suggest.cat"
 status=0
 suggest_unaged_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unaged_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_unaged_out" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when the /tmp rule in --cat-config has age -"
 	fail=1
 fi
@@ -6494,7 +6486,7 @@ for suggest_inf_age in infinity mM:infinity '~mM:infinity' '"mM: infinity"'; do
 	printf 'q /tmp 1777 root root %s\nq /tmp 1777 root root 10d\n' "$suggest_inf_age" > "$cfg/suggest.cat"
 	status=0
 	suggest_inf_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_inf_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+	if [ "$status" -ne 0 ] || [ "$suggest_inf_out" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 		echo "FAIL: --suggest-exclusions should not warn when the /tmp rule in --cat-config has age $suggest_inf_age"
 		fail=1
 	fi
@@ -6502,14 +6494,14 @@ done
 printf 'q /tmp 1777 root root -\nq /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_shadowed_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_shadowed_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_shadowed_out" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when an unaged /tmp line precedes an aged one"
 	fail=1
 fi
 printf 'q! /tmp 1777 root root -\nq /tmp 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_boot_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_boot_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_warn_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_boot_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_warn_expected" ]; then
 	echo "FAIL: --suggest-exclusions should skip boot-only (!) rules when checking /tmp age"
 	fail=1
 fi
@@ -6519,14 +6511,14 @@ suggest_e_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf 
 suggest_e_warn_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: e /tmp - - - 10d' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_e_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_e_warn_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_e_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_e_warn_expected" ]; then
 	echo "FAIL: --suggest-exclusions should warn about an aged winning e rule after an unaged ownership rule"
 	fail=1
 fi
 printf 'e /tmp - - - -\ne /tmp - - - 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_unaged_e_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unaged_e_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_unaged_e_out" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when an unaged e line precedes an aged e line"
 	fail=1
 fi
@@ -6539,7 +6531,7 @@ for dist_unset in '' '-' '"-"' "'-'" '""' '\x2d' '\x2D' '\055' '\u002d' '\U00000
 	fi
 	status=0
 	suggest_unset_out=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_unset_out" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+	if [ "$status" -ne 0 ] || [ "$suggest_unset_out" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 		echo "FAIL: --suggest-exclusions should not warn when the winning distribution rules have unset age (${dist_unset:-omitted})"
 		fail=1
 	fi
@@ -6547,7 +6539,7 @@ done
 printf 'q "/tmp" 1777 root root -\r\n' > "$cfg/suggest.cat"
 status=0
 suggest_crlf_unaged=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_unaged" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_crlf_unaged" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo "FAIL: --suggest-exclusions should not warn when a CRLF /tmp rule in --cat-config has age -"
 	fail=1
 fi
@@ -6557,7 +6549,7 @@ suggest_crlf_aged=$(CAT_SHIM_OUT=$cfg/suggest.cat TMPCLEANER_CONF=$cfg/suggest.c
 suggest_crlf_expected=$(printf '%s\n%s' \
 	'tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d, kept paths included: q "/tmp" 1777 root root 10d' \
 	'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_crlf_aged" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_crlf_expected" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_crlf_aged" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_crlf_expected" ]; then
 	echo "FAIL: --suggest-exclusions should strip CRLF when warning on a quoted /tmp age rule"
 	fail=1
 fi
@@ -6568,7 +6560,7 @@ for suggest_quoted_rule in 'q /tmp 1777 root root "10d 12h"' "e /tmp - - - '10d 
 	suggest_quoted_expected=$(printf '%s\n%s' \
 		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d 12h, kept paths included: $suggest_quoted_rule" \
 		'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_quoted_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_quoted_expected" ]; then
+	if [ "$status" -ne 0 ] || [ "$suggest_quoted_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_quoted_expected" ]; then
 		echo "FAIL: --suggest-exclusions should print the full decoded age for quoted multi-token /tmp durations ($suggest_quoted_rule)"
 		fail=1
 	fi
@@ -6581,14 +6573,14 @@ for suggest_alias in '%T' '//tmp'; do
 		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 10d 12h, kept paths included: q $suggest_alias 1777 root root \"10d 12h\"" \
 		"tmpcleaner: systemd-tmpfiles-clean.timer still removes /tmp entries older than 5d, kept paths included: e $suggest_alias/ - - - 5d" \
 		'tmpcleaner: /tmp is not long-term storage; keep anything that must outlive this age outside /tmp')
-	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_alias_out" | grep -Fq 'systemd-tmpfiles-clean' || [ "$(suggest_err)" != "$suggest_alias_expected" ]; then
+	if [ "$status" -ne 0 ] || [ "$suggest_alias_out" != "$suggest_expected" ] || [ "$(cat "$cfg/suggest.err")" != "$suggest_alias_expected" ]; then
 		echo "FAIL: --suggest-exclusions should warn for winning $suggest_alias /tmp age rules"
 		fail=1
 	fi
 	printf 'q %s 1777 root root -\nq /tmp 1777 root root 10d\ne /tmp - - - -\ne %s - - - 10d\n' "$suggest_alias" "$suggest_alias" > "$cfg/suggest.cat"
 	status=0
 	suggest_alias_shadow=$(env -u TMPDIR -u TEMP -u TMP CAT_SHIM_OUT="$cfg/suggest.cat" TMPCLEANER_CONF="$cfg/suggest.conf" sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-	if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_alias_shadow" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+	if [ "$status" -ne 0 ] || [ "$suggest_alias_shadow" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 		echo "FAIL: --suggest-exclusions should respect shadowing between /tmp and $suggest_alias rules"
 		fail=1
 	fi
@@ -6596,14 +6588,12 @@ done
 printf 'q %%T 1777 root root 10d\n' > "$cfg/suggest.cat"
 status=0
 suggest_outside_t=$(env -u TMPDIR -u TMP TEMP=/ CAT_SHIM_OUT="$cfg/suggest.cat" TMPCLEANER_CONF="$cfg/suggest.conf" sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/suggest.err") || status=$?
-if [ "$status" -ne 0 ] || printf '%s\n' "$suggest_outside_t" | grep -Fq 'systemd-tmpfiles-clean' || [ -n "$(suggest_err)" ]; then
+if [ "$status" -ne 0 ] || [ "$suggest_outside_t" != "$suggest_expected" ] || [ -s "$cfg/suggest.err" ]; then
 	echo 'FAIL: --suggest-exclusions should not warn for %T when the temporary directory is outside /tmp'
 	fail=1
 fi
-rm -rf "$suggest_plain" "$suggest_awkward" "$suggest_kept" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
-suggest_plain=
-suggest_awkward=
-suggest_kept=
+rm -rf "$suggest_top" "$cfg/suggest.conf" "$cfg/suggest.conf.d" "$cfg/suggest.cat" "$cfg/suggest.err" "$cfg/suggest.prom"
+suggest_top=
 [ "$fail" = 0 ] || exit 1
 
 # Source comments label each contributing file and the generated exclusions.
@@ -22874,12 +22864,17 @@ if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $dir/rulekeep/.dotkeep" ] ||
 	fail=1
 fi
 rm -rf "$dir/rulekeep/.hidden" "$dir/rulekeep/.dotkeep" "$cfg/rulekeep-dot.conf" "$cfg/rulekeep-dot.calls" "$cfg/rulekeep-dot.walks"
-suggest_awkward=$(mktemp -d '/tmp/tmpcleaner-suggest *"dir.XXXXXX')
+suggest_top=$(mktemp -d /tmp/tmpcleaner-suggest.XXXXXX)
+suggest_awkward="$suggest_top/suggest *\"dir"
+mkdir "$suggest_awkward"
 touch "$suggest_awkward/old"
 old "$suggest_awkward/old" "$suggest_awkward"
-printf 'd /tmp - - - amM:12h\nx /tmp/.tmpcleaner-keep\n' > "$cfg/rulekeep-suggest.conf"
-suggest_rule=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --suggest-exclusions |
-	A=$suggest_awkward LC_ALL=C gawk '$0 == "# 2 entries would be removed under " ENVIRON["A"] { if (getline > 0) print; exit }')
+printf 'd %s - - - amM:12h\n' "$suggest_top" > "$cfg/rulekeep-suggest.conf"
+suggest_rule_status=0
+suggest_out=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --suggest-exclusions 2>"$cfg/check.err") || suggest_rule_status=$?
+[ "$suggest_rule_status" -eq 0 ] && [ ! -s "$cfg/check.err" ] || suggest_out=
+suggest_rule=$(printf '%s\n' "$suggest_out" |
+	A=$suggest_awkward LC_ALL=C gawk 'NR == 1 && $0 == "# 2 entries would be removed under " ENVIRON["A"] { getline; rule = $0 } END { if (NR == 2) print rule }')
 printf '%s\n' "$suggest_rule" >> "$cfg/rulekeep-suggest.conf"
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/rulekeep-suggest.conf sh "$here/tmpcleaner" --check "$suggest_awkward/old" 2>"$cfg/check.err") || status=$?
@@ -23029,8 +23024,8 @@ for spec_case in temp-dir/old temp-xonly "boot-$spec_boot_id-svc/old" "bootx-$sp
 		fail=1
 	fi
 done
-rm -rf "$dir/rulekeep" "$suggest_awkward" "$cfg/rulekeep-suggest.conf" "$cfg/rulekeep-spec.conf" "$spec_pkg_root"
-suggest_awkward=
+rm -rf "$dir/rulekeep" "$suggest_top" "$cfg/rulekeep-suggest.conf" "$cfg/rulekeep-spec.conf" "$spec_pkg_root"
+suggest_top=
 status=0
 env FIND_SHIM_ROOT2="$marker_top" FIND_SHIM_FAIL=markers-unreadable TMPCLEANER_CONF=$cfg/marker.conf \
 	TMPCLEANER_METRICS=$cfg/marker-with.prom sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
