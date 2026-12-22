@@ -326,28 +326,37 @@ if [ -n "\${STAT_SHIM_FOREIGN_DIR:-}" ]; then
 fi
 exec "$(command -v stat)" "\$@"
 SHIM
+# The /proc scan stands alone so that the namespace fixtures, which leave the
+# other shims behind, can still put it first on PATH as find. Any other walk
+# runs the real find.
+cat > "$cfg/proc-find" <<SHIM
+#!/bin/sh
+[ "\${1:-}" = /proc ] || exec "$(command -v find)" "\$@"
+[ -z "\${FIND_SHIM_PROC_LOG:-}" ] || printf '%s\n' /proc >> "\$FIND_SHIM_PROC_LOG"
+# Scan the test shell and its descendants, including nested socket holders.
+# Unrelated host processes may deny inspection even on an otherwise idle host.
+proc_tree() {
+	printf '%s|' "\$1"
+	children=
+	read -r children 2>/dev/null < "/proc/\$1/task/\$1/children" || :
+	for child in \$children; do proc_tree "\$child"; done
+}
+shift
+groups=\$(proc_tree "\$FIND_SHIM_TEST_PID")
+# FIND_SHIM_PROC_TREE names a file that records each scanned process tree.
+[ -z "\${FIND_SHIM_PROC_TREE:-}" ] || printf '%s\n' "\${groups%|}" >> "\$FIND_SHIM_PROC_TREE"
+set -- -regex '/proc/[0-9]+' ! -regex "/proc/(\${groups%|})" -prune -o "\$@"
+if [ -n "\${FIND_SHIM_DENIED_DIR:-}" ]; then
+	"$(command -v find)" /proc -nowarn -regextype posix-extended -path "\$FIND_SHIM_DENIED_DIR" -prune -o "\$@"
+	printf "find: '%s': Permission denied\n" "\$FIND_SHIM_DENIED_DIR" >&2
+	exit 1
+fi
+exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
+SHIM
+chmod +x "$cfg/proc-find"
 cat > "$shimdir/find" <<SHIM
 #!/bin/sh
-if [ "\$1" = /proc ]; then
-	[ -z "\${FIND_SHIM_PROC_LOG:-}" ] || printf '%s\n' /proc >> "\$FIND_SHIM_PROC_LOG"
-	# Scan the test shell and its descendants, including nested socket holders.
-	# Unrelated host processes may deny inspection even on an otherwise idle host.
-	proc_tree() {
-		printf '%s|' "\$1"
-		children=
-		read -r children 2>/dev/null < "/proc/\$1/task/\$1/children" || :
-		for child in \$children; do proc_tree "\$child"; done
-	}
-	shift
-	groups=\$(proc_tree "\$FIND_SHIM_TEST_PID")
-	set -- -regex '/proc/[0-9]+' ! -regex "/proc/(\${groups%|})" -prune -o "\$@"
-	if [ -n "\${FIND_SHIM_DENIED_DIR:-}" ]; then
-		"$(command -v find)" /proc -nowarn -regextype posix-extended -path "\$FIND_SHIM_DENIED_DIR" -prune -o "\$@"
-		printf "find: '%s': Permission denied\n" "\$FIND_SHIM_DENIED_DIR" >&2
-		exit 1
-	fi
-	exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
-fi
+[ "\$1" != /proc ] || exec "$cfg/proc-find" "\$@"
 case "\${FIND_SHIM_FAIL:-}:\$*" in
 	snapshot-*-partial:*"-samefile"*)
 		# The backend marker separates the walks even when both use the same find arguments.
@@ -1078,6 +1087,16 @@ printf 'X %s/distro-* - - - amM:12h\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/
 export DF_SHIM_OUT="$dfout" CAT_SHIM_OUT="$catout" FIND_SHIM_ROOT="$dir" FIND_SHIM_TEST_PID=$$
 PATH=$shimdir:$PATH
 export PATH
+# Print PATH without the shim directory, wherever it sits, for the namespace
+# fixtures whose private /tmp hides the shims.
+shimless_path() {
+	set -- ":$PATH:"
+	while case "$1" in *":$shimdir:"*) ;; *) false ;; esac; do
+		set -- "${1%%":$shimdir:"*}:${1#*":$shimdir:"}"
+	done
+	set -- "${1#:}"
+	printf '%s\n' "${1%:}"
+}
 setdf() { printf '%s\n' "$1" > "$dfout"; DF_SHIM_STATUS=${2:-0}; export DF_SHIM_STATUS; }
 # Read the backend version once. A check that needs a newer systemd-tmpfiles
 # runs only when backend_at_least VERSION NAME succeeds; otherwise it prints a
@@ -2252,16 +2271,28 @@ fi
 # Listing an idle directory on strictatime must leave it old for the next run.
 if unshare -rm true 2>/dev/null; then
 	status=0
-	# Keep the script accessible even when the new /tmp hides the checkout.
+	# Keep the scripts accessible even when the new /tmp hides the checkout.
+	# The shims stay behind, but the staged find still scans only this fixture's
+	# process tree: a host process that exits mid-scan must not fail the run.
 	# shellcheck disable=SC2016 # the fixture runs inside the private namespace
 	unshare -rm sh -ec '
-		exec 3< "$1"
+		exec 3< "$1" 4< "$2"
 		mount -t tmpfs -o strictatime tmpfs /tmp || exit 77
 		work=$(mktemp -d /tmp/dir-atime.XXXXXX)
-		export TMPDIR=$work TMPCLEANER_CONF=$work/conf PATH=${PATH#*:}
+		export TMPDIR=$work TMPCLEANER_CONF=$work/conf PATH=$work/proc-bin:$3 \
+			FIND_SHIM_TEST_PID=$$ FIND_SHIM_PROC_TREE=$work/proc-tree
+		# Name the failed step and show what tmpcleaner printed last.
+		step_failed() {
+			printf "  strictatime: %s\n" "$1"
+			sed "s/^/  strictatime: stderr: /" "$work/err" 2>/dev/null || :
+			exit 1
+		}
 		root="/tmp/age policy"
 		idle=$root/idle
-		mkdir -p "$idle" "$root/recent" "$work/bin" "$work/conf.d"
+		mkdir -p "$idle" "$root/recent" "$work/bin" "$work/conf.d" "$work/proc-bin"
+		cat <&4 > "$work/proc-bin/find"
+		exec 4<&-
+		chmod +x "$work/proc-bin/find"
 		: > "$TMPCLEANER_CONF"
 		printf "#!/bin/sh\nexit 1\n" > "$work/bin/unshare"
 		chmod +x "$work/bin/unshare"
@@ -2272,35 +2303,53 @@ if unshare -rm true 2>/dev/null; then
 			rc=0
 			PATH=$work/bin:$PATH sh /proc/self/fd/3 --check "$idle" > /dev/null 2> "$work/err" || rc=$?
 			[ "$rc" = 2 ] && grep -Fq "cannot preserve directory access time" "$work/err" &&
-				[ "$(stat -c %x "$idle")" = "$before" ] || exit 1
+				[ "$(stat -c %x "$idle")" = "$before" ] ||
+				step_failed "--check with age $age and no unshare exited $rc; expected 2, a refusal and an unchanged access time"
 			for mode in --print-rules --dry-run; do
 				rc=0
 				sh /proc/self/fd/3 "$mode" > /dev/null 2> "$work/err" || rc=$?
-				[ "$(stat -c %x "$idle")" = "$before" ]
+				[ "$(stat -c %x "$idle")" = "$before" ] ||
+					step_failed "$mode with age $age (exit $rc) changed the access time"
 				if [ "$rc" != 0 ]; then
-					[ "$rc" = 1 ] && grep -Fq "cannot preserve directory access time" "$work/err" || exit 1
+					[ "$rc" = 1 ] && grep -Fq "cannot preserve directory access time" "$work/err" ||
+						step_failed "$mode with age $age exited $rc without an access-time refusal"
 				fi
 			done
 		done
 		rc=0
 		sh /proc/self/fd/3 > /dev/null 2> "$work/err" || rc=$?
 		if [ "$rc" = 0 ]; then
-			[ ! -e "$idle" ]
+			[ ! -e "$idle" ] || step_failed "the cleanup run exited 0 but kept the idle directory"
 		else
 			[ "$rc" = 1 ] && grep -Fq "cannot preserve directory access time" "$work/err" &&
-				[ "$(stat -c %x "$idle")" = "$before" ] || exit 1
+				[ "$(stat -c %x "$idle")" = "$before" ] ||
+				step_failed "the cleanup run exited $rc; expected 0, or 1 with a refusal and an unchanged access time"
 		fi
 		# A nodiratime mount supports the policy even without unshare.
 		mount -o remount,bind,nodiratime /tmp /tmp
 		PATH=$work/bin:$PATH
 		printf "D /tmp/other - - - 1h\n" > "$TMPCLEANER_CONF"
-		TMPCLEANER_AGE=8h sh /proc/self/fd/3 --print-rules > "$work/rules" 2> "$work/err"
-		grep -Fxq "D /tmp/other - - - 8h" "$work/rules"
+		rc=0
+		TMPCLEANER_AGE=8h sh /proc/self/fd/3 --print-rules > "$work/rules" 2> "$work/err" || rc=$?
+		[ "$rc" = 0 ] || step_failed "--print-rules on nodiratime exited $rc"
+		grep -Fxq "D /tmp/other - - - 8h" "$work/rules" ||
+			step_failed "--print-rules on nodiratime did not apply TMPCLEANER_AGE=8h"
 		mkdir -p "$idle"
 		touch -a -d "13 hours ago" "$idle"
-		sh /proc/self/fd/3 > /dev/null 2> "$work/err"
-		[ ! -e "$idle" ] && [ -d "$root/recent" ]
-	' sh "$here/tmpcleaner" || status=$?
+		rc=0
+		sh /proc/self/fd/3 > /dev/null 2> "$work/err" || rc=$?
+		[ "$rc" = 0 ] || step_failed "the cleanup run on nodiratime exited $rc"
+		[ ! -e "$idle" ] && [ -d "$root/recent" ] ||
+			step_failed "the cleanup run on nodiratime must remove only the idle directory"
+		# Every /proc scan stayed inside this shell and its descendants.
+		[ -s "$FIND_SHIM_PROC_TREE" ] || step_failed "no run scanned /proc through the staged find"
+		while IFS= read -r tree; do
+			case "$tree" in
+				"$$" | "$$|"*) ;;
+				*) step_failed "a /proc scan was not rooted at the fixture shell $$: $tree" ;;
+			esac
+		done < "$FIND_SHIM_PROC_TREE"
+	' sh "$here/tmpcleaner" "$cfg/proc-find" "$(shimless_path)" || status=$?
 	case "$status" in
 		0) ;;
 		77) echo 'SKIP: strictatime directory aging (tmpfs mount over /tmp is not permitted)' ;;
@@ -2876,18 +2925,46 @@ rm -rf "$atime_root" "$cfg/atime-bin" "$cfg/atime-nested-bin" "$cfg/atime-state"
 # With TMPDIR elsewhere (as the service sets it) a full /tmp still gets cleaned.
 if [ "$bind_running" = 1 ]; then
 	status=0
-	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
-	# The script is copied first: the new tmpfs hides it when the tree lies in /tmp (a makepkg build dir).
-	TMPDIR=$bindpoint PATH=${PATH#*:} unshare -rm sh -c '
+	# shellcheck disable=SC2016 # $1 and $2 are expanded by the inner sh
+	# The scripts are copied first: the new tmpfs hides them when the tree lies in /tmp (a makepkg build dir).
+	# The shims stay behind, but the staged find still scans only this fixture's
+	# process tree. It runs from the new /tmp, which permits exec where TMPDIR may not.
+	TMPDIR=$bindpoint PATH=$(shimless_path) unshare -rm sh -c '
+		cp "$2" "$TMPDIR/proc-find" || exit 1
 		cp "$1" "$TMPDIR/tmpcleaner" && set -- "$TMPDIR/tmpcleaner"
 		mount -t tmpfs -o size=64k,nr_inodes=16 tmpfs /tmp || exit 97
+		mkdir /tmp/bin && cp "$TMPDIR/proc-find" /tmp/bin/find || exit 1
+		export PATH="/tmp/bin:$PATH" FIND_SHIM_TEST_PID=$$ FIND_SHIM_PROC_TREE=$TMPDIR/full.proc
 		touch /tmp/stale
 		touch -d "13 hours ago" /tmp/stale
 		i=0
 		while touch "/tmp/f$i" 2>/dev/null; do i=$((i + 1)); done
 		printf "d /tmp - - - amM:6h\n" > "$TMPDIR/full.conf"
-		TMPCLEANER_CONF=$TMPDIR/full.conf sh "$1" 2>/dev/null && [ ! -e /tmp/stale ]
-	' sh "$here/tmpcleaner" || status=$?
+		rc=0
+		TMPCLEANER_CONF=$TMPDIR/full.conf sh "$1" 2>"$TMPDIR/full.err" || rc=$?
+		step=
+		if [ "$rc" -ne 0 ]; then
+			step="the cleanup run exited $rc"
+		elif [ -e /tmp/stale ]; then
+			step="the cleanup run kept /tmp/stale"
+		elif [ ! -s "$TMPDIR/full.proc" ]; then
+			step="no run scanned /proc through the staged find"
+		else
+			while IFS= read -r tree; do
+				case "$tree" in
+					"$$" | "$$|"*) ;;
+					*) step="a /proc scan was not rooted at the fixture shell $$: $tree"; break ;;
+				esac
+			done < "$TMPDIR/full.proc"
+		fi
+		[ -z "$step" ] || {
+			# Name the failed step and show what tmpcleaner printed.
+			printf "  full /tmp, TMPDIR elsewhere: %s\n" "$step"
+			sed "s/^/  full \/tmp, TMPDIR elsewhere: stderr: /" "$TMPDIR/full.err"
+			exit 1
+		}
+	' sh "$here/tmpcleaner" "$cfg/proc-find" || status=$?
+	rm -f "$bindpoint/proc-find" "$bindpoint/full.err" "$bindpoint/full.proc"
 	if [ "$status" -eq 97 ]; then
 		echo "SKIP: full /tmp case (tmpfs mount over /tmp is not permitted)"
 	elif [ "$status" -ne 0 ]; then
@@ -2913,20 +2990,43 @@ chmod +x "$shimdir/sort"
 if [ "$bind_running" = 1 ]; then
 	status=0
 	shmdir=$(mktemp -d -p /dev/shm)
-	# Stage both scripts before the mount hides anything under /tmp.
+	# Stage the scripts before the mount hides anything under /tmp. The shims
+	# stay behind, but the staged find still scans only this fixture's process tree.
 	cp "$here/tmpcleaner" "$shimdir/sort" "$shmdir/"
+	cp "$cfg/proc-find" "$shmdir/find"
 	# shellcheck disable=SC2016 # $1 is expanded by the inner sh
-	(unset TMPDIR; PATH=${PATH#*:} unshare -rm sh -c '
+	(unset TMPDIR; PATH=$(shimless_path) unshare -rm sh -c '
+		export FIND_SHIM_TEST_PID=$$ FIND_SHIM_PROC_TREE=$1/full.proc
 		mount -t tmpfs -o size=64k,nr_inodes=128 tmpfs /tmp || exit 97
-		mkdir /tmp/bin && cp "$1/sort" /tmp/bin/ || exit 1
+		mkdir /tmp/bin && cp "$1/sort" "$1/find" /tmp/bin/ || exit 1
 		touch /tmp/stale
 		touch -d "13 hours ago" /tmp/stale
 		i=0
 		while touch "/tmp/f$i" 2>/dev/null; do i=$((i + 1)); done
 		printf "d /tmp - - - amM:6h\n" > "$1/full.conf"
+		rc=0
 		PATH=/tmp/bin:$PATH SORT_SHIM_ERRORS=$1/sort-errors TMPCLEANER_CONF=$1/full.conf \
-			sh "$1/tmpcleaner" 2>"$1/full.err" && [ ! -e /tmp/stale ] && [ ! -s "$1/sort-errors" ] || {
+			sh "$1/tmpcleaner" 2>"$1/full.err" || rc=$?
+		step=
+		if [ "$rc" -ne 0 ]; then
+			step="the cleanup run exited $rc"
+		elif [ -e /tmp/stale ]; then
+			step="the cleanup run kept /tmp/stale"
+		elif [ -s "$1/sort-errors" ]; then
+			step="a sort ran outside the /dev/shm scratch"
+		elif [ ! -s "$1/full.proc" ]; then
+			step="no run scanned /proc through the staged find"
+		else
+			while IFS= read -r tree; do
+				case "$tree" in
+					"$$" | "$$|"*) ;;
+					*) step="a /proc scan was not rooted at the fixture shell $$: $tree"; break ;;
+				esac
+			done < "$1/full.proc"
+		fi
+		[ -z "$step" ] || {
 			# Show why: this case once failed without a trace.
+			printf "  full /tmp: %s\n" "$step"
 			sed "s/^/  full \/tmp: /" "$1/full.err" "$1/sort-errors" 2>/dev/null
 			exit 1
 		}
