@@ -378,9 +378,9 @@ metrics-path-newline-guard	/.prom|*/.prom|*"$nl"*) return 1 ;;	metrics-path-disa
 env-value-nul-newline	if printf '%s\0' "$2" | LC_ALL=C grep -zEq "$3"; then	if printf '%s\n' "$2" | LC_ALL=C grep -Eq "$3"; then	FAIL: invalid scan age must stop before cleaning with the usual error status
 stat-error-prefixed-prog	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^stat: cannot statx? /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
 stat-error-non-statx	if (!sub(/^([^:]+\/)?stat: cannot statx? /, "", line)) return 0	if (!sub(/^([^:]+\/)?stat: cannot statx /, "", line)) return 0	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
-stat-error-double-quote	if (substr(line, 1, 1) == "\"") {	if (0) {	tmpcleaner: cannot scan processes in use; nothing was removed
-stat-error-colon-break	if (c == ":") break	if (0) break	tmpcleaner: cannot scan processes in use; nothing was removed
-stat-error-single-quote	if (c == "\047") {	if (0) {	tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-double-quote	if (substr(line, 1, 1) == "\"") {	if (0) {	fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-colon-break	if (c == ":") break	if (0) break	fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed
+stat-error-single-quote	if (c == "\047") {	if (0) {	fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed
 stat-error-escaped-squote	} else if (substr(line, i, 2) == "\\\047") {	} else if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (escaped-squote)
 stat-error-ansi-c-quote	} else if (substr(line, i, 2) == "$\047") {	} else if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
 stat-error-octal-decode	if (match(substr(line, i, 3), /^[0-3][0-7]{2}/)) {	if (0) {	FAIL: strict cleanup must tolerate a missing TMPDIR candidate (ansi-c-ctrl)
@@ -625,7 +625,7 @@ top-path-control-mask	if (ENVIRON["GROUP"] != "owner") shown = "under " masked(b
 top-owner-control-mask	else shown = "owned by " masked(substr(best, 2))	else shown = "owned by " substr(best, 2)	FAIL: --dry-run with TMPCLEANER_TOP_GROUP=owner must order tied owners in byte order before unknown owner, mask control bytes and ignore TMPCLEANER_TOP_DEPTH
 dot-root-prefix-precedence	parent = canonical_parent = resolved_leaf = ""	parent = canonical_parent = resolved_leaf = ""; if (path ~ /(^|\/)\.\.?($|\/)/) for (prefix in prefixes) if (under(lexical, prefix) || under(canonical, prefix)) return 0	FAIL: --check-config must refuse excluded dot-component roots before cleanup
 emit-config-eof-bare-cr	else if (text ~ /\015$/) printf "%s\015\n", text	else if (0) printf "%s\015\n", text	FAIL: raw CR before CRLF or at EOF must stop plain with masked refusal (eof-x-cr)
-emit-config-eof-newline	else printf "%s\n", text	else printf "%s", text	tmpcleaner: an exclusion rule failed to parse; nothing was removed
+emit-config-eof-newline	else printf "%s\n", text	else printf "%s", text	FAIL: --print-rules must parse a config whose last line has no newline
 emit-config-crlf-rt-guard	if (RT == "\n") sub(/\015$/, "")	sub(/\015$/, "")	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (eof-d-cr)
 emit-config-raw-passthrough	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record(raw, RT); next }	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record($0, RT); next }	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (x-double-cr)
 emit-config-embedded-cr-skip	action !~ /^[dD][-!=~^+$?]*$/ || $0 ~ /\015/ { emit_record(raw, RT); next }	action !~ /^[dD][-!=~^+$?]*$/ { emit_record(raw, RT); next }	FAIL: raw CR before CRLF or at EOF must stop age with masked refusal (d-space-double-cr)
@@ -697,6 +697,13 @@ selected() {
 	return 1
 }
 
+# Succeed when one line of the suite output both starts with "FAIL: " and holds
+# the expected text. The text on any other line proves nothing: a diagnostic
+# that tmpcleaner printed is not a check that failed on it.
+expected_fail_line() {
+	grep -aF -- "$expect" "$workdir/suite.out" | grep -aq '^FAIL: '
+}
+
 # Run the mutated suite and set suite_status. Once it has printed the expected
 # FAIL line, give it about two seconds to end by itself and then end it with
 # TERM, which still runs its cleanup trap. That line alone settles a non-zero
@@ -711,7 +718,7 @@ run_mutated_suite() {
 	suite_pid=$!
 	grace=10
 	while kill -0 "$suite_pid" 2>/dev/null; do
-		if grep -aF -- "$expect" "$workdir/suite.out" | grep -aq '^FAIL: '; then
+		if expected_fail_line; then
 			if [ "$grace" -eq 0 ]; then
 				kill -TERM "$suite_pid" 2>/dev/null || :
 				break
@@ -808,7 +815,7 @@ while IFS=$tab read -r name old new expect; do
 	if [ "$suite_status" -eq 0 ]; then
 		echo "SURVIVED $name: suite exited 0 (expected: $expect)"
 		survived=$((survived + 1))
-	elif grep -Fq -- "$expect" "$workdir/suite.out"; then
+	elif expected_fail_line; then
 		echo "KILLED $name: $expect"
 		killed=$((killed + 1))
 	else

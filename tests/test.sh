@@ -1276,6 +1276,13 @@ if command -v python3 >/dev/null; then
 import os, socket, subprocess, sys
 cleaner, root = sys.argv[1:]
 os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+def clean():
+    res = subprocess.run(["sh", cleaner], stderr=subprocess.PIPE)
+    sys.stderr.buffer.write(res.stderr)
+    sys.stderr.flush()
+    if res.returncode != 0:
+        lines = [line for line in res.stderr.decode(errors="replace").splitlines() if line] or ["(no diagnostic)"]
+        sys.exit(f"FAIL: relative listener fixture: tmpcleaner exited {res.returncode}: {lines[-1]}")
 # Keep an abstract socket open across both runs. Its table entry also starts with @.
 with socket.socket(socket.AF_UNIX) as abstract:
     abstract.bind(b"\0" + os.fsencode(root))
@@ -1288,7 +1295,7 @@ with socket.socket(socket.AF_UNIX) as abstract:
             listener.listen()
             os.chdir("/")
             os.utime(path, (1, 1))
-            subprocess.run(["sh", cleaner], check=True)
+            clean()
             with socket.socket(socket.AF_UNIX) as client:
                 try:
                     client.connect(path)
@@ -1296,7 +1303,7 @@ with socket.socket(socket.AF_UNIX) as abstract:
                     sys.exit(f"FAIL: cannot reach the relative listener at {path} after cleanup: {err}")
             if os.path.exists(root + "/old"):
                 sys.exit("FAIL: an old regular file beside the relative listener should be removed")
-        subprocess.run(["sh", cleaner], check=True)
+        clean()
         if os.path.exists(path):
             sys.exit(f"FAIL: the next run should remove the closed listener at {path}")
 PY
@@ -1315,12 +1322,19 @@ child = r"""
 import os, socket, subprocess, sys
 cleaner, root = sys.argv[1:]
 os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+def clean():
+    res = subprocess.run(["sh", cleaner], stderr=subprocess.PIPE)
+    sys.stderr.buffer.write(res.stderr)
+    sys.stderr.flush()
+    if res.returncode != 0:
+        lines = [line for line in res.stderr.decode(errors="replace").splitlines() if line] or ["(no diagnostic)"]
+        sys.exit(f"FAIL: fdinfo socket fixture: tmpcleaner exited {res.returncode}: {lines[-1]}")
 stale = root + "/stale"
 with socket.socket(socket.AF_UNIX) as sock:
     sock.bind(stale)
 os.utime(stale, (1, 1))
 with socket.socket(socket.AF_INET) as inet:
-    subprocess.run(["sh", cleaner], check=True)
+    clean()
     if not os.path.exists(stale):
         sys.exit("FAIL: an open AF_INET socket with no listed AF_UNIX socket should keep the stale socket")
     if os.path.exists(root + "/old"):
@@ -1328,7 +1342,7 @@ with socket.socket(socket.AF_INET) as inet:
     with socket.socket(socket.AF_UNIX) as listed:
         with open(f"/proc/self/fdinfo/{listed.fileno()}", "rb") as fdinfo:
             has_scm_fds = b"\nscm_fds:" in fdinfo.read()
-        subprocess.run(["sh", cleaner], check=True)
+        clean()
         if has_scm_fds:
             if os.path.exists(stale):
                 sys.exit("FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket")
@@ -1365,6 +1379,14 @@ PY
 import os, resource, socket, subprocess, sys
 cleaner, root = sys.argv[1:]
 os.environ["FIND_SHIM_TEST_PID"] = str(os.getpid())
+def clean(*args, stdout=None):
+    res = subprocess.run(["sh", cleaner, *args], stdout=stdout, stderr=subprocess.PIPE)
+    sys.stderr.buffer.write(res.stderr)
+    sys.stderr.flush()
+    if res.returncode != 0:
+        lines = [line for line in res.stderr.decode(errors="replace").splitlines() if line] or ["(no diagnostic)"]
+        sys.exit(f"FAIL: socket batch fixture: tmpcleaner exited {res.returncode}: {lines[-1]}")
+    return res
 soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 if soft != resource.RLIM_INFINITY and soft < 1100:
     if hard != resource.RLIM_INFINITY and hard < 1100:
@@ -1381,13 +1403,13 @@ try:
         sock.listen()
         os.utime(path, (1, 1))
     # The holder PID reaches a socket only through its batch's merged outcome.
-    records = subprocess.run(["sh", cleaner, "--print-holders0"], check=True, stdout=subprocess.PIPE).stdout.split(b"\0")
+    records = clean("--print-holders0", stdout=subprocess.PIPE).stdout.split(b"\0")
     holders = dict(zip(records[0::2], records[1::2]))
     pid = str(os.getpid()).encode()
     unheld = [path for path in paths if pid not in holders.get(os.fsencode(path), b"").split()]
     if unheld:
         sys.exit(f"FAIL: --print-holders0 should name PID {os.getpid()} for all {len(paths)} live sockets across verify() batches; {len(unheld)} lack it, such as {unheld[0]}")
-    subprocess.run(["sh", cleaner], check=True)
+    clean()
     removed = [path for path in paths if not os.path.exists(path)]
     if removed:
         sys.exit(f"FAIL: cleaning should keep all {len(paths)} live sockets across verify() batches; {len(removed)} removed, such as {removed[0]}")
@@ -1395,7 +1417,7 @@ finally:
     for sock in socks:
         sock.close()
 # Closed, the same aged sockets are removed, so the kept ones were not kept by age.
-subprocess.run(["sh", cleaner], check=True)
+clean()
 left = [path for path in paths if os.path.exists(path)]
 if left:
     sys.exit(f"FAIL: the next run should remove all {len(paths)} closed sockets; {len(left)} left, such as {left[0]}")
@@ -2993,7 +3015,11 @@ fi
 chmod 0700 "$noscratch_ro_probe"
 rmdir "$noscratch_ro_probe"
 rm -rf "$noscratch" "$cfg/noscratch.conf" "$cfg/noscratch.out" "$cfg/noscratch.err" "$cfg/partial"
-age_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules)
+# The test config ends without a newline, so its last rule must still parse.
+age_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules) || {
+	echo 'FAIL: --print-rules must parse a config whose last line has no newline'
+	fail=1
+}
 printf '%s\n' "$age_rules" | grep -Eq "^d $dir - - - amM:8h$" || {
 	echo "FAIL: age override should preserve age-by letters and set 8h"
 	fail=1
@@ -10059,6 +10085,7 @@ cat > "$gawk_mut/tmpcleaner" <<'MUTSRC'
 x_rule_paths rule '\n' "$2" > "$3" || return 1
 if (canonical_tmp != "/tmp")
 if (substr(line, 1, 1) == "\"") {
+if (c == ":") break
 MUTSRC
 cat > "$gawk_mut/tests/test.sh" <<'MUTTEST'
 #!/bin/sh
@@ -10083,8 +10110,15 @@ if [ "${TMPCLEANER_MUTATING:-0}" = 1 ]; then
 	fi
 	# Print an expected text that is not a FAIL line, then pass after the grace time.
 	if grep -Fxq 'if (0) {' tmpcleaner; then
-		echo 'tmpcleaner: cannot scan processes in use; nothing was removed'
+		echo 'fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed'
 		sleep 4
+	fi
+	# Fail with the expected text only on a line that is not a FAIL line, and a
+	# FAIL line that does not hold it.
+	if grep -Fxq 'if (0) break' tmpcleaner; then
+		echo 'FAIL: an unrelated check'
+		echo 'fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed'
+		exit 1
 	fi
 	exit 0
 fi
@@ -10109,18 +10143,23 @@ if [ "$status" -ne 0 ] || [ -e "$gawk_tools/called" ] || [ ! -s "$cfg/gawk-expli
 	fail=1
 fi
 # The driver ends a suite that goes on after its expected FAIL line, but lets one
-# that shows the expected text on any other line run to its own exit status.
+# that shows the expected text on any other line run to its own exit status. A
+# failing suite kills the mutant only when a FAIL line holds the expected text.
 status=0
 PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
-	sh "$gawk_mut/tests/test-mutations.sh" tmp-symlink-refusal stat-error-double-quote \
+	sh "$gawk_mut/tests/test-mutations.sh" tmp-symlink-refusal stat-error-double-quote stat-error-colon-break \
 	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
 if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] ||
 	[ -e "$gawk_mut/ran-on" ] || [ ! -e "$gawk_mut/cleaned" ] ||
 	[ -n "$(find "$gawk_mut" -maxdepth 1 -name 'tmp.*' -print -quit)" ] ||
 	! grep -Fxq 'KILLED tmp-symlink-refusal: FAIL: a symlinked /tmp must refuse' "$cfg/gawk-explicit.out" ||
-	! grep -Fxq 'SURVIVED stat-error-double-quote: suite exited 0 (expected: tmpcleaner: cannot scan processes in use; nothing was removed)' "$cfg/gawk-explicit.out" ||
-	! grep -Fxq 'summary: 1/2 killed, 1 survived, 0 errors' "$cfg/gawk-explicit.out"; then
+	! grep -Fxq 'SURVIVED stat-error-double-quote: suite exited 0 (expected: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed)' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'summary: 1/3 killed, 1 survived, 1 errors' "$cfg/gawk-explicit.out"; then
 	echo 'FAIL: tests/test-mutations.sh must end a suite through its cleanup trap soon after the expected FAIL line, and on no other text'
+	fail=1
+fi
+if ! grep -Fxq 'ERROR stat-error-colon-break: suite exited 1 without expected failure: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed' "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: tests/test-mutations.sh must report ERROR when the expected text of a failing suite is on no FAIL line'
 	fail=1
 fi
 rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$gawk_mut" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
