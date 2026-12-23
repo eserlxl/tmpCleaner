@@ -82,7 +82,54 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 
 ### Added
 
+- `--status` reports without root whether the installation works: the configuration, the use of `/tmp`, the timer, the service and its last run. The first line, `tmpcleaner version:`, names the copy that prints the report. See the [status report](docs/status-and-logs.md#status-report).
+- `--status --json` prints the report as one JSON record, with the version in the key `tmpcleaner_version`. See [JSON status records](docs/status-and-logs.md#json-status-records).
+- `--status --require-ready` exits 1 unless the configuration is valid, the timer is scheduled, the service is loaded and does not only rehearse, and nothing is warned about. `--status --max-run-age=1h` exits 1 if the last run failed or is older than an hour. Both suit monitoring; the [exit statuses](docs/cli-reference.md#exit-statuses) give the exact conditions.
+- `--status` warns about settings that make runs useless or less safe: ignored drop-ins, pending defaults, shadowed or changed units, a second copy of tmpcleaner, a read-only `/tmp`, metrics that cannot be written or kept, and unit settings such as `PrivateTmp=`, `User=`, `PrivatePIDs=`, `PrivateUsers=` or a `CapabilityBoundingSet=` without `CAP_SYS_PTRACE`. The table of [status warnings](docs/status-and-logs.md#status-warnings) gives a remedy for each.
+- `-V` and `--version` print the version.
+- `--check-config` checks the configuration, the drop-ins and the `TMPCLEANER_*` settings without root and without looking at processes. It exits 1 and names each rule that `systemd-tmpfiles` rejects, and warns when a cleanup rule still cleans a path that an `x` rule excludes. See [exclusion rules](docs/configuration.md#exclusion-rules).
+- `--check-config --review-defaults=new` or `=pacnew` checks the defaults that an upgrade left beside your configuration and names the `x` rules that they lack. `--print-missing-exclusions=new` or `=pacnew` prints those rules for a drop-in. See [merging new defaults](docs/configuration.md#merge-new-defaults-after-an-upgrade).
+- `--drop-in=[NAME=]FILE` tries a drop-in in previews and checks before you install it, and `TMPCLEANER_CONF_D` names another drop-in directory. See [previews and filters](docs/cli-reference.md#previews-and-cleanup-filters).
+- `--env-file=FILE` reads `TMPCLEANER_*` settings from the file that the service uses as `EnvironmentFile=`, so previews and checks by hand use the same settings. See [environment variables](docs/configuration.md#environment-variables).
+- `--dry-run --summary-only`, or `TMPCLEANER_PREVIEW=summary` for timer runs, leaves out the line for each path and keeps the warnings and totals. See [rehearsing timer runs](docs/configuration.md#rehearse-timer-runs).
+- `TMPCLEANER_TOP_DEPTH` groups the top-10 list of `--dry-run` and `TMPCLEANER_LIST=top` by deeper directories, and `TMPCLEANER_TOP_GROUP=owner` groups it by user. See [listing removed paths](docs/configuration.md#list-removed-paths).
+- `--check0 --with-reasons` adds the reason to each kept path, and `--check0 --require-kept` exits 0 only if every path is kept. See [check verdicts](docs/cli-reference.md#check-verdicts-and-reasons).
+- `TMPCLEANER_MARKER_DEPTH` lets a `.tmpcleaner-keep` marker keep a directory up to five levels below `/tmp` instead of two. `--print-expired-markers0` lists the markers that `TMPCLEANER_MARKER_AGE` has expired. See [deeper job directories](docs/configuration.md#mark-deeper-job-directories) and [expiring markers](docs/configuration.md#expire-abandoned-markers).
+- `TMPCLEANER_CLEANUP_TIMEOUT` stops a cleanup that hangs. The run then exits 124, or 137 if it had to be killed, and still writes its summary and metrics. See [bounding a cleanup](docs/configuration.md#bound-how-long-cleanup-runs).
+- `TMPCLEANER_SUMMARY=json` adds `pressure_active` and `partial_protection_walk` at the end of the record of a run. Previews, for which 1.4.0 wrote no record, now write one with `"tmpcleaner":"preview"`. See [completion records](docs/status-and-logs.md#json-completion-records) and [preview records](docs/status-and-logs.md#preview-records).
+- `TMPCLEANER_METRICS` adds the gauges `tmpcleaner_expired_markers` and `tmpcleaner_scan_duration_seconds`, and the counters `tmpcleaner_runs_total`, `tmpcleaner_failures_total`, `tmpcleaner_removed_files_total`, `tmpcleaner_removed_directories_total` and `tmpcleaner_removed_bytes_total`. See [Prometheus metrics](docs/status-and-logs.md#prometheus-metrics).
 - The manual page `tmpcleaner(8)` and the user guides are now installed, by the package and by `make install`, so `man tmpcleaner` and the guides in `share/doc/tmpcleaner` below the installation prefix can be read offline.
+
+### Changed
+
+- `--check` and `--check0` exit 2 when they cannot write the verdict. 1.4.0 exited 1, which means "kept". They also exit 2 for a path with a slash after a file, such as `/tmp/report/`, where 1.4.0 gave a verdict; `--check0` then prints no verdict for any path of its list.
+- `--print-removable0` prints nothing and exits 1 when it cannot read a directory that a rule cleans, which is common without root. 1.4.0 printed an incomplete list and exited 73. It now always warns that the list is advisory; 1.4.0 did so only for some ages.
+- `--suggest-exclusions` exits 1 when it cannot write its rules; 1.4.0 exited 0.
+- `--with-sources` needs systemd 255 or later; in 1.4.0 `--print-rules --with-sources` also worked with older versions. Previews and checks still need 256, and now say so instead of showing an error about an unknown option.
+- Some messages have new texts. Path errors of `--check0` start with `--check0`, not `--check`. The reason for a path from a list is `kept by an explicit --exclude-from0 entry`. When a directory walk was incomplete, the summary names the walk. Control characters appear as `?` in more messages, for example those about a wrong argument. `--print-rules` can show a wildcard `X` rule as an `x` rule and one `X` rule for each match.
+- `tmpcleaner_protected_paths` and `tmpcleaner_marked_directories` are `NaN`, not 0, when the rules were applied but the number is unknown. `tmpcleaner_partial_protection_walk` is now also 1 if the scan of processes was incomplete. The removal counts are now also marked as unavailable if the walk before the cleanup was incomplete.
+- New warnings can appear in the log: for up to five [expired markers](docs/configuration.md#expire-abandoned-markers), for a `--prefix` that [selects no cleanup rule](docs/cli-reference.md#previews-and-cleanup-filters), for [processes that the run may not inspect](docs/configuration.md#require-complete-protection-walks), which is usual without root, and for [removal counts](docs/status-and-logs.md#cleanup-and-rehearsal-logs) that are unavailable. tmpcleaner now says so itself if `systemd-tmpfiles` is killed, or if it cannot write a scratch file, the verdict of `--check` or the status report, for example on a full disk.
+- `TMPCLEANER_METRICS` now creates a lock directory beside the file, such as `tmpcleaner.lck`. A run cannot write metrics if another user owns it or if it stays locked for 10 seconds.
+- `--check --with-sources` also names the cleanup rule and its file for a path that is not old enough or would be removed.
+- The scan now reads every thread, so runs and previews take longer, about three times as long in one measurement. Check this if you set a low `TMPCLEANER_MAX_SCAN_AGE`.
+- The service no longer sets `TMPDIR`. Its [scratch directory](docs/status-and-logs.md#scratch-directory) is still `/run/tmpcleaner`.
+- util-linux is a new [requirement](docs/installation.md#requirements), and the package now lists every tool that tmpcleaner needs as a dependency.
+- The package prints the command that reviews a pending `.pacnew` file, leaves masked units alone, prints removal commands only for unchanged files of a source install, and asks you to stop the service as well before you remove the package. See [migrating from a source install](docs/installation.md#migrating-from-a-source-install).
+- `make install` prints the command that reviews `tmpcleaner.conf.new`. `make preview` now writes `preview.txt` so that only its owner can read it. See [installing from source](docs/installation.md#from-source).
+
+### Fixed
+
+- `TMPCLEANER_FULL_PERCENT` no longer stops the run when `df` prints `-` as the block usage, as it does for a `/tmp` without a size limit.
+- `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
+- `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.
+- `make install` and `make uninstall` with `DESTDIR` refuse a path that leaves it through a symlink. 1.4.0 could overwrite or remove the configuration of the host.
+- `--suggest-exclusions` suggests rules that work when a directory below `/tmp` has a cleanup rule of its own. 1.4.0 suggested the directory above it, which protects nothing there. Its warning that the distribution cleans `/tmp` too now also appears if that rule is a `C` rule or writes `/tmp` as `%T`.
+- The removal counts and lists no longer count a file twice that two rules reach through a symlink, no longer include files that other programs delete outside `--prefix`, and no longer miss what a rule with a quoted type removes, or an `X` rule where no directory rule applies.
+- `tmpcleaner_last_success_timestamp_seconds` no longer goes back when a failed run overlaps a successful one.
+- `--check` names the rule that keeps a path also when the rule contains `%T` or `%b`.
+- `--exclude-from0` and `--check0` are much faster with long lists: 2,000 excluded paths took 24 seconds in one measurement and now take 2.
+- `gawk` is now called by that name. 1.4.0 called `awk` and failed where that is another program.
+- `TMPCLEANER_CONF` now works with a relative name that starts with `-`, and with one that contains `=` also under an age override.
 
 ## [1.4.0] - 2026-11-30
 
