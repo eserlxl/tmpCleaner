@@ -1,0 +1,202 @@
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.\" tests/check-package.sh compares the option names on this page with those of
+.\" "tmpcleaner --help". The help text describes the options; this page only names them.
+.TH TMPCLEANER 8 "" tmpCleaner "System Administration"
+.\" Option names must not break at a line end.
+.nr HY 0
+.SH NAME
+tmpcleaner \- delete old entries below /tmp that no running process uses
+.SH SYNOPSIS
+.SY tmpcleaner
+.RB [ \-\-prefix=\fIPATH\fP ]...\&
+.RI [ filter ]...\&
+.RB [ \-\-env\-file=\fIFILE\fP ]
+.YS
+.SY tmpcleaner
+.B \-\-dry\-run
+.RB [ \-\-summary\-only ]
+.RB [ \-\-prefix=\fIPATH\fP ]...\&
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-print\-removable0
+.RB [ \-\-prefix=\fIPATH\fP ]...\&
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-check
+.I PATH
+.RB [ \-\-with\-sources ]
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-check0
+.RB [ \-\-with\-reasons ]
+.RB [ \-\-require\-kept ]
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-print\-rules
+.RB [ \-\-with\-sources ]
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-suggest\-exclusions
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-check\-config
+.RB [ \-\-review\-defaults= { new | pacnew }]
+.RB [ \-\-prefix=\fIPATH\fP ]...\&
+.RI [ filter ]...\&
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.BR \-\-print\-missing\-exclusions= { new | pacnew }
+.RI [ setting ]...\&
+.YS
+.SY tmpcleaner
+.B \-\-status
+.RB [ \-\-json ]
+.RB [ \-\-require\-ready ]
+.RB [ \-\-max\-run\-age=\fIDURATION\fP ]
+.RB [ \-\-env\-file=\fIFILE\fP ]
+.YS
+.SY tmpcleaner
+.BR \-\-print\-in\-use0 " |"
+.BR \-\-print\-holders0 " |"
+.BR \-\-print\-markers0 " |"
+.B \-\-print\-expired\-markers0
+.YS
+.SY tmpcleaner
+.BR \-h " | " \-\-help " |"
+.BR \-V " | " \-\-version
+.YS
+.PP
+A
+.I filter
+is
+.B \-\-exclude\-prefix=\fIPATH\fP
+or
+.BR \-\-exclude\-from0=\fIFILE\fP .
+A
+.I setting
+is
+.BR \-\-env\-file=\fIFILE\fP ,
+which can be given once, or
+.BR \-\-drop\-in= [ \fINAME\fP= ] \fIFILE\fP .
+.SH DESCRIPTION
+.B tmpcleaner
+deletes entries below
+.I /tmp
+that are older than the age in its configuration file, 12 hours as shipped.
+It excludes the paths that running processes use and each directory, one or two
+levels below
+.IR /tmp ,
+that holds a
+.I .tmpcleaner\-keep
+file, and lets
+.BR systemd\-tmpfiles (8)
+do the deletion.
+.BR "Without a mode option it deletes at once" ;
+.B \-\-dry\-run
+shows what would go and deletes nothing.
+The other modes in the synopsis delete nothing either.
+Run cleanups and previews as root: without root it cannot see the files that other users'
+processes have open.
+.B tmpcleaner \-\-help
+describes every option.
+.SH ENVIRONMENT
+Variables whose names begin with
+.B TMPCLEANER_
+change the age, the protections and the reports.
+The last part of
+.B tmpcleaner \-\-help
+lists them, and the guide
+.I configuration.md
+explains them.
+.SH FILES
+.TP
+.I /etc/tmpcleaner/tmpcleaner.conf
+The age and the exclusions, in the format of
+.BR tmpfiles.d (5).
+.TP
+.I /etc/tmpcleaner/tmpcleaner.conf.d
+Drop-in directory.
+Its
+.I *.conf
+files are read after the configuration file.
+.TP
+.I tmpcleaner.service
+The systemd unit that runs one cleanup.
+The package puts both units into
+.IR /usr/lib/systemd/system ,
+a source install into
+.IR /etc/systemd/system .
+.TP
+.I tmpcleaner.timer
+The systemd unit that starts the service 5 minutes after boot and then every
+15 minutes.
+.TP
+.I share/doc/tmpcleaner
+The guides, below the installation prefix:
+.I /usr
+for the package,
+.I /usr/local
+for a source install unless another prefix was chosen.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+The configuration, a setting or the system state does not allow the run, or
+.B \-\-status
+found a failed service run or an unmet requirement.
+.TP
+.B 2
+The command line is not valid.
+.TP
+.B 73
+.B systemd\-tmpfiles
+could not open or remove some of the entries.
+A preview or cleanup without root often ends this way; it covers only what it could read.
+.PP
+When
+.B systemd\-tmpfiles
+fails, its own status is passed on, which can be 1 as well.
+.PP
+.B \-\-check
+judges
+.IR PATH ,
+and
+.B \-\-check0
+judges the NUL-separated paths on standard input.
+Their statuses have another meaning:
+.TP
+.B 0
+Every given path would be
+.BR removed .
+.TP
+.B 1
+At least one path would be kept.
+.TP
+.B 2
+Any error, setup failures included.
+.PP
+With
+.BR \-\-require\-kept ,
+0 means that every path would be kept and 1 that at least one would be removed.
+.PP
+The guide
+.I cli\-reference.md
+lists the exit statuses of each mode, with those after a timeout or a signal.
+.SH SEE ALSO
+.BR systemd\-tmpfiles (8),
+.BR tmpfiles.d (5)

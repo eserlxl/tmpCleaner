@@ -96,6 +96,20 @@ if [ "${1-}" = help ]; then
 	[ "$fail" -eq 0 ] && echo PASS
 	exit "$fail"
 fi
+# The manual page repeats the option names of --help, so neither may name an option that the other lacks.
+# --clean is an option of systemd-tmpfiles, and a reader of the page never sees a \" comment.
+option_names() {
+	sed 's/\\".*//; s/\\-/-/g; s/systemd-tmpfiles --clean//g' "$1" | LC_ALL=C grep -oE -e '--[a-z][a-z0-9-]*' | LC_ALL=C sort -u
+}
+option_names "$home/help" > "$home/help-options"
+option_names "$here/tmpcleaner.8" > "$home/page-options"
+if [ ! -s "$home/help-options" ] || [ ! -s "$home/page-options" ] ||
+	[ "$(cat "$home/help-options")" != "$(cat "$home/page-options")" ]; then
+	echo "FAIL: tmpcleaner --help and tmpcleaner.8 must name the same options" >&2
+	LC_ALL=C comm -23 "$home/help-options" "$home/page-options" | sed 's/^/  only in --help: /' >&2
+	LC_ALL=C comm -13 "$home/help-options" "$home/page-options" | sed 's/^/  only in tmpcleaner.8: /' >&2
+	fail=1
+fi
 # Both spellings print the version line and nothing else; the dot keeps a missing or extra newline visible.
 # run merges the streams, so a second start without stderr proves that the line is on stdout.
 version=$(sed -n 's/^VERSION=//p' "$here/tmpcleaner")
