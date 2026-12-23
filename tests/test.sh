@@ -15009,6 +15009,32 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# systemd resolves symlinks, so a metrics directory written through /var/run (a
+# symlink to /run) is the RuntimeDirectory= entry and is not missing either.
+if [ "$(realpath -- /var/run 2>/dev/null)" = /run ]; then
+	st_env="TMPCLEANER_METRICS=/var/run/$st_cd_name/m.prom"
+	st_run --require-ready
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq -e 'metrics directory ' -e 'warning: ' "$cfg/st.out"; then
+		echo "FAIL: --status --require-ready must accept a missing metrics directory /var/run/$st_cd_name that a preserved RuntimeDirectory=$st_cd_name creates"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nRuntimeDirectoryPreserve=no')"
+	st_env='TMPCLEANER_METRICS=/var/run/tmpcleaner/x.prom'
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'warning: metrics directory /var/run/tmpcleaner is in tmpcleaner.service RuntimeDirectory=, which systemd removes when the service stops; runs cannot keep metrics' ||
+		[ "$(grep -c '^warning: ' "$cfg/st.out")" -ne 1 ]; then
+		echo 'FAIL: --status must print only the RuntimeDirectory= metrics warning for /var/run/tmpcleaner/x.prom (shipped)'
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+else
+	echo 'SKIP: /var/run metrics directory exemption (/var/run does not resolve to /run)'
+fi
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nStateDirectory=../etc')"
 for st_udir_miss in '/run/tmpcleaner2/m.prom' '/etc/m.prom'; do
 	st_env="TMPCLEANER_METRICS=$st_udir_miss"

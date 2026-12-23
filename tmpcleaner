@@ -3867,11 +3867,6 @@ EOF
 			{ [ -z "$status_mdir" ] || [ -z "$unit_runtime_dir" ] || [ "$unit_runtime_preserve" = yes ]; }; then
 			return 0
 		fi
-		# When realpath -m fails (a symlink loop), compare the spelling as written.
-		status_mdir_real=$status_mdir
-		if [ -n "$status_mdir" ] && resolve_path -m -- "$status_mdir"; then
-			status_mdir_real=$resolved_path
-		fi
 		status_sandbox_warnings=$(
 			UNIT_PROTECT_SYSTEM=$unit_protect_system \
 			UNIT_PRIVATE_TMP=$unit_private_tmp \
@@ -3997,7 +3992,8 @@ EOF
 	}
 
 	# Succeed when systemd creates the metrics directory $status_mdir at each
-	# start of the loaded tmpcleaner.service: the directory is a RuntimeDirectory=,
+	# start of the loaded tmpcleaner.service: the directory, as written or with
+	# symlinks resolved ($status_mdir_real), is a RuntimeDirectory=,
 	# StateDirectory=, CacheDirectory=, LogsDirectory= or ConfigurationDirectory=
 	# entry, or a parent that systemd creates along with one. systemd cannot
 	# create the directory over a file or symlink already at that path.
@@ -4011,16 +4007,18 @@ EOF
 		UNIT_LOGS_DIR=$unit_logs_dir \
 		UNIT_CONFIG_DIR=$unit_config_dir \
 		STATUS_MDIR=$status_mdir \
+		STATUS_MDIR_REAL=$status_mdir_real \
 		LC_ALL=C gawk "$systemd_words_awk$unit_dirs_awk"'
 			function creates(raw, base,    dirs, n, i) {
 				n = add_unit_dirs(raw, base, dirs, 0)
 				for (i = 1; i <= n; i++) {
-					if (path_covers(mdir, dirs[i])) return 1
+					if (path_covers(mdir, dirs[i]) || path_covers(mdir_real, dirs[i])) return 1
 				}
 				return 0
 			}
 			BEGIN {
 				mdir = norm_path(ENVIRON["STATUS_MDIR"])
+				mdir_real = norm_path(ENVIRON["STATUS_MDIR_REAL"])
 				if (creates(ENVIRON["UNIT_RUNTIME_DIR"], "/run") ||
 					creates(ENVIRON["UNIT_STATE_DIR"], "/var/lib") ||
 					creates(ENVIRON["UNIT_CACHE_DIR"], "/var/cache") ||
@@ -4105,10 +4103,17 @@ EOF
 		fi
 	done
 	status_metrics=${status_val_TMPCLEANER_METRICS:-}
-	status_mdir=
+	status_mdir='' status_mdir_real=''
 	if metrics_path_ok "$status_metrics"; then
 		status_mdir=${status_metrics%/*}
 		status_mdir=${status_mdir:-/}
+		# systemd resolves symlinks in unit paths, so the missing-directory
+		# exemption and the sandbox checks also match the resolved directory.
+		# When realpath -m fails (a symlink loop), they use the spelling as written.
+		status_mdir_real=$status_mdir
+		if resolve_path -m -- "$status_mdir"; then
+			status_mdir_real=$resolved_path
+		fi
 		status_mlock=${status_metrics%.prom}.lck
 		if [ ! -d "$status_mdir" ]; then
 			if ! status_unit_creates_mdir; then
