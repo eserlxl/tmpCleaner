@@ -10295,23 +10295,40 @@ MUTSRC
 cat > "$gawk_mut/tests/test.sh" <<'MUTTEST'
 #!/bin/sh
 set -eu
+# Go on for about 20 seconds. Marks show whether the cleanup trap ran and
+# whether nobody ended this suite.
+linger() {
+	tries=0
+	while [ "$tries" -lt 100 ]; do
+		tries=$((tries + 1))
+		sleep 0.2
+	done
+	: > "$MUT_MARKS/ran-on"
+	exit 1
+}
+phase=control
 if [ "${TMPCLEANER_MUTATING:-0}" = 1 ]; then
-	if grep -Fxq 'x_rule_paths rule '\''\n'\'' "$2" > "$3" || :' tmpcleaner; then
-		echo 'FAIL: a failed exclusion escape must stop'
-		exit 1
-	fi
+	phase=row
+	# This row never lingers.
+	! grep -Fxq 'x_rule_paths rule '\''\n'\'' "$2" > "$3" || :' tmpcleaner || phase=quick
+fi
+if [ -n "${MUT_MARKS:-}" ]; then
+	echo "$phase $$ $PPID" >> "$MUT_MARKS/suites"
+	[ ! -e "$MUT_MARKS/linger-$phase" ] || linger
+	# The parent of a suite is the job that runs it.
+	[ ! -e "$MUT_MARKS/kill-$phase" ] || kill -KILL "$PPID"
+fi
+if [ "$phase" = quick ]; then
+	echo 'FAIL: a failed exclusion escape must stop'
+	exit 1
+fi
+if [ "$phase" = row ]; then
 	# Print the expected FAIL line, then go on long after the verdict is known.
 	if grep -Fxq 'if (0)' tmpcleaner; then
 		trap ': > "$MUT_MARKS/cleaned"' EXIT
 		trap 'exit 143' TERM
 		echo 'FAIL: a symlinked /tmp must refuse'
-		tries=0
-		while [ "$tries" -lt 100 ]; do
-			tries=$((tries + 1))
-			sleep 0.2
-		done
-		: > "$MUT_MARKS/ran-on"
-		exit 1
+		linger
 	fi
 	# Print an expected text that is not a FAIL line, then pass after the grace time.
 	if grep -Fxq 'if (0) {' tmpcleaner; then
@@ -10350,23 +10367,143 @@ fi
 # The driver ends a suite that goes on after its expected FAIL line, but lets one
 # that shows the expected text on any other line run to its own exit status. A
 # failing suite kills the mutant only when a FAIL line holds the expected text.
+# The number of jobs changes neither the verdicts nor the one control run.
+for mut_jobs in 1 2; do
+	rm -f "$gawk_mut/cleaned" "$gawk_mut/suites"
+	status=0
+	PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
+		sh "$gawk_mut/tests/test-mutations.sh" -j "$mut_jobs" tmp-symlink-refusal stat-error-double-quote stat-error-colon-break \
+		> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] ||
+		[ -e "$gawk_mut/ran-on" ] || [ ! -e "$gawk_mut/cleaned" ] ||
+		[ -n "$(find "$gawk_mut" -maxdepth 1 -name 'tmp.*' -print -quit)" ] ||
+		[ "$(wc -l < "$cfg/gawk-explicit.out")" -ne 4 ] ||
+		! grep -Fxq 'KILLED tmp-symlink-refusal: FAIL: a symlinked /tmp must refuse' "$cfg/gawk-explicit.out" ||
+		! grep -Fxq 'SURVIVED stat-error-double-quote: suite exited 0 (expected: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed)' "$cfg/gawk-explicit.out" ||
+		! grep -Fxq 'summary: 1/3 killed, 1 survived, 1 errors' "$cfg/gawk-explicit.out"; then
+		echo "FAIL: tests/test-mutations.sh -j $mut_jobs must end a suite through its cleanup trap soon after the expected FAIL line, and on no other text"
+		fail=1
+	fi
+	if ! grep -Fxq 'ERROR stat-error-colon-break: suite exited 1 without expected failure: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed; first failure: FAIL: an unrelated check' "$cfg/gawk-explicit.out"; then
+		echo "FAIL: tests/test-mutations.sh -j $mut_jobs must report ERROR with the first failure when the expected text of a failing suite is on no FAIL line"
+		fail=1
+	fi
+	if [ "$(cut -d ' ' -f 1 "$gawk_mut/suites" | tr '\n' ' ')" != 'control row row row ' ]; then
+		echo "FAIL: tests/test-mutations.sh -j $mut_jobs must run the control suite once, before the rows"
+		fail=1
+	fi
+done
+# A wrong job count is a usage error, and rows without an anchor need no control.
+rm -f "$gawk_mut/suites"
+for mut_args in '-j 0' '-j 02' '-j x' '-j' '-j 10000 escape-fail-closed'; do
+	status=0
+	# shellcheck disable=SC2086 # an option and its value
+	PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut sh "$gawk_mut/tests/test-mutations.sh" $mut_args \
+		> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/gawk-explicit.out" ] || [ ! -s "$cfg/gawk-explicit.err" ] ||
+		[ -e "$gawk_mut/suites" ]; then
+		echo "FAIL: tests/test-mutations.sh must refuse \"$mut_args\" as a usage error before any suite"
+		fail=1
+	fi
+done
 status=0
 PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
-	sh "$gawk_mut/tests/test-mutations.sh" tmp-symlink-refusal stat-error-double-quote stat-error-colon-break \
+	sh "$gawk_mut/tests/test-mutations.sh" -j 2 export-exclusions-staging \
 	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
-if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] ||
-	[ -e "$gawk_mut/ran-on" ] || [ ! -e "$gawk_mut/cleaned" ] ||
-	[ -n "$(find "$gawk_mut" -maxdepth 1 -name 'tmp.*' -print -quit)" ] ||
-	! grep -Fxq 'KILLED tmp-symlink-refusal: FAIL: a symlinked /tmp must refuse' "$cfg/gawk-explicit.out" ||
-	! grep -Fxq 'SURVIVED stat-error-double-quote: suite exited 0 (expected: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed)' "$cfg/gawk-explicit.out" ||
-	! grep -Fxq 'summary: 1/3 killed, 1 survived, 1 errors' "$cfg/gawk-explicit.out"; then
-	echo 'FAIL: tests/test-mutations.sh must end a suite through its cleanup trap soon after the expected FAIL line, and on no other text'
+if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] || [ -e "$gawk_mut/suites" ] ||
+	! grep -Fxq 'ERROR export-exclusions-staging: replacement anchor did not match exactly once (status 2)' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'summary: 0/1 killed, 0 survived, 1 errors' "$cfg/gawk-explicit.out"; then
+	echo 'FAIL: tests/test-mutations.sh must report a row without an anchor and run no control suite for it'
 	fail=1
 fi
-if ! grep -Fxq 'ERROR stat-error-colon-break: suite exited 1 without expected failure: fixture: tmpcleaner exited 1: tmpcleaner: cannot scan processes in use; nothing was removed' "$cfg/gawk-explicit.out"; then
-	echo 'FAIL: tests/test-mutations.sh must report ERROR when the expected text of a failing suite is on no FAIL line'
+# A job that dies takes its verdict with it, which must not look like success.
+: > "$gawk_mut/kill-quick"
+status=0
+PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
+	sh "$gawk_mut/tests/test-mutations.sh" -j 1 escape-fail-closed \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+rm -f "$gawk_mut/kill-quick"
+if [ "$status" -ne 1 ] || ! grep -Fxq 'summary: 0/1 killed, 0 survived, 0 errors' "$cfg/gawk-explicit.out" ||
+	! grep -Fxq 'test-mutations.sh: a job ended early; its rows are not counted' "$cfg/gawk-explicit.err"; then
+	echo 'FAIL: tests/test-mutations.sh must fail when one of its jobs dies'
 	fail=1
 fi
+# TERM must reach the running suites, in the control as in every job, before the
+# copies go. The lingering suites show that two jobs run at the same time. The
+# job of the quick row has ended by then: its process ID may belong to another
+# program, so no signal may go there. QUIT must end the driver in the same way.
+mut_suites_started() {
+	[ "$(grep -c "^$mut_phase " "$gawk_mut/suites" 2>/dev/null)" = "$mut_count" ]
+}
+mut_job_ended() {
+	mut_ended=$(sed -n "/^$1 /{s/.* //p;q;}" "$gawk_mut/suites")
+	[ -n "$mut_ended" ] && ! kill -0 "$mut_ended" 2>/dev/null
+}
+for mut_stop in control-TERM row-TERM row-QUIT; do
+	mut_phase=${mut_stop%-*}
+	mut_signal=${mut_stop#*-}
+	mut_count=1
+	[ "$mut_phase" = control ] || mut_count=2
+	mut_status=143
+	[ "$mut_signal" = TERM ] || mut_status=131
+	rm -f "$gawk_mut/suites" "$gawk_mut/ran-on" "$gawk_mut/kills"
+	: > "$gawk_mut/linger-$mut_phase"
+	PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
+		env --default-signal=QUIT sh -c 'kill() { echo "$*" >> "$MUT_MARKS/kills"; command kill "$@"; }; . "$0"' \
+		"$gawk_mut/tests/test-mutations.sh" -j 3 escape-fail-closed tmp-symlink-refusal stat-error-colon-break \
+		> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" &
+	mut_pid=$!
+	pids="$pids $mut_pid"
+	wait_until "tests/test-mutations.sh -j 3 must start $mut_count $mut_phase suites at once" mut_suites_started
+	mut_ended=none
+	[ "$mut_phase" = control ] ||
+		wait_until 'a job of tests/test-mutations.sh must end after its last row' mut_job_ended quick
+	kill -"$mut_signal" "$mut_pid"
+	status=0
+	wait "$mut_pid" || status=$?
+	forget_pid "$mut_pid"
+	mut_left=
+	while read -r _ mut_suite _; do
+		! kill -0 "$mut_suite" 2>/dev/null || mut_left="$mut_left $mut_suite"
+	done < "$gawk_mut/suites"
+	if [ "$status" -ne "$mut_status" ] || [ -s "$cfg/gawk-explicit.err" ] || [ -n "$mut_left" ] || [ -e "$gawk_mut/ran-on" ] ||
+		[ -n "$(find "$gawk_mut" -maxdepth 1 -name 'tmp.*' -print -quit)" ]; then
+		echo "FAIL: $mut_signal during a $mut_phase suite must end tests/test-mutations.sh, its suites and its copies"
+		fail=1
+	fi
+	if ! grep -q '^-TERM ' "$gawk_mut/kills" || grep '^-TERM ' "$gawk_mut/kills" | grep -qw -- "$mut_ended"; then
+		echo "FAIL: $mut_signal during a $mut_phase suite must not make tests/test-mutations.sh signal a job that has ended"
+		fail=1
+	fi
+	rm -f "$gawk_mut/linger-$mut_phase"
+done
+# KILL runs no trap: the running suite may end, but its job must not start another.
+rm -f "$gawk_mut/suites"
+: > "$gawk_mut/linger-row"
+PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut \
+	sh "$gawk_mut/tests/test-mutations.sh" -j 1 tmp-symlink-refusal stat-error-colon-break \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" &
+mut_pid=$!
+pids="$pids $mut_pid"
+mut_count=1
+wait_until 'tests/test-mutations.sh -j 1 must start a row suite' mut_suites_started
+kill -KILL "$mut_pid"
+wait "$mut_pid" 2>/dev/null || :
+forget_pid "$mut_pid"
+rm -f "$gawk_mut/linger-row"
+kill -TERM "$(sed -n 's/^row \([0-9]*\) .*/\1/p' "$gawk_mut/suites")"
+wait_until 'the job of a killed tests/test-mutations.sh must end' mut_job_ended row
+if [ "$(cut -d ' ' -f 1 "$gawk_mut/suites" | tr '\n' ' ')" != 'control row ' ]; then
+	echo 'FAIL: a job must start no other suite once tests/test-mutations.sh was killed'
+	fail=1
+fi
+case $(make -n -C "$here" mutate JOBS=3) in
+	*"sh tests/test-mutations.sh -j '3'"*) ;;
+	*)
+		echo 'FAIL: make mutate must pass JOBS to tests/test-mutations.sh as -j'
+		fail=1
+		;;
+esac
 rm -rf "$gawk_root" "$gawk_tools" "$gawk_stage" "$gawk_mut" "$cfg/gawk-explicit.nodiratime" "$cfg/gawk-explicit.conf" \
 	"$cfg/gawk-explicit.from0" "$cfg/gawk-explicit.out" "$cfg/gawk-explicit.err" \
 	"$cfg/gawk-explicit.expected" "$cfg/gawk-explicit.gawk" "$cfg/gawk-explicit.prom" \

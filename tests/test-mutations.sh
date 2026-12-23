@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Disposable-copy mutation driver for tmpcleaner's safety guards.
+# usage: test-mutations.sh [-j JOBS] [NAME...]
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -766,7 +767,50 @@ selected() {
 # the expected text. The text on any other line proves nothing: a diagnostic
 # that tmpcleaner printed is not a check that failed on it.
 expected_fail_line() {
-	grep -aF -- "$expect" "$workdir/suite.out" | grep -aq '^FAIL: '
+	grep -aF -- "$expect" "$copy/suite.out" | grep -aq '^FAIL: '
+}
+
+# Print tmpcleaner with $old replaced by $new. Fail when $old does not match
+# exactly once.
+print_mutant() {
+	OLD=$old NEW=$new LC_ALL=C gawk '
+		BEGIN {
+			old = ENVIRON["OLD"]
+			rep = ENVIRON["NEW"]
+			if (old == "") exit 2
+		}
+		{
+			buf = buf $0 "\n"
+		}
+		END {
+			pos = index(buf, old)
+			if (!pos) exit 2
+			rest = substr(buf, pos + length(old))
+			if (index(rest, old)) exit 3
+			printf "%s%s%s", substr(buf, 1, pos - 1), rep, rest
+		}
+	' "$workdir/tree/tmpcleaner"
+}
+
+# Start the suite of $copy in the background, so that a signal can end it. The
+# arguments go to env.
+start_suite() {
+	# On a busy host run_mutated_suite can read this file before the job has created it.
+	: > "$copy/suite.out"
+	# The shell starts a background job with INT and QUIT ignored; reset them so
+	# the suite's signal checks see what a foreground run sees.
+	starting=1
+	(cd "$copy" && [ ! -e "$workdir/stop" ] && exec env --default-signal=INT,QUIT "$@" sh tests/test.sh) \
+		< /dev/null > "$copy/suite.out" 2>&1 &
+	suite_pid=$!
+	note_job
+}
+
+# Wait for that suite and set suite_status.
+finish_suite() {
+	suite_status=0
+	wait "$suite_pid" || suite_status=$?
+	pids=
 }
 
 # Run the mutated suite and set suite_status. Once it has printed the expected
@@ -775,14 +819,7 @@ expected_fail_line() {
 # exit: the suite sets fail=1 or exits 1 wherever it prints one. The expected
 # text on any other line proves nothing, so such a suite runs to its end.
 run_mutated_suite() {
-	suite_status=0
-	# On a busy host the loop below can read this file before the job has created it.
-	: > "$workdir/suite.out"
-	# The shell starts a background job with INT and QUIT ignored; reset them so
-	# the suite's signal checks see what a foreground run sees.
-	(cd "$workdir" && exec env --default-signal=INT,QUIT TMPCLEANER_MUTATING=1 sh tests/test.sh) \
-		< /dev/null > "$workdir/suite.out" 2>&1 &
-	suite_pid=$!
+	start_suite TMPCLEANER_MUTATING=1
 	grace=10
 	while kill -0 "$suite_pid" 2>/dev/null; do
 		if expected_fail_line; then
@@ -794,17 +831,117 @@ run_mutated_suite() {
 		fi
 		sleep 0.2
 	done
-	wait "$suite_pid" || suite_status=$?
-	suite_pid=
+	finish_suite
 }
 
-# When the driver itself is stopped, end the suite before removing its copy.
-suite_pid=
+# End the background jobs of this shell and wait for their cleanup. A job that
+# has just been forked can still have the traps of this shell and lose the
+# signal, so each job looks for the stop mark before it goes to work. The shell
+# reaps a job as soon as it ends, and its process ID can then go to another
+# program: signal only the processes that are still children of this shell.
+end_jobs() {
+	trap '' HUP INT QUIT TERM
+	children=
+	for pid in $pids; do
+		! grep -qx "PPid:$tab$self" "/proc/$pid/status" 2>/dev/null || children="$children $pid"
+	done
+	pids=$children
+	[ -n "$pids" ] || return 0
+	mkdir "$workdir/stop" 2>/dev/null || :
+	# shellcheck disable=SC2086 # a list of process IDs
+	{ kill -TERM $pids 2>/dev/null || :; wait $pids 2>/dev/null || :; }
+}
+
+# Exit on a signal, but not between the start of a job and the note of its
+# process ID, or end_jobs would miss that job; note_job exits then.
+on_signal() {
+	stopped=$1
+	[ -n "$starting" ] || exit "$1"
+}
+
+note_job() {
+	pids="$pids $!"
+	starting=
+	[ -z "$stopped" ] || exit "$stopped"
+}
+
+# Make $1 the action at the end of this shell, and end it on a signal.
+set_traps() {
+	pids=
+	starting=
+	stopped=
+	# $$ is the process ID of the driver in its background jobs too.
+	read -r self _ < /proc/self/stat
+	# shellcheck disable=SC2064 # $1 is the action itself
+	trap "$1" EXIT
+	trap 'on_signal 129' HUP
+	trap 'on_signal 130' INT
+	trap 'on_signal 131' QUIT
+	trap 'on_signal 143' TERM
+}
+
+# Run every $jobs-th selected row, from row $1 on, in a copy of the tree. The
+# other arguments are the selected names. This is a background job: a subshell
+# has no traps of its own, so set them, or a stopped driver leaves a suite behind.
+run_rows() {
+	set_traps end_jobs
+	[ ! -e "$workdir/stop" ] || exit 1
+	job=$1
+	shift
+	copy=$workdir/$job
+	cp -R -- "$workdir/tree" "$copy"
+	row=0
+	killed=0
+	survived=0
+	errors=0
+	while IFS=$tab read -r name old new expect; do
+		[ -n "$name" ] || continue
+		selected "$name" "$@" || continue
+		row=$((row + 1))
+		[ $((row % jobs)) -eq $((job % jobs)) ] || continue
+		# A driver that was killed ran no trap, and nobody reads the verdicts any more.
+		kill -0 "$$" 2>/dev/null || exit 1
+		replace_status=0
+		print_mutant > "$copy/tmpcleaner" || replace_status=$?
+		if [ "$replace_status" -ne 0 ]; then
+			echo "ERROR $name: replacement anchor did not match exactly once (status $replace_status)"
+			errors=$((errors + 1))
+			continue
+		fi
+
+		run_mutated_suite
+		if [ "$suite_status" -eq 0 ]; then
+			echo "SURVIVED $name: suite exited 0 (expected: $expect)"
+			survived=$((survived + 1))
+		elif expected_fail_line; then
+			echo "KILLED $name: $expect"
+			killed=$((killed + 1))
+		else
+			reason="first failure: $(grep -a -m1 '^FAIL: ' "$copy/suite.out")" ||
+				reason="last output: $(tail -n 1 "$copy/suite.out")"
+			# Not echo: that line may hold backslashes, which some shells expand.
+			printf '%s\n' "ERROR $name: suite exited $suite_status without expected failure: $expect; $reason"
+			errors=$((errors + 1))
+		fi
+	done < "$workdir/cases"
+	echo "$killed $survived $errors" > "$workdir/$job.counts"
+}
+
+jobs=1
+if [ "${1-}" = -j ]; then
+	case ${2-} in
+		'' | 0* | *[!0-9]* | ?????*)
+			echo 'usage: test-mutations.sh [-j JOBS] [NAME...], JOBS is a whole number from 1 to 9999' >&2
+			exit 2
+			;;
+	esac
+	jobs=$2
+	shift 2
+fi
+
+# When the driver itself is stopped, end its jobs before removing their copies.
 workdir=$(mktemp -d)
-trap 'trap "" HUP INT TERM; [ -z "$suite_pid" ] || { kill -TERM "$suite_pid" 2>/dev/null || :; wait "$suite_pid" 2>/dev/null || :; }; rm -rf "$workdir"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+set_traps 'end_jobs; rm -rf "$workdir"'
 
 cases > "$workdir/cases"
 
@@ -829,67 +966,56 @@ for arg do
 	fi
 done
 
+# Every suite runs in a copy of this tree, so an edit during the run reaches none.
+mkdir "$workdir/tree"
 (
 	cd "$here" &&
-	git ls-files -z | xargs -0 cp --parents -t "$workdir" --
+	git ls-files -z | xargs -0 cp --parents -t "$workdir/tree" --
 )
-cp -- "$workdir/tmpcleaner" "$workdir/tmpcleaner.orig"
 
-control_ran=0
-
+# Count the selected rows here: a job that dies must not lower the total.
+rows=0
+applies=0
 while IFS=$tab read -r name old new expect; do
 	[ -n "$name" ] || continue
 	selected "$name" "$@" || continue
-	total=$((total + 1))
-	cp -- "$workdir/tmpcleaner.orig" "$workdir/tmpcleaner"
-	replace_status=0
-	OLD=$old NEW=$new LC_ALL=C gawk '
-		BEGIN {
-			old = ENVIRON["OLD"]
-			rep = ENVIRON["NEW"]
-			if (old == "") exit 2
-		}
-		{
-			buf = buf $0 "\n"
-		}
-		END {
-			pos = index(buf, old)
-			if (!pos) exit 2
-			rest = substr(buf, pos + length(old))
-			if (index(rest, old)) exit 3
-			printf "%s%s%s", substr(buf, 1, pos - 1), rep, rest
-		}
-	' "$workdir/tmpcleaner.orig" > "$workdir/tmpcleaner.mut" || replace_status=$?
-	if [ "$replace_status" -ne 0 ]; then
-		echo "ERROR $name: replacement anchor did not match exactly once (status $replace_status)"
-		errors=$((errors + 1))
-		continue
-	fi
-
-	if [ "$control_ran" -eq 0 ]; then
-		if ! (cd "$workdir" && unset TMPCLEANER_MUTATING && sh tests/test.sh) < /dev/null > "$workdir/control.out" 2>&1; then
-			cat "$workdir/control.out" >&2
-			echo 'test-mutations.sh: control suite failed on unchanged copy' >&2
-			exit 1
-		fi
-		control_ran=1
-	fi
-
-	cat "$workdir/tmpcleaner.mut" > "$workdir/tmpcleaner"
-	rm -f "$workdir/tmpcleaner.mut"
-
-	run_mutated_suite
-	if [ "$suite_status" -eq 0 ]; then
-		echo "SURVIVED $name: suite exited 0 (expected: $expect)"
-		survived=$((survived + 1))
-	elif expected_fail_line; then
-		echo "KILLED $name: $expect"
-		killed=$((killed + 1))
-	else
-		echo "ERROR $name: suite exited $suite_status without expected failure: $expect"
-		errors=$((errors + 1))
-	fi
+	rows=$((rows + 1))
+	[ "$applies" -eq 1 ] || ! print_mutant > /dev/null || applies=1
 done < "$workdir/cases"
+total=$((total + rows))
+
+if [ "$applies" -eq 1 ]; then
+	copy=$workdir/control
+	cp -R -- "$workdir/tree" "$copy"
+	start_suite -u TMPCLEANER_MUTATING
+	finish_suite
+	if [ "$suite_status" -ne 0 ]; then
+		cat "$copy/suite.out" >&2
+		echo 'test-mutations.sh: control suite failed on unchanged copy' >&2
+		exit 1
+	fi
+fi
+
+job=0
+while [ "$job" -lt "$jobs" ] && [ "$job" -lt "$rows" ]; do
+	job=$((job + 1))
+	starting=1
+	run_rows "$job" "$@" &
+	note_job
+done
+for pid in $pids; do
+	wait "$pid" || echo 'test-mutations.sh: a job ended early; its rows are not counted' >&2
+done
+pids=
+while [ "$job" -gt 0 ]; do
+	if [ -f "$workdir/$job.counts" ]; then
+		read -r job_killed job_survived job_errors < "$workdir/$job.counts"
+		killed=$((killed + job_killed))
+		survived=$((survived + job_survived))
+		errors=$((errors + job_errors))
+	fi
+	job=$((job - 1))
+done
 
 echo "summary: $killed/$total killed, $survived survived, $errors errors"
 [ "$total" -gt 0 ] && [ "$killed" -eq "$total" ] && [ "$survived" -eq 0 ] && [ "$errors" -eq 0 ]

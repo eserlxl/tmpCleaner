@@ -208,6 +208,6 @@ lint:
 	shellcheck -s sh -S warning --extended-analysis=false tests/test.sh
 
 mutate:
-	sh tests/test-mutations.sh
+	sh tests/test-mutations.sh$(if $(JOBS), -j $(call shell_quote,$(JOBS)))
 
 .PHONY: install install-conf uninstall test check-package preview lint mutate

@@ -50,10 +50,22 @@ The suite stops at once when it runs as PID 1, as in a container without an init
 ## Mutation checks
 
 `make mutate` runs the optional guard-mutation suite via `tests/test-mutations.sh` against a disposable copy, running the suite once per case.
-A full suite run takes about 6 minutes; a killed case ends sooner, shortly after its expected `FAIL:` line.
+A full suite run takes about 11 minutes on a quiet host; a killed case ends sooner, shortly after its expected `FAIL:` line.
 It is optional before a release.
 The mandatory gate before every push or release is `sh tests/test.sh && make lint`.
 The packaging check, `aurgen test`, runs before a release only.
+
+`make mutate JOBS=N`, or `sh tests/test-mutations.sh -j N [NAME...]`, runs N cases at once, each in its own copy of the tree. `N` is a whole number from 1 to 9999; `-j` must be the first argument.
+The default is one job: a job keeps about one processor busy, the host may be shared, and full suites that run side by side on one `/tmp` have not been compared with a serial run yet.
+By estimate, not measurement, a case takes about 5 minutes on average, so 700 cases take about 60 hours in one job and 15 hours in four.
+Use fewer jobs on a busy host: checks that wait for a background process give up after about 10 seconds, which shows as an `ERROR` case. Repeat such a case alone, by name.
+The driver judges and counts the cases in the same way for any number of jobs, so apart from these effects of load and a shared `/tmp` the verdicts and the exit status should be the same; the lines appear in the order in which the cases end.
+
+### Adding a guard mutant
+
+Each case in the `cases()` table of `tests/test-mutations.sh` is one line of four tab-separated, non-empty fields: a case name, the text to replace in `tmpcleaner`, its replacement, and the expected failure text. The text to replace must occur in `tmpcleaner` exactly once; the driver reports an anchor that matches zero or several times as an `ERROR`, and `tests/test.sh` checks every anchor against the current `tmpcleaner` so a refactor cannot silently break a case. The driver first runs the suite once on an unchanged copy, unless no selected case has a matching anchor, then once per mutant. A mutant counts as killed only when the suite exits non-zero and a line that starts with `FAIL: ` contains the expected text, matched as a fixed string (`grep -F`), so copy it from a `FAIL:` line the suite prints for that guard; a failing suite that shows the text on no `FAIL:` line is an `ERROR`, and its line ends with the first `FAIL:` line of that suite, or with the last line of output when there is none. Once that `FAIL:` line appears, the driver gives the suite about two seconds to end by itself, then ends it with `TERM` so that its cleanup still runs. Expected text on any other kind of line does not end the suite early. The suite stops at checkpoints after a failing section, so an earlier check may kill the mutant first and the guard's own test never runs; use a `FAIL:` line that the mutant actually produces. The disposable copy holds only git-tracked files: `git add` any new fixture or test file before running the driver. To run selected cases alone, name them: `sh tests/test-mutations.sh NAME...`.
+
+## Version and changelog
 
 `VERSION` in `tmpcleaner` and [CHANGELOG.md](../CHANGELOG.md) must agree, or `make check-package` fails, and with it the suite and the package build.
 `NUMBER` below is the first version heading under `[Unreleased]`:
@@ -66,10 +78,6 @@ The packaging check, `aurgen test`, runs before a release only.
 A commit that changes something users can notice adds its line to `[Unreleased]` in the same commit.
 The first such commit after a release also adds `+dev` to `VERSION`.
 A change to what is deleted or kept, to which runs stop, or to what users must do goes into the upgrade notes at the top of `[Unreleased]`.
-
-### Adding a guard mutant
-
-Each case in the `cases()` table of `tests/test-mutations.sh` is one line of four tab-separated, non-empty fields: a case name, the text to replace in `tmpcleaner`, its replacement, and the expected failure text. The text to replace must occur in `tmpcleaner` exactly once; the driver reports an anchor that matches zero or several times as an `ERROR`, and `tests/test.sh` checks every anchor against the current `tmpcleaner` so a refactor cannot silently break a case. The driver first runs the suite once on an unchanged copy, then once per mutant. A mutant counts as killed only when the suite exits non-zero and a line that starts with `FAIL: ` contains the expected text, matched as a fixed string (`grep -F`), so copy it from a `FAIL:` line the suite prints for that guard; a failing suite that shows the text on no `FAIL:` line is an `ERROR`. Once that `FAIL:` line appears, the driver gives the suite about two seconds to end by itself, then ends it with `TERM` so that its cleanup still runs. Expected text on any other kind of line does not end the suite early. The suite stops at checkpoints after a failing section, so an earlier check may kill the mutant first and the guard's own test never runs; use a `FAIL:` line that the mutant actually produces. The disposable copy holds only git-tracked files: `git add` any new fixture or test file before running the driver. To run selected cases alone, name them: `sh tests/test-mutations.sh NAME...`.
 
 ## AUR package
 
