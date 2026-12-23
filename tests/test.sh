@@ -27560,6 +27560,38 @@ if [ "$linked_status" != 0 ] || [ ! -L "$linked_docs" ] || [ ! -d "$staged/linke
 	fail=1
 fi
 
+# KEEP_CONFIG=0 removes an empty CONFDIR by the same recipe. A failure there would stop make before
+# the program, the page and the guides are removed. $purge_left is all that may stay.
+for purge_case in 'link' 'link/' 'link/.' 'dir' 'dir/' 'dir/.' 'foreign/.'; do
+	purge_root=$(mktemp -d "$staged/purge.XXXXXX")
+	purge_conf="/it's \$\$$purge_case"
+	purge_left=
+	case "$purge_case" in
+		link*)
+			mkdir "$purge_root/shared conf"
+			ln -s 'shared conf' "$purge_root/it's \$link"
+			purge_left="$purge_root/it's \$link" ;;
+		foreign*)
+			mkdir "$purge_root/it's \$foreign"
+			echo foreign > "$purge_root/it's \$foreign/foreign.conf"
+			purge_left="$purge_root/it's \$foreign/foreign.conf" ;;
+	esac
+	purge_status=0
+	PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$purge_root" PREFIX=/usr \
+		UNITDIR=/units CONFDIR="$purge_conf" > "$staged/purge.log" 2>&1 || purge_status=install
+	[ -f "$purge_root/it's \$$purge_case/tmpcleaner.conf" ] || purge_status=missing
+	PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall KEEP_CONFIG=0 DESTDIR="$purge_root" PREFIX=/usr \
+		UNITDIR=/units CONFDIR="$purge_conf" >> "$staged/purge.log" 2>&1 || purge_status=$?
+	case "$purge_case" in
+		link*) [ -d "$purge_root/shared conf" ] || purge_status=target ;;
+		dir*) [ ! -e "$purge_root/it's \$dir" ] || purge_status=directory ;;
+	esac
+	if [ "$purge_status" != 0 ] || [ "$(find "$purge_root" ! -type d)" != "$purge_left" ]; then
+		echo "FAIL: uninstall with KEEP_CONFIG=0 must finish and keep only a link or a foreign file (CONFDIR: $purge_case)"
+		fail=1
+	fi
+done
+
 # Spaced uninstall paths stay single operands. Run from an owned directory so
 # even the old split relative operands can only reach disposable fixtures.
 for uninstall_case in confdir destdir; do
@@ -28217,6 +28249,8 @@ install_hook_root="$cfg/aur install=hook"
 	src_timer=$install_hook_root/etc/systemd/system/tmpcleaner.timer
 	hook_pacnew=$install_hook_root/etc/tmpcleaner/tmpcleaner.conf.pacnew
 	hook_default=$install_hook_root/etc/tmpcleaner/tmpcleaner.conf.default
+	hook_page=$install_hook_root/usr/local/share/man/man8/tmpcleaner.8
+	hook_guides=$install_hook_root/usr/local/share/doc/tmpcleaner
 	hook_fixtures=$install_hook_root/fixtures
 	hook_out=$hook_fixtures/out
 	hook_err=$hook_fixtures/err
@@ -28225,6 +28259,7 @@ install_hook_root="$cfg/aur install=hook"
 	mkdir -p "$install_hook_root/usr/bin" \
 		"$install_hook_root/usr/lib/systemd/system" \
 		"$install_hook_root/usr/local/bin" \
+		"${hook_page%/*}" "${hook_guides%/*}" \
 		"$install_hook_root/etc/systemd/system" \
 		"$install_hook_root/etc/tmpcleaner" \
 		"$hook_fixtures"
@@ -28248,10 +28283,10 @@ install_hook_root="$cfg/aur install=hook"
 	cp -- "$hook_fixtures/pkg-quoted.service" "$pkg_service"
 
 	hook_clear() {
-		rm -rf -- "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default"
+		rm -rf -- "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default" "$hook_page" "$hook_guides"
 	}
 	hook_snapshot() {
-		for hook_path in "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default"; do
+		for hook_path in "$src_bin" "$src_service" "$src_timer" "$hook_pacnew" "$hook_default" "$hook_page" "$hook_guides"; do
 			if [ -L "$hook_path" ]; then
 				printf 'L %s -> %s\n' "$hook_path" "$(readlink -- "$hook_path")"
 			elif [ -d "$hook_path" ]; then
@@ -28271,6 +28306,13 @@ install_hook_root="$cfg/aur install=hook"
 	hook_default_lines() {
 		printf '%s\n' 'The package does not use /etc/tmpcleaner/tmpcleaner.conf.default, the comparison copy a source install leaves. If you no longer install from source, remove it:' \
 			'  sudo rm -- /etc/tmpcleaner/tmpcleaner.conf.default'
+	}
+	hook_page_lines() {
+		printf '%s\n' 'A source install also leaves its manual page, which hides the packaged one, and its guides. If you no longer install from source, remove them:' \
+			'  sudo rm -- /usr/local/share/man/man8/tmpcleaner.8'
+	}
+	hook_guides_line() {
+		printf '%s\n' '  sudo rm -r -- /usr/local/share/doc/tmpcleaner'
 	}
 	hook_override_line() {
 		printf 'Keeping local override %s: it takes precedence over the package. Compare it with your source checkout if migrating.\n' "$1"
@@ -28374,6 +28416,35 @@ install_hook_root="$cfg/aur install=hook"
 		check_hook_fn ".default $hook_default_kind alone" post_install
 	done
 
+	# So does its manual page, only as a regular file. The guides are named with it, only as a directory.
+	for hook_page_kind in file file-alone file-linked-guides symlink dangling-symlink directory missing; do
+		hook_clear
+		mkdir -- "$hook_guides"
+		: > "$hook_fixtures/page"
+		case "$hook_page_kind" in
+			file*)
+				cp -- "$here/tmpcleaner.8" "$hook_page"
+				hook_page_lines > "$hook_fixtures/page" ;;
+			symlink) ln -s -- "$here/tmpcleaner.8" "$hook_page" ;;
+			dangling-symlink) ln -s -- "$hook_fixtures/missing" "$hook_page" ;;
+			directory) mkdir -- "$hook_page" ;;
+		esac
+		case "$hook_page_kind" in
+			file) hook_guides_line >> "$hook_fixtures/page" ;;
+			file-alone) rmdir -- "$hook_guides" ;;
+			file-linked-guides)
+				rmdir -- "$hook_guides"
+				ln -s -- "$hook_fixtures" "$hook_guides" ;;
+		esac
+		cp -- "$hook_fixtures/page" "$hook_expected"
+		check_hook_fn "manual page $hook_page_kind" post_upgrade
+		{
+			printf '%s\n' "$install_expected"
+			cat -- "$hook_fixtures/page"
+		} > "$hook_expected"
+		check_hook_fn "manual page $hook_page_kind" post_install
+	done
+
 	# check_hook_fn runs where set -e is ignored, so use a separate shell here. With the
 	# root unset the hook looks at the live system, so check only its status and stderr.
 	hook_clear
@@ -28433,6 +28504,13 @@ install_hook_root="$cfg/aur install=hook"
 	} > "$hook_expected"
 	check_hook_fn 'full quoted source install with .default' post_upgrade
 	check_hook_fn 'full quoted source install with .default and trailing root slash' warn_source_install "$install_hook_root/"
+	cp -- "$here/tmpcleaner.8" "$hook_page"
+	mkdir -- "$hook_guides"
+	{
+		hook_page_lines
+		hook_guides_line
+	} >> "$hook_expected"
+	check_hook_fn 'full quoted source install with .default, page and guides' warn_source_install "$install_hook_root/"
 
 	# Legacy unquoted ExecStart=/usr/local/bin/tmpcleaner against quoted packaged unit.
 	hook_clear

@@ -103,7 +103,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - `TMPCLEANER_CLEANUP_TIMEOUT` stops a cleanup that hangs. The run then exits 124, or 137 if it had to be killed, and still writes its summary and metrics. See [bounding a cleanup](docs/configuration.md#bound-how-long-cleanup-runs).
 - `TMPCLEANER_SUMMARY=json` adds `pressure_active` and `partial_protection_walk` at the end of the record of a run. Previews, for which 1.4.0 wrote no record, now write one with `"tmpcleaner":"preview"`. See [completion records](docs/status-and-logs.md#json-completion-records) and [preview records](docs/status-and-logs.md#preview-records).
 - `TMPCLEANER_METRICS` adds the gauges `tmpcleaner_expired_markers` and `tmpcleaner_scan_duration_seconds`, and the counters `tmpcleaner_runs_total`, `tmpcleaner_failures_total`, `tmpcleaner_removed_files_total`, `tmpcleaner_removed_directories_total` and `tmpcleaner_removed_bytes_total`. See [Prometheus metrics](docs/status-and-logs.md#prometheus-metrics).
-- The manual page `tmpcleaner(8)` and the user guides are now installed, by the package and by `make install`, so `man tmpcleaner` and the guides in `share/doc/tmpcleaner` below the installation prefix can be read offline.
+- The manual page `tmpcleaner(8)` and the user guides are now installed, by the package and by `make install`, so `man tmpcleaner` and the guides in `share/doc/tmpcleaner` below the installation prefix can be read offline. When you install the package over a source install, its install hook prints the commands that remove the page and the guides below `/usr/local`, where the old page would hide the packaged one.
 
 ### Changed
 
@@ -128,6 +128,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
 - `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.
 - `make install` and `make uninstall` with `DESTDIR` refuse a path that leaves it through a symlink. 1.4.0 could overwrite or remove the configuration of the host.
+- `make uninstall KEEP_CONFIG=0` no longer stops halfway when `CONFDIR` is a symlink written with a trailing `/`, or a path that ends in `/.`. 1.4.0 failed there and left the program installed.
 - `--suggest-exclusions` suggests rules that work when a directory below `/tmp` has a cleanup rule of its own. 1.4.0 suggested the directory above it, which protects nothing there. Its warning that the distribution cleans `/tmp` too now also appears if that rule is a `C` rule or writes `/tmp` as `%T`.
 - The removal counts and lists no longer count a file twice that two rules reach through a symlink, no longer include files that other programs delete outside `--prefix`, and no longer miss what a rule with a quoted type removes, or an `X` rule where no directory rule applies.
 - `tmpcleaner_last_success_timestamp_seconds` no longer goes back when a failed run overlaps a successful one.

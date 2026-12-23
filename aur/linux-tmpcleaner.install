@@ -71,6 +71,15 @@ warn_source_install() {
 		printf 'The package does not use %s, the comparison copy a source install leaves. If you no longer install from source, remove it:\n' "$source_default"
 		printf '  sudo rm -- %s\n' "$source_default"
 	fi
+	source_page=/usr/local/share/man/man8/tmpcleaner.8
+	source_guides=/usr/local/share/doc/tmpcleaner
+	if [ -f "$install_root$source_page" ] && [ ! -L "$install_root$source_page" ]; then
+		printf '%s\n' 'A source install also leaves its manual page, which hides the packaged one, and its guides. If you no longer install from source, remove them:'
+		printf '  sudo rm -- %s\n' "$source_page"
+		if [ -d "$install_root$source_guides" ] && [ ! -L "$install_root$source_guides" ]; then
+			printf '  sudo rm -r -- %s\n' "$source_guides"
+		fi
+	fi
 }
 
 note_pending_defaults() {

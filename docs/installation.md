@@ -103,6 +103,9 @@ compare the files with your original checkout to establish their origin.
 The hook also prints a separate removal command for
 `/etc/tmpcleaner/tmpcleaner.conf.default` when it is a regular file, even if
 none of the three paths remain. The package does not use this comparison copy.
+It does the same for `/usr/local/share/man/man8/tmpcleaner.8` when that page is a
+regular file, and then also names the directory `/usr/local/share/doc/tmpcleaner`
+if it exists and is not a symlink. The hook itself removes nothing.
 
 Before using a removal command, confirm you want to retire that copy. Keep
 `/usr/local/bin/tmpcleaner` if a local unit still calls it. Record the timer's

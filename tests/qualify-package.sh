@@ -313,8 +313,9 @@ check_migration() {
 			printf '%s\n' 'WARNING: tmpcleaner source install left in place:'
 			printf '  sudo rm -- %s\n' "$@"
 		fi
-		# make install wrote this copy before the first scenario and no scenario removes it.
-		printf '  sudo rm -- %s\n' /etc/tmpcleaner/tmpcleaner.conf.default
+		# make install wrote these before the first scenario and no scenario removes them.
+		printf '  sudo rm -- %s\n' /etc/tmpcleaner/tmpcleaner.conf.default /usr/local/share/man/man8/tmpcleaner.8
+		printf '  sudo rm -r -- %s\n' /usr/local/share/doc/tmpcleaner
 	)
 	for transaction in install upgrade; do
 		if ! out=$(pacman -U --noconfirm "$pkg" 2>&1); then

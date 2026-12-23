@@ -158,6 +158,14 @@ install-conf:
 	@$(install_config)
 endif
 
+# $(1) is CONFDIR or DOCDIR, which can be a shared directory or a link to one. A trailing / or /.
+# would hide the link from -L, and rmdir refuses a path that ends in /.
+define remove_empty_dir
+@dir=$(call shell_quote,$(DESTDIR)$(1)); \
+while case "$$dir" in */|*/.) ;; *) false ;; esac; do dir=$${dir%/*}; done; \
+if [ -d "$$dir" ] && [ ! -L "$$dir" ]; then rmdir --ignore-fail-on-non-empty -- "$$dir"; fi
+endef
+
 uninstall:
 	$(call check_install_paths,$(program_paths) $(if $(filter 0,$(KEEP_CONFIG)),$(local_config_paths)))
 ifeq ($(DESTDIR),)
@@ -180,18 +188,14 @@ endif
 ifeq ($(KEEP_CONFIG),0)
 	rm -f -- $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf) $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.new)
 	rm -rf -- $(call shell_quote,$(DESTDIR)$(CONFDIR)/tmpcleaner.conf.d)
-	if [ -d $(call shell_quote,$(DESTDIR)$(CONFDIR)) ] && [ ! -L $(call shell_quote,$(DESTDIR)$(CONFDIR)) ]; then rmdir --ignore-fail-on-non-empty -- $(call shell_quote,$(DESTDIR)$(CONFDIR)); fi
+	$(call remove_empty_dir,$(CONFDIR))
 endif
 	rm -f -- $(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner)
 ifeq ($(DESTDIR),)
 	systemctl daemon-reload
 endif
 	rm -f -- $(call doc_paths,$(DESTDIR))
-# DOCDIR can be a shared directory or a link to one. A trailing / or /. would hide the link from -L,
-# and rmdir refuses a path that ends in /.
-	@dir=$(call shell_quote,$(DESTDIR)$(DOCDIR)); \
-	while case "$$dir" in */|*/.) ;; *) false ;; esac; do dir=$${dir%/*}; done; \
-	if [ -d "$$dir" ] && [ ! -L "$$dir" ]; then rmdir --ignore-fail-on-non-empty -- "$$dir"; fi
+	$(call remove_empty_dir,$(DOCDIR))
 
 test:
 	sh tests/test.sh

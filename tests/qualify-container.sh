@@ -362,6 +362,9 @@ if ! out=$(make uninstall 2>&1); then
 	lifecycle_err="make uninstall failed: $out"
 elif [ -e /usr/local/bin/tmpcleaner ] || [ -e /etc/systemd/system/tmpcleaner.service ] || [ -e /etc/systemd/system/tmpcleaner.timer ]; then
 	lifecycle_err="make uninstall left binary or units behind"
+elif [ -L /etc/systemd/system/timers.target.wants/tmpcleaner.timer ]; then
+	# The link dangles without the unit file, so -e would not see it.
+	lifecycle_err="make uninstall left tmpcleaner.timer enabled"
 elif [ -e /usr/local/share/man/man8/tmpcleaner.8 ] || [ -e /usr/local/share/doc/tmpcleaner ]; then
 	lifecycle_err="make uninstall left the manual page or guides behind"
 elif [ ! -f /etc/tmpcleaner/tmpcleaner.conf ]; then
