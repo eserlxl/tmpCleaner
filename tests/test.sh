@@ -428,7 +428,11 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 				exit 1 ;;
 		esac ;;
 	markers:*"-name .tmpcleaner-keep"*) exit 2 ;;
-	markers-partial:*"-maxdepth 3 "*"-name .tmpcleaner-keep"*) printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"; exit 1 ;;
+	markers-partial:*"-maxdepth 3 "*"-name .tmpcleaner-keep"*)
+		shift
+		"$(command -v find)" "\$@"
+		printf '%s\0' "\$FIND_SHIM_PARTIAL_MARKER"
+		exit 1 ;;
 	markers-warn-fail:*"-maxdepth 6 "*"-name .tmpcleaner-keep"*) exit 2 ;;
 	killed:/proc/self/ns/mnt*) "$(command -v find)" /proc/self/ns/mnt -maxdepth 0 -type l -printf '%p\0%l\0'; kill -KILL \$\$ ;;
 	netns-fallback:/proc/self/ns/mnt*)
@@ -467,9 +471,11 @@ tmp_depth() {
 		esac
 	done
 }
-marker_walk='' deep_marker_walk='' tmp_walk='' inode_walk=''
+marker_walk='' deep_marker_walk='' tmp_walk='' inode_walk='' walk_end=''
 if [ "\$1" = /tmp ]; then
 	shift
+	# A walk that must be complete has a second starting point.
+	if [ "\$1" = /proc/self ]; then walk_end=\$1; shift; fi
 	tmp_walk=1
 	walk_root=/tmp
 	case "\$*" in
@@ -477,8 +483,11 @@ if [ "\$1" = /tmp ]; then
 			inode_walk=1
 			case "\${FIND_SHIM_FAIL:-}" in
 				walk) exit 1 ;;
+				walk-unlisted)
+					"$(command -v find)" /proc/self -maxdepth 0 -printf '%D:%i %y %p\0'
+					exit 1 ;;
 				walk-partial|walk-killed)
-					"$(command -v find)" /tmp -maxdepth 0 -printf '%D:%i %y %p\0'
+					"$(command -v find)" /tmp /proc/self -maxdepth 0 -printf '%D:%i %y %p\0'
 					[ -z "\${FIND_SHIM_WALK_ERR:-}" ] || printf '%s\n' "\$FIND_SHIM_WALK_ERR" >&2
 					[ "\$FIND_SHIM_FAIL" != walk-killed ] || kill -KILL \$\$
 					exit 1 ;;
@@ -535,9 +544,9 @@ if [ "\$1" = /tmp ]; then
 		set -- -nowarn -path /tmp/.tmpcleaner-keep -prune -o "\$@"
 	fi
 	if [ "\$walk_root" != /tmp ] && [ -n "\${FIND_SHIM_ROOT2:-}" ]; then
-		set -- "\$walk_root" "\$FIND_SHIM_ROOT2" "\$@"
+		set -- "\$walk_root" "\$FIND_SHIM_ROOT2" \${walk_end:+"\$walk_end"} "\$@"
 	else
-		set -- "\$walk_root" "\$@"
+		set -- "\$walk_root" \${walk_end:+"\$walk_end"} "\$@"
 	fi
 fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
@@ -18372,7 +18381,7 @@ PY
 else
 	echo 'SKIP: listener after network namespace change (needs unshare -rn and Python os.unshare with CLONE_NEWNET)'
 fi
-for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=verify-short STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
+for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=verify-short STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=walk-unlisted FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
 	status=0
 	shim_rules=$(env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
 	if [ "$status" -ne 1 ] || [ -n "$shim_rules" ]; then
@@ -18756,6 +18765,85 @@ for walk_case in once always silent denied stopped traced; do
 	}
 done
 rm -f "$cfg/complete-scan.walks"
+# A directory that is moved while find is deep in it makes find give up all of /tmp
+# that it has not listed. Such a walk must be repeated, and a run that never gets a
+# full one must refuse. The move is an action of find here, so it hits that moment.
+cat > "$cfg/moved.sh" <<'MOVED'
+cd /tmp/work && cat <&3 > program && cat <&4 > bin/proc-find || exit 1
+export FIND_SHIM_TEST_PID=$$ TMPDIR=/tmp/work TMPCLEANER_CONF=/tmp/work/conf TMPCLEANER_METRICS=/tmp/work/run.prom
+export TMPCLEANER_MARKER_DEPTH=5 last="$(printf 'last\001')" real_find="$(PATH=$1 command -v find)" PATH="/tmp/work/bin:$1"
+printf 'd /tmp - - - mM:12h\n' > conf
+cat > bin/find <<'FIND'
+#!/bin/sh
+[ "$1" != /proc ] || exec sh /tmp/work/bin/proc-find "$@"
+case "$*" in
+	"/tmp "*"-printf %D:%i %y %p"*) walk=inode ;;
+	"/tmp "*"-maxdepth 6 "*"-name .tmpcleaner-keep"*) walk=marker ;;
+	*) walk= ;;
+esac
+if [ "$walk" = "$moved_walk" ]; then
+	echo "$walk" >> /tmp/work/walks
+	if [ "$(grep -c '' /tmp/work/walks)" -le "$moves" ]; then
+		shift 2
+		set -- /tmp /proc/self -nowarn -path "/tmp/a/1/2/3/4/$last" -exec sh /tmp/work/move \; , "$@"
+	fi
+fi
+exec "$real_find" "$@"
+FIND
+chmod +x bin/find
+# Leave a new tree for the next walk. tmpfs lists the newest entry first.
+cat > move <<'MOVE'
+[ ! -e /tmp/a ] || mv /tmp/a "$(mktemp -d)" || exit
+mkdir -p /tmp/a/1/2/3/4 && : > "/tmp/a/1/2/3/4/$last"
+MOVE
+mkdir /tmp/job
+: > /tmp/job/.tmpcleaner-keep
+bad=0
+while read -r moved_walk moves want_rc want_walks; do
+	export moved_walk moves
+	rm -f walks run.prom
+	touch -d '2 days ago' /tmp/held /tmp/job/old /tmp/old
+	exec 9< /tmp/held
+	sh move || exit 1
+	rc=0
+	sh program > out 2> err || rc=$?
+	left=gone
+	[ ! -e /tmp/old ] || left=kept
+	if [ "$rc" != "$want_rc" ] || [ "$(grep -c '' walks)" != "$want_walks" ] || [ ! -e /tmp/held ] || [ ! -e /tmp/job/old ] ||
+		! grep -Fxq "tmpcleaner_partial_protection_walk $rc" run.prom; then
+		echo "FAIL: a walk that a moved directory cut short must be repeated or stop the run ($moved_walk, $moves moves: exit $rc)"
+		bad=1
+	fi
+	case "$rc $moved_walk" in
+		0*) [ "$left" = gone ] && ! grep -F 'ended early' err ;;
+		*inode)
+			[ "$left" = kept ] && grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' err &&
+				grep -Fxq 'tmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile; the last one near /tmp/a/1/2/3/4/last?' err ;;
+		*marker)
+			[ "$left" = kept ] && grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' err &&
+				grep -Fxq 'tmpcleaner: five walks of /tmp for .tmpcleaner-keep markers ended early, as when a directory is moved meanwhile' err ;;
+	esac || {
+		echo "FAIL: only a run without a full walk may stop, and it must say why ($moved_walk, $moves moves)"
+		sed 's/^/  stderr: /' err
+		bad=1
+	}
+done <<'CASES'
+inode 1 0 2
+inode 9 1 5
+marker 1 0 2
+marker 9 1 5
+CASES
+exit "$bad"
+MOVED
+if unshare -rm sh -c 'mount -t tmpfs tmpfs /tmp' 2>/dev/null; then
+	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
+	unshare -rm sh -c '
+		exec 3< "$1" 4< "$2" 5< "$3" && mount -t tmpfs tmpfs /tmp && mkdir -p /tmp/work/bin && exec sh /proc/self/fd/5 "$4"
+	' sh "$here/tmpcleaner" "$cfg/proc-find" "$cfg/moved.sh" "$(shimless_path)" || fail=1
+else
+	echo 'SKIP: walks that a moved directory cuts short (unshare -rm is not permitted or unavailable)'
+fi
+rm -f "$cfg/moved.sh"
 # Visibility rechecks distinguish single-threaded zombie leaders and zombie
 # workers from multi-threaded zombie leaders whose workers may still be live.
 fake_proc=$cfg/fake-proc

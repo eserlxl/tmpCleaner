@@ -17,7 +17,14 @@ strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] 
 stale-snapshot-refusal	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (0 && ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend
 scan-age-seconds	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 10) exit 1	FAIL: unset, empty or sufficiently large scan age must allow cleanup (bounded)
 tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path_uid)	FAIL: TMPDIR must not add protection for a directory owned by another UID
-in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
+in-use-readdir-race	cmd = "find /tmp /proc/self -ignore_readdir_race -xdev	cmd = "find /tmp /proc/self -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
+walk-cut-accepted	if (path == "/proc/self") { complete = 1; continue }	complete = 1	FAIL: a walk that a moved directory cut short must be repeated or stop the run (inode, 1 moves: exit 0)
+walk-cut-not-repeated	} while (!complete && status == 1 && ++cut < 5)	} while (0)	FAIL: a walk that a moved directory cut short must be repeated or stop the run (inode, 1 moves: exit 1)
+walk-without-root	if (!walked || !complete || status < 0	if (!complete || status < 0	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (FIND_SHIM_FAIL=walk-unlisted)
+walk-cut-never-refused	if (!walked || !complete || status < 0	if (!walked || status < 0	FAIL: a walk that a moved directory cut short must be repeated or stop the run (inode, 9 moves: exit 0)
+walk-cut-raw-name	ENVIRON["ERR_TAG"], masked(path) > "/dev/stderr"	ENVIRON["ERR_TAG"], path > "/dev/stderr"	FAIL: only a run without a full walk may stop, and it must say why (inode, 9 moves)
+marker-walk-cut-not-repeated	[ "$walk_status" -eq 1 ] && [ ! -s "$scratch/marker-walk-end" ] || break	break	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 1 moves: exit 1)
+marker-walk-cut-never-refused	[ -s "$scratch/marker-walk-end" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 9 moves: exit 0)
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)	if (fields[4] == devhex) want(fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
 mount-source-filesystem	if (fields[3] == sbdev && index(	if (index(	FAIL: cleanup must remove a file that no mount uses (mount: /tmp/foreign/old)

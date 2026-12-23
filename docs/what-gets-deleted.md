@@ -120,7 +120,9 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   gives no warning: `/proc` then shows the outer namespace, and tmpcleaner
   cannot tell that processes outside that one are missing.
 - A directory renamed while the protection walk runs is skipped, so open files
-  inside it may not be protected in that run.
+  inside it may not be protected in that run. Files elsewhere stay protected: a
+  walk that a move cuts short is
+  [repeated](configuration.md#require-complete-protection-walks).
 - The in-use list is taken from `/proc` just before each run (a snapshot
   before cleaning), so files opened during a run are not covered and
   long-lived work belongs in the exclusion list. The cleanup-tree snapshot

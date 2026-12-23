@@ -2034,7 +2034,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		TMP_ROOT=$tmproot WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$path_helpers_awk"'
+		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -2732,29 +2732,37 @@ in_use() {
 			close(cmd)
 			if (!nwanted && !keep_sockets && !length(ambiguous_basename) && !length(mounted)) exit
 			holders_file = ENVIRON["HOLDERS"]
-			cmd = "find /tmp -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""
+			# A directory that is moved while find is deep in it makes find give up all of
+			# /tmp that it has not seen yet, with the same status as an unreadable directory.
+			# It then skips its second starting point too, so that one proves a full walk.
+			cmd = "find /tmp /proc/self -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""
 			if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" " cmd
-			while ((cmd | getline line) > 0) {
-				n = index(line, " ")
-				key = substr(line, 1, n - 1)
-				kind = substr(line, n + 1, 1)
-				path = substr(line, n + 3)
-				if (path == "/tmp") walked = 1
-				if (kind == "l") printf "%s%c", path, 0 > link_file
-				if (key in wanted || path in mounted) emit(path, key)
-				else if (kind == "s" && index(key, tmpdev ":") == 1) {
-					# Inspect fdinfo once, only if a socket pathname needs the fallback.
-					if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
-					if (keep_sockets || substr(path, match(path, /[^/]+$/)) in ambiguous_basename) emit(path, key)
+			do {
+				while ((cmd | getline line) > 0) {
+					n = index(line, " ")
+					key = substr(line, 1, n - 1)
+					kind = substr(line, n + 1, 1)
+					path = substr(line, n + 3)
+					if (path == "/tmp") walked = 1
+					if (path == "/proc/self") { complete = 1; continue }
+					if (kind == "l") printf "%s%c", path, 0 > link_file
+					if (key in wanted || path in mounted) emit(path, key)
+					else if (kind == "s" && index(key, tmpdev ":") == 1) {
+						# Inspect fdinfo once, only if a socket pathname needs the fallback.
+						if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
+						if (keep_sockets || substr(path, match(path, /[^/]+$/)) in ambiguous_basename) emit(path, key)
+					}
 				}
-			}
-			status = close(cmd)
+				status = close(cmd)
+			} while (!complete && status == 1 && ++cut < 5)
+			if (cut == 5)
+				printf "%stmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile; the last one near %s\n", ENVIRON["ERR_TAG"], masked(path) > "/dev/stderr"
 			# /tmp terminates the list only when any gaps in coverage are known.
 			if (walked && (!status || (status == 1 && link_walk_denials(ENVIRON["WALK_ERRORS"]))))
 				printf "/tmp%c", 0 > link_file
 			# Preserve partial-walk evidence across the pipeline and strict exits.
 			if (walked && status == 1) print 1 > ENVIRON["PARTIAL_WALK"]
-			if (!walked || status < 0 || status > 1 ||
+			if (!walked || !complete || status < 0 || status > 1 ||
 				(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1
 		}'
 }
@@ -3132,13 +3140,22 @@ rules() {
 		fi
 	fi
 	# A mount at depth one must reach -prune, including in the active marker walk.
-	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
-		! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -fprint0 "$expired_markers" \) \
-		> "$scratch/markers" 2>/dev/null || {
-		[ "$?" -eq 1 ] || return 1
+	# Only a full walk of /tmp reaches /proc/self, as in in_use().
+	for _ in 1 2 3 4 5; do
+		walk_status=0
+		walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
+			-path /proc/self -fprint0 "$scratch/marker-walk-end" -o \
+			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -fprint0 "$expired_markers" \) \
+			> "$scratch/markers" 2>/dev/null || walk_status=$?
+		[ "$walk_status" -eq 1 ] && [ ! -s "$scratch/marker-walk-end" ] || break
+	done
+	if [ "$walk_status" -ne 0 ]; then
+		[ "$walk_status" -eq 1 ] || return 1
 		metric_partial_protection_walk=1
-		[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
-	}
+		[ -s "$scratch/marker-walk-end" ] ||
+			echo "${err_tag}tmpcleaner: five walks of /tmp for .tmpcleaner-keep markers ended early, as when a directory is moved meanwhile" >&2
+		[ -s "$scratch/marker-walk-end" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
+	fi
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
 	# Sort and warn for cleanup runs and exports; --check greps the raw list directly.
 	expired_markers_sorted=0

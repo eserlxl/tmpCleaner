@@ -598,6 +598,13 @@ reports `cannot apply path protections; nothing was removed`. Strict cleanup
 and previews exit 1, or 2 for `--check` and `--check0`. A task exiting, a
 descriptor closing or a directory entry disappearing during the walk is routine.
 
+A walk of `/tmp` ends early if a directory is moved to another one while the
+walk is four or more levels below it. tmpcleaner then repeats the walk, five
+walks at most. If none of them is complete, every run refuses, with this setting
+or without it, and reports that five walks of `/tmp` ended early. The message
+usually names the place where the last one ended: a program or user there keeps
+moving directories.
+
 Unset or empty tolerates partial results. A partial process scan warns
 `incomplete visibility into live processes` and names an affected `/proc`
 path, or the reason why `/proc` can hide processes
