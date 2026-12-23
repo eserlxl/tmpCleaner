@@ -602,9 +602,8 @@ Unset or empty tolerates partial results. A partial process scan warns
 `incomplete visibility into live processes` and names an affected `/proc`
 path, or the reason why `/proc` can hide processes
 ([limits](what-gets-deleted.md#limits)). Both modes stop if the run is PID 1
-and sees only itself, or if a group leader has exited and tmpcleaner cannot
-account for its surviving workers. Any value other than `1` or empty stops
-before cleaning. To enable strict mode for the service, add this drop-in with
+and sees only itself. Any value other than `1` or empty stops before cleaning.
+To enable strict mode for the service, add this drop-in with
 `sudo systemctl edit tmpcleaner.service`.
 
 ```ini

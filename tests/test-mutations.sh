@@ -248,7 +248,16 @@ socket-relative-fallback	} else keep_sockets = 1	} else keep_sockets = 0	FAIL: c
 socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the relative listener at 
 socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 
 socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
-zombie-leader-worker-count	threads[1] > workers[pid] + 1	threads[1] > workers[pid] + 2	FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers
+zombie-leader-worker-count	threads[1] <= workers[pid] + 1	threads[1] <= workers[pid] + 2	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
+zombie-leader-marked	&& !workers_seen(info, pid)) unreadable["/proc/" pid] = 1	&& 0) unreadable["/proc/" pid] = 1	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
+ending-worker-counted	if ((getline line < file) > 0) workers[parts[3]]++	if (0) workers[parts[3]]++	FAIL: strict check must tolerate an unreadable zombie task (leader-ending)
+gone-worker-not-counted	if ((getline line < file) > 0) workers[parts[3]]++	workers[parts[3]]++	FAIL: multi-threaded zombie leader check must report partial visibility (complete=1)
+exited-leader-not-counted	if (parts[5] == parts[3]) continue	if (0) continue	FAIL: multi-threaded zombie leader check must report partial visibility (complete=1)
+process-walk-repeat	[ "$walk_status" -gt 128 ] || break	break	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (once: exit 1, 1 walks)
+process-walk-signal-message	report_backend_signal "$walk_status" "find /proc"	:	FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record (always)
+process-walk-trace	> "$scratch/proc-inodes" 2> /dev/null	> "$scratch/proc-inodes" 2>> "$scratch/proc-errors"	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (traced: exit 1, 1 walks)
+process-walk-signal-refusal	{ [ "$walk_status" -eq 1 ] && [ -s "$scratch/proc-errors" ]; }	[ -s "$scratch/proc-errors" ]	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (denied: exit 0, 5 walks)
+process-walk-refusal	[ -s "$scratch/proc-errors" ]; } || return 1	[ -s "$scratch/proc-errors" ]; } || :	FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record (silent)
 tmpdir-lexical-scope	if (depth > 1 && components[1] == "tmp") {	if (1) {	FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates
 env-file-control-refusal	if (line ~ /[\001-\010\012-\037\177]/) {	if (0) {	FAIL: --env-file must reject control bytes fail-closed (esc-comment)
 env-file-double-quote-syntax	if (val ~ /[\\\044\140\t]/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF="$HOME/a.conf")

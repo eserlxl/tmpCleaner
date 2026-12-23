@@ -334,6 +334,8 @@ fi
 if [ -n "\${STAT_SHIM_HIDE_TASKS:-}" ]; then
 	for arg do
 		case "\$arg" in
+			# Sockets and directories seen through a task are no records of the task.
+			/proc/"\$STAT_SHIM_HIDE_TASKS"/task/*/root/*) set -- "\$@" "\$arg" ;;
 			/proc/"\$STAT_SHIM_HIDE_TASKS"/task/*) ;;
 			*) set -- "\$@" "\$arg" ;;
 		esac
@@ -377,6 +379,13 @@ cat > "$cfg/proc-find" <<SHIM
 #!/bin/sh
 [ "\${1:-}" = /proc ] || exec "$(command -v find)" "\$@"
 [ -z "\${FIND_SHIM_PROC_LOG:-}" ] || printf '%s\n' /proc >> "\$FIND_SHIM_PROC_LOG"
+# The first FIND_SHIM_PROC_ABORTS walks in the log die of a signal, after a denial.
+# FIND_SHIM_PROC_STOP is the PID of the run if it must be stopped too.
+if [ -n "\${FIND_SHIM_PROC_ABORTS:-}" ] && [ "\$(grep -c '' "\$FIND_SHIM_PROC_LOG")" -le "\$FIND_SHIM_PROC_ABORTS" ]; then
+	[ -z "\${FIND_SHIM_PROC_STOP:-}" ] || kill -TERM "\$FIND_SHIM_PROC_STOP"
+	echo "find: '/proc/999999009/task': Permission denied" >&2
+	kill -KILL \$\$
+fi
 # Scan the test shell and its descendants, including nested socket holders.
 # Unrelated host processes may deny inspection even on an otherwise idle host.
 proc_tree() {
@@ -392,8 +401,14 @@ groups=\$(proc_tree "\$FIND_SHIM_TEST_PID")
 set -- -regex '/proc/[0-9]+' ! -regex "/proc/(\${groups%|})" -prune -o "\$@"
 if [ -n "\${FIND_SHIM_DENIED_DIR:-}" ]; then
 	"$(command -v find)" /proc -nowarn -regextype posix-extended -path "\$FIND_SHIM_DENIED_DIR" -prune -o "\$@"
+	# Name tasks that end before their references are read.
+	for ended_task in \${FIND_SHIM_ENDED_TASKS:-}; do printf '%s/root\0' "\$ended_task"; done
 	printf "find: '%s': Permission denied\n" "\$FIND_SHIM_DENIED_DIR" >&2
-	exit 1
+	exit "\${FIND_SHIM_PROC_STATUS:-1}"
+fi
+if [ -n "\${FIND_SHIM_PROC_STATUS:-}" ]; then
+	"$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
+	exit "\$FIND_SHIM_PROC_STATUS"
 fi
 exec "$(command -v find)" /proc -nowarn -regextype posix-extended "\$@"
 SHIM
@@ -3803,16 +3818,25 @@ C
 		fi
 		if [ "$leader" = exited ]; then
 			# Some kernels still enumerate the worker. Hide its stat records
-			# on those kernels to exercise the failed scan before cleanup.
-			touch "$worker_root/unused"; old "$worker_root/unused"
-			status=0
-			STAT_SHIM_HIDE_TASKS=${visible:+$group_pid} CLEAN_SHIM_MARKER=$cfg/thread.clean TMPCLEANER_CONF=$cfg/thread.conf \
-				sh "$here/tmpcleaner" > /dev/null 2> "$cfg/thread.err" || status=$?
-			if [ "$status" -ne 1 ] || [ -e "$cfg/thread.clean" ] || [ ! -f "$worker_root/unused" ] ||
-				! grep -Fq "cannot inspect all workers of PID $group_pid after leader exit" "$cfg/thread.err"; then
-				echo 'FAIL: cleanup must stop before deletion when an exited leader has uninspectable workers'
-				fail=1
-			fi
+			# on those kernels to exercise a worker that the scan cannot inspect.
+			for complete_scan in 1 ''; do
+				touch "$worker_root/unused"; old "$worker_root/unused"
+				status=0
+				STAT_SHIM_HIDE_TASKS=${visible:+$group_pid} CLEAN_SHIM_MARKER=$cfg/thread.clean TMPCLEANER_CONF=$cfg/thread.conf \
+					TMPCLEANER_REQUIRE_COMPLETE_SCAN=$complete_scan sh "$here/tmpcleaner" > /dev/null 2> "$cfg/thread.err" || status=$?
+				if ! grep -Fxq "tmpcleaner: incomplete visibility into live processes (/proc/$group_pid)" "$cfg/thread.err"; then
+					echo "FAIL: an exited leader with uninspectable workers must report partial visibility (complete=$complete_scan)"
+					fail=1
+				fi
+				if [ "$complete_scan" = 1 ]; then
+					[ "$status" -eq 1 ] && [ ! -e "$cfg/thread.clean" ] && [ -f "$worker_root/unused" ]
+				else
+					[ "$status" -eq 0 ] && [ ! -e "$worker_root/unused" ]
+				fi || {
+					echo "FAIL: only a strict cleanup must stop when an exited leader has uninspectable workers (complete=$complete_scan)"
+					fail=1
+				}
+			done
 		fi
 		kill "$group_pid"; wait "$group_pid" 2>/dev/null || :
 		forget_pid "$group_pid"
@@ -18686,6 +18710,52 @@ for visibility in closed exited denied-exited; do
 	fi
 	finish_scan_worker
 done
+# find aborts when a thread ends while its fd directory is opened. A repeated walk
+# must replace the lost one, a lasting failure must refuse, and a stopped run must end.
+# In the silent and denied cases only the status tells of the signal. The trace of
+# sh -x is no diagnostic of the walk.
+for walk_case in once always silent denied stopped traced; do
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.walks"
+	walk_signal='' walk_trace=''
+	set -- env LC_ALL=C FIND_SHIM_PROC_LOG="$cfg/complete-scan.walks" FIND_SHIM_PROC_ABORTS=99
+	case "$walk_case" in
+		once) set -- "$@" FIND_SHIM_PROC_ABORTS=1; expected_status=0 expected_walks=2 ;;
+		always) expected_status=1 expected_walks=5 walk_signal=9 ;;
+		silent) set -- "$@" FIND_SHIM_PROC_ABORTS= FIND_SHIM_PROC_STATUS=141; expected_status=1 expected_walks=5 walk_signal=13 ;;
+		denied)
+			set -- "$@" FIND_SHIM_PROC_ABORTS= FIND_SHIM_DENIED_DIR=/proc/999999009/task FIND_SHIM_PROC_STATUS=129
+			expected_status=1 expected_walks=5 walk_signal=1 ;;
+		traced) set -- "$@" FIND_SHIM_PROC_ABORTS=; expected_status=0 expected_walks=1 walk_trace=-x ;;
+		stopped)
+			set -- sh -c 'export FIND_SHIM_PROC_STOP="$$"; exec "$@"' sh "$@" TMPCLEANER_SUMMARY=json
+			expected_status=143 expected_walks=1 ;;
+	esac
+	status=0
+	"$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" sh ${walk_trace:+"$walk_trace"} "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	walks=$(grep -c '' "$cfg/complete-scan.walks")
+	if [ "$status" -ne "$expected_status" ] || [ "$walks" -ne "$expected_walks" ] || [ ! -e "$fresh/held" ]; then
+		echo "FAIL: a run must repeat an aborted process walk a few times unless it is stopped ($walk_case: exit $status, $walks walks)"
+		fail=1
+	fi
+	case "$walk_case" in
+		once) [ ! -e "$fresh/old" ] && ! grep -Eq 'Killed|denied|signal' "$cfg/complete-scan.err" ;;
+		always|silent|denied)
+			[ -e "$fresh/old" ] && [ ! -e "$cfg/complete-scan.called" ] && ! grep -Eq 'Killed|denied' "$cfg/complete-scan.err" &&
+				grep -Fxq "tmpcleaner: find /proc terminated by signal $walk_signal" "$cfg/complete-scan.err" &&
+				grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err" ;;
+		traced) [ ! -e "$fresh/old" ] ;;
+		stopped)
+			[ -e "$fresh/old" ] && [ ! -e "$cfg/complete-scan.called" ] &&
+				grep -Fq '{"tmpcleaner":"run","exit_status":143,"failure":"signal",' "$cfg/complete-scan.err" ;;
+	esac || {
+		echo "FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record ($walk_case)"
+		fail=1
+	}
+done
+rm -f "$cfg/complete-scan.walks"
 # Visibility rechecks distinguish single-threaded zombie leaders and zombie
 # workers from multi-threaded zombie leaders whose workers may still be live.
 fake_proc=$cfg/fake-proc
@@ -18693,13 +18763,22 @@ mkdir -p "$fake_proc/999999001" "$fake_proc/999999002" "$fake_proc/999999003/tas
 printf 'Name:\tzombie1\nState:\tZ (zombie)\nTgid:\t999999001\nPid:\t999999001\nThreads:\t1\n' > "$fake_proc/999999001/status"
 printf 'Name:\tzombie2\nState:\tZ (zombie)\nTgid:\t999999002\nPid:\t999999002\nThreads:\t2\n' > "$fake_proc/999999002/status"
 printf 'Name:\tzworker\nState:\tZ (zombie)\nTgid:\t999999003\nPid:\t999999004\nThreads:\t2\n' > "$fake_proc/999999003/task/999999004/status"
-for zombie_case in leader-single worker; do
-	zombie_denied=/proc/999999001/task
-	[ "$zombie_case" = leader-single ] || zombie_denied=/proc/999999003/task/999999004/fd
+# A worker that still exists without a root has already closed its descriptors.
+mkdir -p "$fake_proc/999999005/task/999999006" "$fake_proc/999999002/task/999999002"
+printf 'Name:\tending\nState:\tZ (zombie)\nTgid:\t999999005\nPid:\t999999005\nThreads:\t2\n' > "$fake_proc/999999005/status"
+printf 'Name:\tending\nState:\tR (running)\nTgid:\t999999005\nPid:\t999999006\nThreads:\t2\n' > "$fake_proc/999999005/task/999999006/status"
+cp "$fake_proc/999999002/status" "$fake_proc/999999002/task/999999002/status"
+for zombie_case in leader-single worker leader-ending; do
+	ended_tasks=
+	case "$zombie_case" in
+		leader-single) zombie_denied=/proc/999999001/task ;;
+		worker) zombie_denied=/proc/999999003/task/999999004/fd ;;
+		leader-ending) zombie_denied=/proc/999999005/task ended_tasks=/proc/999999005/task/999999006 ;;
+	esac
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
 	status=0
-	check_out=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+	check_out=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" FIND_SHIM_ENDED_TASKS="$ended_tasks" \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $fresh/old" ] || [ ! -e "$fresh/old" ] ||
@@ -18709,7 +18788,7 @@ for zombie_case in leader-single worker; do
 	fi
 	rm -f "$cfg/complete-scan.prom"
 	status=0
-	env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" \
+	env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" FIND_SHIM_ENDED_TASKS="$ended_tasks" \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
@@ -18719,10 +18798,12 @@ for zombie_case in leader-single worker; do
 		fail=1
 	fi
 done
+# The leader itself and a worker that has gone do not account for the live worker.
 for complete_scan in 1 unset ''; do
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
 	set -- env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR=/proc/999999002/task \
+		FIND_SHIM_ENDED_TASKS='/proc/999999002/task/999999002 /proc/999999002/task/999999009' \
 		TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
 	[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
