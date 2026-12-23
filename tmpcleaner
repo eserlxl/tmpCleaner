@@ -3804,7 +3804,7 @@ if [ "${1:-}" = --status ]; then
 		resolve_path -e -- "$2" && [ "$resolved_path" = "$same_file_first" ]
 	}
 	# Succeed when a service command is the tmpcleaner copy $1 or names it as an
-	# absolute argument, as a flock or nice wrapper does.
+	# argument, as a flock or nice wrapper does.
 	service_runs() {
 		while IFS= read -r exec_file; do
 			! same_file "$1" "$exec_file" || return 0
@@ -3812,6 +3812,32 @@ if [ "${1:-}" = --status ]; then
 $exec_files
 EOF
 		return 1
+	}
+	# Set exec_program to the path of the ExecStart= program $1. systemd looks a name
+	# without a slash up in fixed directories, not in the caller's PATH. A name found
+	# nowhere gets the last one. ExecSearchPath= is not taken into account.
+	find_exec() {
+		exec_program=$1
+		case "$1" in */*) return ;; esac
+		for exec_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin; do
+			exec_program=$exec_dir/$1
+			[ ! -f "$exec_program" ] || [ ! -x "$exec_program" ] || return 0
+		done
+	}
+	# Set nearest_dir to the nearest parent of the absolute path $1 that exists.
+	nearest_parent() {
+		nearest_dir=${1%/*}
+		while [ -n "$nearest_dir" ] && [ ! -e "$nearest_dir" ] && [ ! -L "$nearest_dir" ]; do
+			nearest_dir=${nearest_dir%/*}
+		done
+		nearest_dir=${nearest_dir:-/}
+	}
+	# Succeed when this caller cannot tell whether $1 exists, because it lies below a
+	# directory that only others can search.
+	path_hidden() {
+		resolve_path -m -- "$1" || return 1
+		nearest_parent "$resolved_path"
+		[ -d "$nearest_dir" ] && [ ! -x "$nearest_dir" ]
 	}
 	# Succeed when EnvironmentFile= entry $2 is optional ($1 is yes) and nothing
 	# lies at its absolute path, so systemd reads nothing from it. A wildcard or
@@ -3823,11 +3849,8 @@ EOF
 			''|[!/]*|*'*'*|*'?'*|*'['*|*'\'*) return 1 ;;
 		esac
 		[ ! -e "$2" ] && [ ! -L "$2" ] || return 1
-		env_file_dir=${2%/*}
-		while [ -n "$env_file_dir" ] && [ ! -e "$env_file_dir" ] && [ ! -L "$env_file_dir" ]; do
-			env_file_dir=${env_file_dir%/*}
-		done
-		[ -d "${env_file_dir:-/}" ] && [ -x "${env_file_dir:-/}" ]
+		nearest_parent "$2"
+		[ -d "$nearest_dir" ] && [ -x "$nearest_dir" ]
 	}
 	# Succeed when every service EnvironmentFile= entry that systemd reads
 	# matches --env-file, and set env_files_read when any entry is read.
@@ -3847,8 +3870,10 @@ EOF
 		return 0
 	}
 	# Save the properties $2 of unit $1; fail when systemctl or its bus is unavailable.
+	# In a chroot systemctl prints nothing and succeeds; systemd always gives LoadState=.
 	show_unit() {
-		LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$2" -- "$1" > "$scratch/show-$1" 2>/dev/null
+		LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$2" -- "$1" > "$scratch/show-$1" 2>/dev/null &&
+			[ -s "$scratch/show-$1" ]
 	}
 	# Load the properties saved for unit $1 into unit_* variables and describe
 	# its state in unit_state. Multi-valued properties keep one value per line.
@@ -3860,7 +3885,7 @@ EOF
 		unit_protect_home='' unit_user='' unit_dynamic_user=''
 		unit_private_pids='' unit_private_users='' unit_lacks_ptrace=''
 		unit_runtime_dir='' unit_runtime_preserve='' unit_state_dir='' unit_cache_dir='' unit_logs_dir='' unit_config_dir=''
-		unit_result='' unit_code='' unit_status='' unit_exit_time='' unit_timeout_start=''
+		unit_result='' unit_pid='' unit_code='' unit_status='' unit_exit_time='' unit_timeout_start=''
 		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
 			unit_value=${unit_line#*=}
 			case "$unit_line" in
@@ -3916,6 +3941,7 @@ EOF
 				LogsDirectory=*) unit_logs_dir=$unit_value ;;
 				ConfigurationDirectory=*) unit_config_dir=$unit_value ;;
 				Result=*) unit_result=$unit_value ;;
+				ExecMainPID=*) unit_pid=$unit_value ;;
 				ExecMainCode=*) unit_code=$unit_value ;;
 				ExecMainStatus=*) unit_status=$unit_value ;;
 				ExecMainExitTimestamp=*) unit_exit_time=$unit_value ;;
@@ -4332,7 +4358,7 @@ EOF
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
 		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload,Unit &&
-		show_unit tmpcleaner.service LoadState,UnitFileState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,PrivatePIDs,PrivateUsers,CapabilityBoundingSet,RuntimeDirectory,RuntimeDirectoryPreserve,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
+		show_unit tmpcleaner.service LoadState,UnitFileState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,SubState,Result,ExecMainPID,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,PrivatePIDs,PrivateUsers,CapabilityBoundingSet,RuntimeDirectory,RuntimeDirectoryPreserve,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
 		status_systemd=1
 		load_unit tmpcleaner.service
 		status_service_names=$unit_names
@@ -4414,7 +4440,7 @@ EOF
 		fi
 		status_mlock=${status_metrics%.prom}.lck
 		if [ ! -d "$status_mdir" ]; then
-			if ! status_unit_creates_mdir; then
+			if ! status_unit_creates_mdir && ! path_hidden "$status_mdir"; then
 				status_line warning "metrics directory $status_mdir is missing or not a directory; runs cannot write metrics"
 			fi
 		fi
@@ -4546,7 +4572,7 @@ EOF
 	status_hint=
 	if [ "$unit_load" = loaded ] && [ -z "$status_timer_target" ]; then
 		case "$unit_file" in
-			enabled|enabled-runtime|linked|linked-runtime|static|generated|transient)
+			enabled|enabled-runtime|static|generated|transient)
 				[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer' ;;
 			*)
 				if [ "$unit_active" = active ]; then
@@ -4625,9 +4651,10 @@ EOF
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
 	case "$path_copy" in /*) ;; *) path_copy= ;; esac
-	# exec_files collects every program and absolute argument, one per line. The copy
-	# warnings name the first tmpcleaner among them, or else the first program.
-	exec_files='' exec_first='' exec_copy=''
+	# exec_files collects every program, absolute argument and argument that is just
+	# tmpcleaner, one per line. The copy warnings name the first tmpcleaner among them,
+	# or else the first program.
+	exec_files='' exec_first='' exec_copy='' exec_cleans='' exec_dry_run=''
 	while IFS= read -r status_exec; do
 		case "$status_exec" in *'path='*' ; argv[]='*) ;; *) continue ;; esac
 		exec_path=${status_exec#*path=}
@@ -4636,8 +4663,17 @@ EOF
 		exec_argv=${exec_argv%%' ; ignore_errors='*}
 		status_record service_command "$exec_argv"
 		status_line 'service command' "$exec_argv"
+		find_exec "$exec_path"
+		exec_path=$exec_program
+		# A shell line that goes on after tmpcleaner may clean, whatever its --dry-run belongs to.
+		exec_run='' exec_dry=''
+		case "$exec_path$nl$exec_argv" in
+			*/tmpcleaner"$nl"*) exec_run=1 ;;
+			*tmpcleaner*[\;\&\|]*) exec_cleans=1 ;;
+		esac
 		if [ ! -f "$exec_path" ] || [ ! -x "$exec_path" ]; then
-			status_line warning "the service runs $exec_path, which is missing or not executable"
+			path_hidden "$exec_path" ||
+				status_line warning "the service runs $exec_path, which is missing or not executable"
 		fi
 		exec_files=$exec_files$exec_path$nl
 		[ -n "$exec_first" ] || exec_first=$exec_path
@@ -4645,14 +4681,24 @@ EOF
 		while [ -n "$exec_words" ]; do
 			exec_word=${exec_words%% *}
 			exec_words=${exec_words#* }
+			[ "$exec_word" != --dry-run ] || exec_dry=$exec_run
+			[ "$exec_word" != tmpcleaner ] || { find_exec tmpcleaner; exec_word=$exec_program; }
 			case "$exec_word" in /*) exec_files=$exec_files$exec_word$nl ;; *) continue ;; esac
 			case "$exec_word" in
 				*/tmpcleaner)
+					if { [ -f "$exec_word" ] && [ -x "$exec_word" ]; } || path_hidden "$exec_word"; then
+						exec_run=1
+					fi
 					if [ -z "$exec_copy" ] && [ -f "$exec_word" ] && [ -x "$exec_word" ]; then
 						exec_copy=$exec_word
 					fi ;;
 			esac
 		done
+		if [ -n "$exec_dry" ]; then
+			exec_dry_run=1
+		elif [ -n "$exec_run" ]; then
+			exec_cleans=1
+		fi
 	done <<EOF
 $unit_exec
 EOF
@@ -4686,7 +4732,12 @@ EOF
 		status_line warning "TMPCLEANER_CLEANUP_TIMEOUT=${status_cleanup_timeout}s is not shorter than tmpcleaner.service TimeoutStartSec=$unit_timeout_start; systemd may stop the service before cleanup times out"
 	fi
 	status_rehearsal=off
-	if ! env_files_checked; then
+	if [ -n "$exec_dry_run" ] && [ -z "$exec_cleans" ]; then
+		env_files_checked || : # only for env_files_read
+		status_rehearsal=on
+		status_record rehearsal_state on rehearsal_preview 1 rehearsal_source ExecStart
+		status_line rehearsal 'on (--dry-run in ExecStart=): timer runs remove nothing'
+	elif ! env_files_checked; then
 		status_rehearsal=unknown
 		status_record rehearsal_state unknown
 		status_line rehearsal 'unknown (pass the EnvironmentFile= as --env-file=FILE to check it)'
@@ -4719,6 +4770,12 @@ EOF
 		*) status_when=" at $unit_exit_time" ;;
 	esac
 	case "$unit_code" in
+		0)
+			# systemd keeps the PID of a process that it started and that has not ended yet.
+			case "$unit_pid" in
+				''|0) status_term='main process not started' ;;
+				*) status_term='main process still running' ;;
+			esac ;;
 		2) status_term="signal ${unit_status:-unknown}" ;;
 		3) status_term="signal ${unit_status:-unknown}, core dumped" ;;
 		*) status_term='' ;;
@@ -4746,7 +4803,7 @@ EOF
 					status_core=0
 					[ "$unit_code" != 3 ] || status_core=1
 					status_record last_signal "$unit_status" last_core "$status_core" ;;
-				*) status_record last_exit "$unit_status" ;;
+				*) [ "$unit_code" = 0 ] || status_record last_exit "$unit_status" ;;
 			esac ;;
 	esac
 	exit "$status_exit"

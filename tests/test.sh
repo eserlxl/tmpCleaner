@@ -13678,6 +13678,8 @@ cat > "$cfg/st-bin/systemctl" <<'SHIM'
 #!/bin/sh
 printf '%s\n' "$*" >> "$SYSTEMCTL_SHIM_LOG"
 [ -z "${SYSTEMCTL_SHIM_FAIL:-}" ] || { echo 'Failed to connect to bus: No such file or directory' >&2; exit 1; }
+# In a chroot, systemctl ignores show with a note on stderr and exits 0.
+[ -z "${SYSTEMCTL_SHIM_CHROOT:-}" ] || { echo "Running in chroot, ignoring command 'show'" >&2; exit 0; }
 [ "$1" = show ] || exit 64
 if [ "${3:-}" = --timestamp=unix ]; then
 	# The run-age snapshot: the unit state from the unit file, or ActiveState
@@ -13721,12 +13723,15 @@ printf 'LoadState=loaded\nUnitFileState=static\nActiveState=active\nSubState=wai
 	> "$cfg/st-units/systemd-tmpfiles-clean.timer"
 # --status looks for other installed copies at two fixed paths. A script copy with fixture
 # paths for them keeps every --status case independent of the copies installed on the
-# test host; st_run runs it unless st_script names another script.
+# test host; st_run runs it unless st_script names another script. The directories where
+# systemd looks up a program without a path are fixture directories too.
 st_copies=$cfg/st-copies
 mkdir "$st_copies" "$st_copies/local" "$st_copies/pkg"
-sed "s|in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do|in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do|" \
+sed "s|in /usr/local/bin/tmpcleaner /usr/bin/tmpcleaner; do|in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do|
+	s|in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin; do|in $st_copies/local $st_copies/pkg $st_copies; do|" \
 	"$here/tmpcleaner" > "$st_copies/script"
-if [ "$(grep -Fc "in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do" "$st_copies/script")" -ne 1 ]; then
+if [ "$(grep -Fc "in $st_copies/local/tmpcleaner $st_copies/pkg/tmpcleaner; do" "$st_copies/script")" -ne 1 ] ||
+	[ "$(grep -Fc "in $st_copies/local $st_copies/pkg $st_copies; do" "$st_copies/script")" -ne 1 ]; then
 	echo 'FAIL: the --status fixture must replace the installed copy paths exactly once'
 	fail=1
 fi
@@ -13982,6 +13987,19 @@ st_units "$cfg/st-bin/tmpcleaner" '' "$(printf '%s\nActiveState=inactive' "$st_l
 st_ready_check inactive-timer 1 0 'start it with: systemctl start tmpcleaner.timer'
 st_units "$cfg/st-bin/tmpcleaner" '' "$(printf '%s\nUnitFileState=disabled' "$st_live_timer")" tmpcleaner.service
 st_ready_check timer-hint 1 0 'enable it with: systemctl enable tmpcleaner.timer'
+# Nothing starts a linked timer at boot, so it still needs systemctl enable.
+for st_ufs in linked linked-runtime; do
+	st_units "$cfg/st-bin/tmpcleaner" '' "$(printf '%s\nUnitFileState=%s' "$st_live_timer" "$st_ufs")" tmpcleaner.service
+	st_ready_check "$st_ufs-timer" 1 0 'enable it with: systemctl enable tmpcleaner.timer'
+	st_run
+	if ! st_has "timer: tmpcleaner.timer $st_ufs, active (waiting); enable it with: systemctl enable tmpcleaner.timer"; then
+		echo "FAIL: --status must suggest systemctl enable tmpcleaner.timer for an active linked timer ($st_ufs)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_units "$cfg/st-bin/tmpcleaner" '' "UnitFileState=$st_ufs" tmpcleaner.service
+	st_ready_check "inactive-$st_ufs-timer" 1 0 'start it with: systemctl enable --now tmpcleaner.timer'
+done
 st_units "$cfg/st-bin/tmpcleaner" '' "$(printf '%s\nSubState=elapsed\nNextElapseUSecMonotonic=infinity' "$st_live_timer")" tmpcleaner.service
 st_ready_check unscheduled-timer 1 0 'timer next run: not scheduled'
 st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" other.service
@@ -14005,6 +14023,71 @@ printf 'TMPCLEANER_PREVIEW=summary\n' > "$cfg/st.env"
 st_ready_check rehearsal-env-file 1 0 'rehearsal: on' "--env-file=$cfg/st.env"
 printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st.env"
 st_ready_check live-env-file 0 0 'rehearsal: off' "--env-file=$cfg/st.env"
+# --dry-run after tmpcleaner in every command that runs it is a rehearsal too, whatever an
+# EnvironmentFile= says. A command that cleans, or --dry-run of another program, keeps it off.
+st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)" \
+	"$st_live_timer" tmpcleaner.service "$cfg/st-bin/tmpcleaner --dry-run" "$cfg/st-bin/tmpcleaner --quiet --dry-run"
+st_ready_check rehearsal-dry-run 1 0 'rehearsal: on (--dry-run in ExecStart=): timer runs remove nothing'
+st_run --json "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"rehearsal":{"state":"on","preview":"1","source":"ExecStart","env_file":null}' "$cfg/st.out" ||
+	! grep -Fq '"warnings":[]}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report --dry-run in ExecStart= as a rehearsal without a warning about a matching --env-file'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_case in second-command other-program shell-and shell-other shell-glued; do
+	case "$st_case" in
+		second-command) st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" tmpcleaner.service \
+			"$cfg/st-bin/tmpcleaner --dry-run" "$cfg/st-bin/tmpcleaner" ;;
+		other-program) st_units "$cfg/st-units/other-tmpcleaner" '' "$st_live_timer" tmpcleaner.service \
+			"$cfg/st-units/other-tmpcleaner --dry-run $cfg/st-bin/tmpcleaner" ;;
+		shell-and) st_units /bin/sh '' "$st_live_timer" tmpcleaner.service \
+			"/bin/sh -c $cfg/st-bin/tmpcleaner --dry-run && $cfg/st-bin/tmpcleaner" ;;
+		shell-other) st_units /bin/sh '' "$st_live_timer" tmpcleaner.service \
+			"/bin/sh -c $cfg/st-bin/tmpcleaner | other --dry-run" ;;
+		shell-glued) st_units /bin/sh '' "$st_live_timer" tmpcleaner.service \
+			"/bin/sh -c $cfg/st-bin/tmpcleaner; true" "$cfg/st-bin/tmpcleaner --dry-run" ;;
+	esac
+	st_run --require-ready
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! st_has 'rehearsal: off'; then
+		echo "FAIL: --status must keep rehearsal off while an ExecStart= command runs tmpcleaner without --dry-run ($st_case)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# A directory named tmpcleaner is no command. The program itself counts even when it is
+# missing, and so does an argument that this caller cannot look up.
+mkdir -p "$cfg/st-named/tmpcleaner" "$cfg/st-named/locked"
+cp "$cfg/st-bin/tmpcleaner" "$cfg/st-named/locked/tmpcleaner"
+chmod 000 "$cfg/st-named/locked"
+for st_case in directory-argument missing-program program-argument hidden-argument; do
+	st_command='' st_second=''
+	case "$st_case" in
+		directory-argument)
+			st_program=$cfg/st-units/other-tmpcleaner
+			st_command="$st_program -p $cfg/st-named/tmpcleaner"
+			st_second="$cfg/st-bin/tmpcleaner --dry-run" ;;
+		missing-program) st_program=$cfg/st-named/absent/tmpcleaner ;;
+		program-argument)
+			st_program=$cfg/st-bin/tmpcleaner
+			st_command="$st_program --dry-run --quiet;" ;;
+		hidden-argument)
+			st_program=$cfg/st-units/other-tmpcleaner
+			st_command="$st_program $cfg/st-named/locked/tmpcleaner --dry-run" ;;
+	esac
+	st_units "$st_program" '' "$st_live_timer" tmpcleaner.service \
+		"${st_command:-$st_program --dry-run}" "$st_second"
+	st_run --require-ready
+	if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'rehearsal: on (--dry-run in ExecStart=): timer runs remove nothing'; then
+		echo "FAIL: --status must report a rehearsal when every ExecStart= command that runs tmpcleaner has --dry-run ($st_case)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+chmod 700 "$cfg/st-named/locked"
+rm -r -- "$cfg/st-named"
 # systemd reads nothing from a missing optional EnvironmentFile=-PATH, so it
 # cannot hold rehearsal unknown; a missing required file still does.
 st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-absent.env (ignore_errors=yes)" \
@@ -14182,6 +14265,8 @@ st_units "$cfg/st-bin/tmpcleaner" LoadState=masked "$st_live_timer" tmpcleaner.s
 st_age_check masked-service 1min 1 'the service is not loaded'
 st_env=SYSTEMCTL_SHIM_FAIL=1
 st_age_check no-systemd 1min 1 'systemd is unavailable'
+st_env=SYSTEMCTL_SHIM_CHROOT=1
+st_age_check chroot 1min 1 'systemd is unavailable'
 
 st_env=MKTEMP_SHIM_FAIL=both
 st_run --max-run-age=1s --max-run-age=2s
@@ -14203,6 +14288,14 @@ rm -f "$cfg/st-bin/date"
 st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" tmpcleaner.service
 st_env=SYSTEMCTL_SHIM_FAIL=1
 st_ready_check no-systemd 1 0 'systemd: unavailable'
+st_env=SYSTEMCTL_SHIM_CHROOT=1
+st_ready_check chroot 1 0 'systemd: unavailable'
+st_run --json
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! grep -Fq '"systemd_available":false,' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report systemd_available false when systemctl prints nothing'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_env='TMPFILES_SHIM_VERSION=systemd 255'
 st_ready_check unchecked-config 1 0 'not checked (--check-config needs systemd-tmpfiles 256 or newer)'
 st_env=TMPCLEANER_PREVIEW=invalid
@@ -16115,8 +16208,8 @@ if [ "$st_status" -ne 1 ] || ! st_untouched ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
-# An enabled or linked inactive timer suggests starting it without re-enabling.
-for st_ufs in enabled enabled-runtime linked linked-runtime; do
+# An enabled inactive timer suggests starting it without re-enabling.
+for st_ufs in enabled enabled-runtime; do
 	st_units "$cfg/st-bin/tmpcleaner" '' "UnitFileState=$st_ufs"
 	st_run
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -16282,6 +16375,33 @@ st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! st_has 'last run: none recorded'; then
 	echo 'FAIL: --status must not report a failed run when ActiveState=inactive and Result= is empty'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# ExecMainCode=0 means that there is no exit status: systemd never started the main
+# process, or it still runs and has a PID, as while a timed-out run is being stopped.
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=failed\nResult=resources\nExecMainPID=0\nExecMainCode=0\nExecMainStatus=0')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (resources, main process not started)'; then
+	echo 'FAIL: --status must report ExecMainCode=0 as a main process that was not started'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! grep -Fq '"last_run":{"state":"failed","result":"resources","exit_code":null,"signal":null,"core_dumped":null,"timestamp":null}' "$cfg/st.out"; then
+	echo 'FAIL: --status --json must report a null last_run exit_code for ExecMainCode=0'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" \
+	"$(printf 'ActiveState=deactivating\nResult=timeout\nExecMainPID=4242\nExecMainCode=0\nExecMainStatus=0')"
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has 'last run: failed (timeout, main process still running)'; then
+	echo 'FAIL: --status must report an unfinished main process as still running'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
@@ -16649,8 +16769,9 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	fail=1
 fi
 # An ExecStart= that wraps the PATH copy or accompanies it runs that copy, so it is no
-# shadowed command. The fixture paths for the two installed copies are empty until the
-# cases below place copies there.
+# shadowed command. systemd looks up a program without a path in its own directories. The
+# fixture paths for the two installed copies are empty until the cases below place copies
+# there.
 mkdir "$st_copies/lock" "$st_copies/dir" "$st_copies/dir/tmpcleaner"
 for st_copy in flock true; do
 	printf '#!/bin/sh\nexit 0\n' > "$st_copies/$st_copy"
@@ -16678,6 +16799,31 @@ st_ready_check exec-second-command 0 0 "service command: $st_copies/true --after
 st_units "$st_copies/true" '' "$st_live_timer" tmpcleaner.service '' "$cfg/st-bin/tmpcleaner"
 st_exec_check first-command "\"$st_copies/true\",\"$cfg/st-bin/tmpcleaner\"" ''
 st_ready_check exec-first-command 0 0 "service command: $st_copies/true"
+mkdir "$st_copies/cwd" "$st_copies/pkg/flock" # the caller's directory and a directory entry do not count
+: > "$st_copies/local/flock"
+cp "$st_copies/flock" "$st_copies/cwd/absent"
+ln -s "$cfg/st-bin/tmpcleaner" "$st_copies/local/tmpcleaner"
+st_units flock '' "$st_live_timer" tmpcleaner.service "flock -n $st_copies/lock/x $cfg/st-bin/tmpcleaner"
+st_exec_check bare-program "\"flock -n $st_copies/lock/x $cfg/st-bin/tmpcleaner\"" ''
+st_ready_check exec-bare-program 0 0 "service command: flock -n $st_copies/lock/x $cfg/st-bin/tmpcleaner"
+st_units tmpcleaner '' "$st_live_timer" tmpcleaner.service
+st_exec_check bare-tmpcleaner '"tmpcleaner"' ''
+st_units "$st_copies/flock" '' "$st_live_timer" tmpcleaner.service "$st_copies/flock -n $st_copies/lock/x tmpcleaner"
+st_exec_check bare-argument "\"$st_copies/flock -n $st_copies/lock/x tmpcleaner\"" ''
+st_units absent '' "$st_live_timer" tmpcleaner.service "absent $cfg/st-bin/tmpcleaner"
+st_old_pwd=$PWD
+cd "$st_copies/cwd"
+st_exec_check absent-program "\"absent $cfg/st-bin/tmpcleaner\"" \
+	"\"the service runs $st_copies/absent, which is missing or not executable\""
+cd "$st_old_pwd"
+rm -r -- "$st_copies/cwd" "$st_copies/pkg/flock" "$st_copies/local/flock" "$st_copies/local/tmpcleaner"
+mkdir "$st_copies/locked" # what lies below a directory that this caller cannot search may exist
+cp "$st_copies/flock" "$st_copies/locked/flock"
+st_units "$st_copies/locked/flock" '' "$st_live_timer" tmpcleaner.service "$st_copies/locked/flock $cfg/st-bin/tmpcleaner"
+chmod 000 "$st_copies/locked"
+st_exec_check hidden-program "\"$st_copies/locked/flock $cfg/st-bin/tmpcleaner\"" ''
+chmod 700 "$st_copies/locked"
+rm -r -- "$st_copies/locked"
 # Without a command there is no copy to compare, and a copy with another name is named as
 # the first program.
 st_units '' '' "$st_live_timer" tmpcleaner.service
@@ -16842,9 +16988,26 @@ if [ -e "$st_mdir/ok/fresh.prom" ] || [ -e "$st_mdir/ok/fresh.lck" ] ||
 	echo 'FAIL: --status must keep healthy metrics destinations completely read-only'
 	fail=1
 fi
+# A directory that this caller cannot look up may exist for the root runs.
+mkdir -p "$st_mdir/locked/coll"
+ln -s "$st_mdir/locked/coll" "$st_mdir/locked-link"
+for st_m_dir in "$st_mdir/locked/coll" "$st_mdir/locked-link"; do
+	st_env="TMPCLEANER_METRICS=$st_m_dir/m.prom"
+	chmod 000 "$st_mdir/locked"
+	st_run
+	chmod 700 "$st_mdir/locked"
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'metrics directory ' "$cfg/st.out"; then
+		echo "FAIL: --status must not call a metrics directory missing that the caller cannot look up ($st_m_dir)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+rm -r -- "$st_mdir/locked" "$st_mdir/locked-link"
 # Missing and non-directory collector directories warn with exit 0 from caller env,
 # --env-file (including without systemd), and service Environment=, and mask control bytes.
-for st_m_dir in "$st_mdir/missing" "$st_mdir/notdir" "$st_mdir/dangling-dir"; do
+for st_m_dir in "$st_mdir/missing" "$st_mdir/notdir" "$st_mdir/dangling-dir" "$st_mdir/notdir/below" "$st_mdir/dangling-dir/below"; do
 	st_env="TMPCLEANER_METRICS=$st_m_dir/m.prom"
 	st_run
 	st_env=''

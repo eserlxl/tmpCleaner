@@ -93,6 +93,11 @@ When systemd has not loaded the service, the report ends at the `service:` line.
   service's `Environment=` enables it.
 - `on (TMPCLEANER_PREVIEW=1 in FILE): timer runs remove nothing`: the service's
   `EnvironmentFile=` enables it. `FILE` is the `--env-file` path.
+- `on (--dry-run in ExecStart=): timer runs remove nothing`: every `ExecStart=`
+  command that runs `tmpcleaner` gives it `--dry-run`. This form comes before
+  the others. An argument that names an installed `tmpcleaner` counts as running
+  it. A shell command line that goes on after `tmpcleaner` (`;`, `&` or `|`)
+  counts as one that cleans.
 - `unknown (pass the EnvironmentFile= as --env-file=FILE to check it)`: the
   service reads an `EnvironmentFile=` that `--env-file` does not cover.
 
@@ -110,13 +115,23 @@ read it.
 When the service uses `TMPCLEANER_PREVIEW=summary`, the line shows that value in
 place of `TMPCLEANER_PREVIEW=1`.
 
-`last run:` has four forms:
+The report does not see a rehearsal that `ExecStart=` turns on in another way:
+in a wrapper script, with `env TMPCLEANER_PREVIEW=1`, or through an `--env-file=`
+option. It does not notice either when a command only reports, such as
+`tmpcleaner --print-rules`. Check the `service command:` line for these.
+
+`last run:` has six forms:
 
 - `none recorded`: systemd has no finished run on record.
 - `running now`: a run is in progress.
 - `succeeded (exit status 0) at TIME`: the last run succeeded.
 - `failed (RESULT, exit status N) at TIME`: the last run failed. `RESULT` is
   systemd's name for the cause, such as `exit-code` or `timeout`.
+- `failed (RESULT, main process not started)`: systemd could not start the
+  command (`ExecMainCode=0`), for example because a required `EnvironmentFile=`
+  is missing.
+- `failed (RESULT, main process still running)`: systemd gave up on the run, for
+  example after `TimeoutStartSec=`, and its process has not ended yet.
 
 When a signal ended the run, `signal N` replaces `exit status N`
 (`ExecMainCode=2` in systemd). After a core dump it is `signal N, core dumped`
@@ -146,7 +161,7 @@ the settings to keep out of the service.
 | --- | --- | --- |
 | `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. A name that starts with a dot gives no warning. | Rename it to end in `.conf`, or move it out of the directory. |
 | `<pending file> exists; merge new defaults into <config file>; review it with: <command>` | An upgrade left new defaults beside the configuration file, in a `.new` or `.pacnew` copy. The command is `tmpcleaner --check-config` with `--review-defaults=new` or `--review-defaults=pacnew`. It starts with `TMPCLEANER_CONF=` and the file when the configuration file is not `/etc/tmpcleaner/tmpcleaner.conf`. | Follow [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade). |
-| `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. A missing directory gives no warning when systemd creates it at each start of the loaded `tmpcleaner.service`: a `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` or `ConfigurationDirectory=` directory, or a parent of one. This check follows symlinks too: a directory matches when it matches either as written or as the directory it leads to, so `/var/run/tmpcleaner` matches `RuntimeDirectory=tmpcleaner` where `/var/run` leads to `/run`. | Create the directory, or correct the setting. If `ReadWritePaths=` names the missing directory, the service does not start until it exists. |
+| `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. A missing directory gives no warning when systemd creates it at each start of the loaded `tmpcleaner.service`: a `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` or `ConfigurationDirectory=` directory, or a parent of one. This check follows symlinks too: a directory matches when it matches either as written or as the directory it leads to, so `/var/run/tmpcleaner` matches `RuntimeDirectory=tmpcleaner` where `/var/run` leads to `/run`. There is no warning either when you may not search a directory on the path, because the report cannot tell then whether the metrics directory exists; `sudo tmpcleaner --status` can. | Create the directory, or correct the setting. If `ReadWritePaths=` names the missing directory, the service does not start until it exists. |
 | `metrics target <file> is a directory or symlink to a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` path itself leads to a directory. The check does not read or judge the contents of a `.prom` file. | Move the directory or symlink away, or choose another file name. |
 | `metrics lock <path> is a symlink or not a directory; runs cannot write metrics` | Runs lock a directory beside the `.prom` file. It has the same name with `.lck` in place of `.prom`. Something else has that name. | Move it away. The next run that writes metrics creates the lock directory. |
 | `/tmp is mounted read-only; cleanup cannot remove entries` | `/proc/self/mountinfo` lists `ro` in the per-mount or superblock options of `/tmp`. A disk error can cause this on a file system mounted with `errors=remount-ro`. | Find the cause, then make `/tmp` writable again. |
@@ -166,8 +181,8 @@ the settings to keep out of the service.
 | `tmpcleaner.service has PrivatePIDs=yes; the service sees only its own processes, so in-use protection cannot work` | The service has a PID namespace of its own. When the unit starts tmpcleaner directly, the run is PID 1, sees only itself and refuses. Behind a wrapper that stays its parent, the run only warns and can remove files that hidden processes hold open. With [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](configuration.md#require-complete-protection-walks) it refuses. Any other visible process, such as the reader of its output in a pipe, silences the warning. Such files can then be removed also with that setting. | Remove `PrivatePIDs=yes`. |
 | `tmpcleaner.service has PrivateUsers=yes; the user namespace hides other users' open files from in-use protection` | The service has a user namespace of its own, so it may not inspect processes outside it, those of root included. A run warns and can remove files that only those processes hold open. With [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](configuration.md#require-complete-protection-walks) it refuses. systemd reports every mode of `PrivateUsers=` as `yes`. | Remove `PrivateUsers=`, whatever its mode. |
 | `tmpcleaner.service CapabilityBoundingSet= lacks CAP_SYS_PTRACE; other users' open files are hidden from in-use protection` | Without this capability, the service may not inspect processes of other users, or root processes with more capabilities than its own. A run warns and can remove files that only those processes hold open. With [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](configuration.md#require-complete-protection-walks) it refuses. `ProtectProc=` alone gives no warning, because it hides nothing from a root service that has the capability. If something outside the unit removes the capability, for example a container manager, the run reports it and `--status` does not. | Remove `CapabilityBoundingSet=`, or keep `CAP_SYS_PTRACE` in the set. |
-| `the service runs <program>, which is missing or not executable` | The program of an `ExecStart=` command is not an executable file, so the command cannot run. | Install the program again, or correct `ExecStart=`. |
-| `tmpcleaner on PATH is <file>, but the service runs <program>` | The `tmpcleaner` that you run by name is not a copy that the service runs. The service runs a copy when any `ExecStart=` command starts it directly, or names it as an absolute argument of a wrapper such as `flock` or `nice`. | Remove the copy that you do not want, or put the service's copy first on `PATH`. |
+| `the service runs <program>, which is missing or not executable` | The program of an `ExecStart=` command is not an executable file, so the command cannot run. A name without a path is looked up where systemd looks: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin` and `/usr/bin`; `ExecSearchPath=` is not taken into account. Without root, the warning also appears for a program that only root may execute, and is left out for one below a directory that you may not search. `sudo tmpcleaner --status` gives the right answer. | Install the program again, or correct `ExecStart=`. |
+| `tmpcleaner on PATH is <file>, but the service runs <program>` | The `tmpcleaner` that you run by name is not a copy that the service runs. The service runs a copy when any `ExecStart=` command starts it directly, or names it as an argument of a wrapper such as `flock` or `nice`, with an absolute path or as plain `tmpcleaner`. | Remove the copy that you do not want, or put the service's copy first on `PATH`. |
 | `another tmpcleaner is installed at <file>; the service runs <program>` | `/usr/local/bin/tmpcleaner` or `/usr/bin/tmpcleaner` exists, and the service does not run it. The wrapper rule of the row above applies. A copy that the row above names is not reported again. | Remove the copy that you do not want. See [Migrating from a source install](installation.md#migrating-from-a-source-install). |
 | `TMPCLEANER_CLEANUP_TIMEOUT=<seconds>s is not shorter than tmpcleaner.service TimeoutStartSec=<time>; systemd may stop the service before cleanup times out` | The effective `TMPCLEANER_CLEANUP_TIMEOUT` is equal to or longer than the service's `TimeoutStartSec=` (`TimeoutStartUSec` in `systemctl show`). A `TimeoutStartSec=` that is `infinity`, zero or unset gives no warning. | Choose a shorter `TMPCLEANER_CLEANUP_TIMEOUT`. See [Bound how long cleanup runs](configuration.md#bound-how-long-cleanup-runs). |
 | `--env-file <file> is not an EnvironmentFile= of tmpcleaner.service; its settings were checked but the service does not read them` | The loaded `tmpcleaner.service` reads no `EnvironmentFile=`: it lists none, or only optional ones whose paths do not exist. The `--env-file` settings still feed the configuration check and the metrics and timeout warnings, so the report validates settings that timer runs never use. A run without `--env-file`, an `--env-file` that matches a read `EnvironmentFile=`, and a service that is not loaded give no warning. | Pass the file that the service reads, or add `EnvironmentFile=<file>` to the service. |
@@ -224,7 +239,7 @@ The `--max-run-age` warning gives one of these reasons:
 | `the Unix completion timestamp query failed` | `systemctl --timestamp=unix` failed. It needs systemd 251 or newer. |
 | `the completion timestamp could not be checked` | The comparison with the current time failed. |
 | `the current time is unavailable` | `date` did not return the current time. |
-| `systemd is unavailable` | `systemctl` is missing or cannot reach systemd. |
+| `systemd is unavailable` | `systemctl` is missing, cannot reach systemd, or runs in a chroot. |
 | `the service is not loaded` | systemd has not loaded `tmpcleaner.service`. |
 
 While a run is in progress, the other timestamp reasons say `start` in place
@@ -304,12 +319,12 @@ values are `null`. Lists with no reported entries are `[]`.
 - `config.path` is the plain path of the main configuration file. `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
 - `tmp_usage` contains integer percentages. `percent` is the larger of `blocks_percent` and `inodes_percent`. `distribution_cleaner` is an array of `age` and `rule` pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
 - `systemd_available` is a boolean once queried. The unit objects `distribution_timer`, `timer` and `service` are `null` when systemd is unavailable. Each one gives the systemd states `load_state`, `unit_file_state`, `active_state` and `sub_state`. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's `last_trigger` and `next_run` are systemd timestamp strings or `null` when absent. A relative `next_run` ends in ` after boot`. The service's `fragment_path` is the plain path of its unit file. Its `commands` lists command lines. Its `drop_in_paths`, `environment` and `environment_files` are systemd display strings.
-- `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `enabled-runtime`, `linked`, `linked-runtime`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
+- `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `enabled-runtime`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
   - `start it with: systemctl start tmpcleaner.timer` when the timer is enabled but not active.
   - `enable it with: systemctl enable tmpcleaner.timer` when the timer is active but not enabled.
   - `start it with: systemctl enable --now tmpcleaner.timer` when the timer is neither enabled nor active.
-- `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. It is `null` when systemd is unavailable or the service is not loaded. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"` or `"EnvironmentFile"`. `env_file` gives the path for the latter source.
-- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's `result` and `timestamp` where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. `last_run` is `null` if the service could not be inspected.
+- `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. It is `null` when systemd is unavailable or the service is not loaded. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"`, `"EnvironmentFile"` or `"ExecStart"`. `env_file` gives the path for `"EnvironmentFile"`. For `"ExecStart"`, which means `--dry-run` on the command line, `preview` is always `"1"`.
+- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's `result` and `timestamp` where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. All three are `null` when systemd did not start the main process or when it has not ended yet. `last_run` is `null` if the service could not be inspected.
 - `warnings` contains advisory messages in the order they appear in prose, including warnings from `--check-config`. Configuration diagnostics still go to stderr with their original severity. The JSON record escapes control bytes and encodes each malformed UTF-8 byte as `\ufffd`.
 
 ## Cleanup and rehearsal logs
