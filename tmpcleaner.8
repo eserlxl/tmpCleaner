@@ -5,7 +5,7 @@
 .\" Option names must not break at a line end.
 .nr HY 0
 .SH NAME
-tmpcleaner \- delete old entries below /tmp that no running process uses
+tmpcleaner \- delete old entries below /tmp that no running process or mount uses
 .SH SYNOPSIS
 .SY tmpcleaner
 .RB [ \-\-prefix=\fIPATH\fP ]...\&
@@ -96,7 +96,7 @@ which can be given once, or
 deletes entries below
 .I /tmp
 that are older than the age in its configuration file, 12 hours as shipped.
-It excludes the paths that running processes use and each directory, one or two
+It excludes the paths that running processes or mounts use and each directory, one or two
 levels below
 .IR /tmp ,
 that holds a

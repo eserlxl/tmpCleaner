@@ -1068,7 +1068,7 @@ if [ -n "\${PROC_SHIM_ROOT:-}" ]; then
 						helper = "function proc_shim_file(path) { "
 						helper = helper "if (index(path, " q "/proc/999999" q ") == 1) return ENVIRON[" q "PROC_SHIM_ROOT" q "] substr(path, 6); "
 						helper = helper "return path }" nl
-						n = split("status maps environ net/unix", names, " ")
+						n = split("status maps mountinfo environ net/unix", names, " ")
 						for (i = 1; i <= n; i++) {
 							hits = 0
 							old = "file = task " q "/" names[i] q
@@ -17574,7 +17574,7 @@ export FIND_SHIM_ROOT=/tmp
 root=$dir/mount-roots
 bind_dir="$dir/bind.[ab]"
 mkdir -p "$root/tmpfs" "$root/source" "$bind_dir" "$dir/bind.a"
-touch "$root/source/file" "$root/bind-file"
+touch "$root/source/file" "$root/source/open" "$root/bind-file"
 mount --make-rprivate /
 # Keep any existing submounts, including locked ones, when mounting /tmp itself.
 mount --rbind /tmp /tmp
@@ -17612,10 +17612,11 @@ printf 'd /tmp - - - amM:12h\nx %s/tmpfs\n' "$root" > "$cfg/mount.conf"
 TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out"
 grep -Fxq "x $root/tmpfs" "$cfg/mount.out"
 [ "$(cat "$root/tmpfs/held")" = held ]
-exec 4< "$bind_dir/file"
+# This file is no mount source itself, so only the descriptor can list it.
+exec 4< "$bind_dir/open"
 TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --print-in-use0 > "$cfg/mount.out"
-if ! grep -Fzxq "$root/source/file" "$cfg/mount.out" ||
-	grep -Fzxq -e "$bind_dir/file" -e "$root/bind-file" "$cfg/mount.out"; then
+if ! grep -Fzxq "$root/source/open" "$cfg/mount.out" ||
+	grep -Fzxq -e "$bind_dir/open" -e "$bind_dir/file" -e "$root/bind-file" "$cfg/mount.out"; then
 	echo 'FAIL: only the backing path of a held bind-mounted file belongs in the inode inventory'; exit 1
 fi
 mkdir "$root/source/deep"
@@ -18875,6 +18876,74 @@ for complete_scan in 1 unset ''; do
 	fi
 done
 rm -f "$fresh/mapped-fallback"
+# A mount table that cannot be read counts as missing only if no other process
+# with the same namespace and root supplies one. Two processes whose namespace
+# cannot be read (an empty link text) may differ, so both tables are read.
+mount_line() {
+	SOURCE=$1 LC_ALL=C gawk '
+		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
+		$1 == id {
+			sub(/^\/tmp/, $5 == "/" ? "&" : "", ENVIRON["SOURCE"])
+			print "1 1", $3, ($4 == "/" ? "" : $4) ENVIRON["SOURCE"], "/mnt rw - tmpfs tmpfs rw"
+		}
+	' /proc/self/mountinfo < /tmp
+}
+for table_case in unreadable fallback unknown-namespace; do
+	rm -rf "$fake_proc/999999401" "$fake_proc/999999402"
+	: > "$cfg/extra-links"
+	fake_ns='mnt:[4026539993]' fake_root=/
+	[ "$table_case" != unknown-namespace ] || fake_ns='' fake_root=''
+	for fake_pid in 999999401 999999402; do
+		fake_task=$fake_pid/task/$fake_pid
+		mkdir -p "$fake_proc/$fake_task"
+		printf 'Name:\tmounts\nState:\tS (sleeping)\nTgid:\t%s\nPid:\t%s\nThreads:\t1\n' \
+			"$fake_pid" "$fake_pid" > "$fake_proc/$fake_task/status"
+		printf '%s\0%s\0%s\0%s\0' "/proc/$fake_task/ns/mnt" "$fake_ns" "/proc/$fake_task/root" "$fake_root" >> "$cfg/extra-links"
+		case "$table_case$fake_pid" in
+			unreadable*|fallback999999401) mkdir "$fake_proc/$fake_task/mountinfo" ;;
+			*) mount_line "$fresh/mounted$fake_pid" > "$fake_proc/$fake_task/mountinfo" ;;
+		esac
+	done
+	expected_status=0 expected_partial=0 expected_kept=' 999999402'
+	case "$table_case" in
+		unreadable) expected_status=1 expected_partial=1 expected_kept= ;;
+		unknown-namespace) expected_kept=' 999999401 999999402' ;;
+	esac
+	for complete_scan in 1 ''; do
+		[ "$complete_scan" = 1 ] || expected_status=0
+		# The run before this one may have removed them.
+		touch "$fresh/old" "$fresh/mounted999999401" "$fresh/mounted999999402"
+		old "$fresh/old" "$fresh/held" "$fresh/mounted999999401" "$fresh/mounted999999402"
+		rm -f "$cfg/complete-scan.prom"
+		status=0
+		env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+			TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan" TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+			TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		seen_partial=0
+		! grep -Eq 'incomplete visibility into live processes \(/proc/(99999940[12])/task/\1\)' "$cfg/complete-scan.err" || seen_partial=1
+		if [ "$status" -ne "$expected_status" ] || [ "$seen_partial" != "$expected_partial" ] ||
+			! grep -Fxq "tmpcleaner_partial_protection_walk $expected_partial" "$cfg/complete-scan.prom"; then
+			echo "FAIL: only a view without any readable mount table is partial ($table_case, complete=$complete_scan, exit $status)"
+			fail=1
+		fi
+		if [ "$expected_status" = 1 ]; then
+			if [ ! -e "$fresh/old" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+				echo 'FAIL: strict cleanup without a readable mount table must remove nothing'
+				fail=1
+			fi
+			continue
+		fi
+		seen_kept=
+		for fake_pid in 999999401 999999402; do
+			[ ! -e "$fresh/mounted$fake_pid" ] || seen_kept="$seen_kept $fake_pid"
+		done
+		if [ -e "$fresh/old" ] || [ "$seen_kept" != "$expected_kept" ]; then
+			echo "FAIL: cleanup must keep the sources from each readable mount table ($table_case:$seen_kept)"
+			fail=1
+		fi
+	done
+done
+rm -rf "$fake_proc/999999401" "$fake_proc/999999402" "$fresh/mounted999999401" "$fresh/mounted999999402"
 # Threads share one environment: TMPDIR is read and stat'ed once per process,
 # mount namespace, root and UID, through the leader first. A sibling supplies
 # it when the leader's environment is unreadable, which is still reported.
@@ -21811,7 +21880,7 @@ old "$dir/old\\backslash"
 run_log=$(env -u LC_ALL LANG=C.UTF-8 TMPCLEANER_LIST=1 TMPCLEANER_METRICS="$cfg/metrics.prom" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" 2>&1 >/dev/null)
 
 fail=0
-expected_files=$((7 + bind_running + sock_running))
+expected_files=$((7 + sock_running))
 run_ts=$(LC_ALL=C gawk '$1 == "tmpcleaner_last_run_timestamp_seconds" { print $2 }' "$cfg/metrics.prom" 2>/dev/null || :)
 if ! { [ -f "$cfg/metrics.prom" ] &&
 	grep -Fxq '# HELP tmpcleaner_removed_files Number of files removed in the last run.' "$cfg/metrics.prom" &&
@@ -22521,7 +22590,20 @@ if [ "$bind_running" = 1 ]; then
 	kept work; kept work/f; kept work/cwd/f
 	[ -z "$exe_pid" ] || kept work/sleep
 	[ -z "$map_pid" ] || kept work/mapped
-	gone work/unused
+	# The mount alone keeps all of them, so ask for the process of each one too.
+	held_by() {
+		WANT=$dir/$1 LC_ALL=C gawk -v RS='\0' -v pid="$2" '
+			NR % 2 { path = $0; next }
+			path == ENVIRON["WANT"] && index(" " $0 " ", " " pid " ") { found = 1 }
+			END { exit !found }
+		' "$cfg/bind.holders" || { echo "FAIL: $1 must be found in use through a bind mount"; fail=1; }
+	}
+	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/bind.holders" || fail=1
+	held_by work/f "$bind_pid"; held_by work/cwd "$bind_pid"
+	[ -z "$exe_pid" ] || held_by work/sleep "$bind_pid"
+	[ -z "$map_pid" ] || held_by work/mapped "$bind_map_pid"
+	# No process holds this one, but its directory is mounted elsewhere.
+	kept work/unused
 	# Aliases at /tmp paths and nested binds must protect only the backing file.
 	for mode in direct nested; do
 		mkdir -p "$dir/held" "$dir/big"
@@ -22533,7 +22615,8 @@ if [ "$bind_running" = 1 ]; then
 				mount --bind "$1/held" "$1/big"
 				exec sleep infinity < "$1/big/f"
 			else
-				mount --bind "$1" "$2"
+				mount -t tmpfs tmpfs "$2"
+				mkdir "$2/big"
 				mount --bind "$1/held" "$2/big"
 				exec sleep infinity < "$2/big/f"
 			fi
@@ -22549,11 +22632,132 @@ if [ "$bind_running" = 1 ]; then
 		wait_until "timed out waiting for $mode bind-mounted process" alias_fd_ready
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" 2> "$cfg/alias.err"
 		gone big/f; kept held/f
+		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/bind.holders" || fail=1
+		held_by held/f "$alias_pid"
 		kill "$alias_pid"
 		wait "$alias_pid" 2>/dev/null || :
 		forget_pid "$alias_pid"
 	done
 fi
+
+# A mount keeps its source although no process holds it. Each run gets a root of
+# its own, where /tmp is either a mount or a plain directory of the root mount.
+cat > "$cfg/mount-sources.sh" <<'MOUNT_SOURCES'
+layout=$1
+export PATH=/work/bin:$2 TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 FIND_SHIM_TEST_PID=$$
+cd /work
+printf 'd /tmp - - - mM:12h\n' > conf
+bad=0 holder='' jailed=''
+trap 'kill $holder $jailed 2>/dev/null' EXIT
+# The odd name needs the escapes of the table.
+odd='/tmp/odd name\dir'
+mkdir -p /tmp/dir/sub /tmp/dir2 /tmp/foreign "$odd" at/dir at/foreign at/all fs jail
+touch /tmp/dir/old /tmp/dir/sub/old /tmp/dir2/old /tmp/file /tmp/foreign/old "$odd/old" at/file
+find /tmp -mindepth 1 -exec touch -d '2 days ago' {} +
+mount --bind /tmp/dir at/dir
+mount --bind /tmp/file at/file
+mount --bind /tmp at/all
+# The same name on another filesystem is not in /tmp, even if the source name of
+# its mount looks like the device of /tmp.
+tmp_mount=/tmp
+[ "$layout" = mount ] || tmp_mount=/
+mount -t tmpfs "$(mountpoint -d "$tmp_mount")" fs
+foreign=fs/foreign
+[ "$layout" = mount ] || foreign=fs/tmp/foreign
+mkdir -p "$foreign"
+mount --bind "$foreign" at/foreign
+# A directory beside /tmp whose parent has a name as long as "/tmp".
+mkdir -p /opt/dir2 at/beside
+mount --bind /opt/dir2 at/beside
+# Another namespace has this directory as its /tmp, like a service with PrivateTmp=.
+unshare -m sh -c 'mount --bind "$1" /tmp && : > /work/ready && exec sleep infinity' sh "$odd" &
+holder=$!
+# The table of a process in a chroot without a mount below it is empty.
+sleep=$(command -v sleep)
+ldd "$sleep" | gawk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' |
+	xargs cp -L --parents -t jail "$sleep"
+chroot jail "$sleep" infinity &
+jailed=$!
+tries=0
+until [ -e ready ] && [ "$(readlink "/proc/$jailed/root")" = /work/jail ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 1000 ] || { echo "FAIL: timed out waiting for the holders of the mounts ($layout)"; exit 1; }
+	sleep 0.01
+done
+[ -z "$(cat "/proc/$jailed/mountinfo")" ] || { echo "FAIL: the process in the chroot must have an empty mount table ($layout)"; bad=1; }
+run() {
+	rc=0
+	sh tmpcleaner "$@" > out 2> err || rc=$?
+}
+run --check /tmp/dir
+if [ "$rc" != 1 ] || [ "$(cat out)" != 'kept: /tmp/dir' ] ||
+	[ "$(cat err)" != 'tmpcleaner: in use by a running process or a mount' ]; then
+	echo "FAIL: --check must name a mount as a possible reason ($layout, exit $rc)"
+	sed 's/^/  /' out err
+	bad=1
+fi
+printf '%s\0' /tmp/dir /tmp/dir/old /tmp/dir2/old > paths
+run --check0 --with-reasons < paths
+printf 'kept\0/tmp/dir\0in-use\0kept\0/tmp/dir/old\0inside-in-use\0removed\0/tmp/dir2/old\0\0' > want
+cmp -s want out || { echo "FAIL: --check0 must give the in-use reasons for the source of a mount ($layout, exit $rc)"; bad=1; }
+run --print-in-use0
+printf '%s\0' /tmp/dir /tmp/file "$odd" > want
+cmp -s want out || {
+	echo "FAIL: --print-in-use0 must list the sources of mounts and nothing else ($layout, exit $rc)"
+	tr '\0' '\n' < out | sed 's/^/  /'
+	bad=1
+}
+run --print-holders0
+[ "$rc" = 0 ] && [ ! -s out ] || { echo "FAIL: --print-holders0 must leave out the source of a mount ($layout, exit $rc)"; bad=1; }
+export TMPCLEANER_METRICS=/work/run.prom
+run
+if [ "$rc" != 0 ] || grep -Fq 'incomplete visibility' err || ! grep -Fxq 'tmpcleaner_partial_protection_walk 0' run.prom ||
+	! grep -Fxq 'tmpcleaner_protected_paths 3' run.prom; then
+	echo "FAIL: strict cleanup must accept an empty mount table and count three sources of mounts ($layout, exit $rc)"
+	sed 's/^/  /' err
+	bad=1
+fi
+for path in /tmp/dir/old /tmp/dir/sub/old /tmp/file "$odd/old"; do
+	[ -e "$path" ] || { echo "FAIL: cleanup must keep the source of a mount below /tmp ($layout: $path)"; bad=1; }
+done
+for path in /tmp/dir2/old /tmp/foreign/old; do
+	[ ! -e "$path" ] || { echo "FAIL: cleanup must remove a file that no mount uses ($layout: $path)"; bad=1; }
+done
+umount at/dir at/file at/all
+kill "$holder"
+wait "$holder" 2>/dev/null
+run
+for path in /tmp/dir/old /tmp/file "$odd/old"; do
+	[ "$rc" = 0 ] && [ ! -e "$path" ] || { echo "FAIL: cleanup must remove the source of a mount after the unmount ($layout: $path)"; bad=1; }
+done
+exit "$bad"
+MOUNT_SOURCES
+mkdir "$cfg/mount-sources"
+for layout in mount directory; do
+	status=0
+	unshare -rm true 2>/dev/null || status=77
+	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
+	[ "$status" = 77 ] || unshare -rm sh -c '
+		root=$1 layout=$2 path=$6
+		mount -t tmpfs tmpfs "$root" 2>/dev/null && mkdir "$root/tmp" "$root/work" "$root/work/bin" || exit 77
+		for name in bin sbin lib lib64 usr etc dev proc; do
+			if [ -L "/$name" ]; then
+				cp -P "/$name" "$root" || exit 77
+			elif [ -d "/$name" ]; then
+				mkdir "$root/$name" && mount --rbind "/$name" "$root/$name" || exit 77
+			fi
+		done
+		[ "$layout" != mount ] || mount -t tmpfs tmpfs "$root/tmp" || exit 77
+		cp "$3" "$root/work/bin/find" && cp "$4" "$root/work/cases" && cp "$5" "$root/work/tmpcleaner" || exit 1
+		exec chroot "$root" /bin/sh /work/cases "$layout" "$path"
+	' sh "$cfg/mount-sources" "$layout" "$cfg/proc-find" "$cfg/mount-sources.sh" "$here/tmpcleaner" "$(shimless_path)" < /dev/null || status=$?
+	case "$status" in
+		0) ;;
+		77) echo "SKIP: mount sources with /tmp as a $layout (unshare -rm with a private root is not permitted or unavailable)" ;;
+		*) echo "FAIL: mount source fixture ($layout, exit $status)"; fail=1 ;;
+	esac
+done
+rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh"
 
 # A regular .tmpcleaner-keep file one or two levels below /tmp keeps its
 # directory until the marker is deleted, while a symlinked marker does not.

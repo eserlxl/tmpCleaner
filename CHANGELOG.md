@@ -12,7 +12,7 @@ Read this part before you upgrade from 1.4.0.
 
 #### What is deleted or kept differently
 
-In these notes a path is protected if a running process uses it, if it has a `.tmpcleaner-keep` marker, or if `--exclude-prefix` or `--exclude-from0` names it. An `x` rule is weaker, and that has not changed: an `X` rule or another cleanup rule that names the excluded directory or one below it, directly or with a wildcard, can still delete old files there.
+In these notes a path is protected if a running process uses it, if it is mounted elsewhere, if it has a `.tmpcleaner-keep` marker, or if `--exclude-prefix` or `--exclude-from0` names it. An `x` rule is weaker, and that has not changed: an `X` rule or another cleanup rule that names the excluded directory or one below it, directly or with a wildcard, can still delete old files there.
 
 1.4.0 can delete files in modes that promise to delete nothing:
 
@@ -34,6 +34,7 @@ In these notes a path is protected if a running process uses it, if it has a `.t
 - Open files, and files excluded with `--exclude-prefix` or `--exclude-from0`, are now kept when a cleanup rule reaches their directory through a symlink. 1.4.0 deleted them.
 - Files and directories with a backslash in their name are now kept when they are protected. 1.4.0 deleted them.
 - A file or directory that only a worker thread uses is now recognized as in use, and so is the socket of a running server that was bound with a relative name or whose server has moved to another network namespace. 1.4.0 could delete them.
+- A directory or file below `/tmp` that is mounted elsewhere, such as a container volume, is now kept with its contents while a visible process has the mount in its namespace. 1.4.0 deleted the old contents, and the name of a mounted file, when no process had them open. The private `/tmp` of a running service is such a source too, so it is kept whole even if your configuration does not exclude it; the shipped one excludes `/tmp/systemd-private-*` and `/tmp/snap-private-tmp` anyway. `--print-in-use0` lists these sources and `tmpcleaner_protected_paths` counts them, so its value rises by one for each such service. The [limits](docs/what-gets-deleted.md#limits) name the mounts that the scan misses.
 - A run now warns when it can tell that `/proc` hides processes from it: in a container or a service with `PrivatePIDs=yes` where nothing else runs, and with the mount option `hidepid=` if tmpcleaner lacks `CAP_SYS_PTRACE`. 1.4.0 deleted the open files of hidden processes without a message. A run that only warns still cannot protect them; a run that sees no process but itself stops, as listed below. The [limits](docs/what-gets-deleted.md#limits) name the cases that stay silent.
 - On Btrfs, a file that a process only has mapped into memory is now recognized as in use. This was tested with simulated mount data, not on a real Btrfs `/tmp`.
 - More spellings of exclusions for `/tmp` from `tmpfiles.d` now count: an `x` or `X` rule that writes `/tmp` as `%T` or whose type is quoted, escaped or written with `=`, and an `x` rule with an escape in its `/tmp` part, such as `x /tm\x70/build`. 1.4.0 ignored these rules; an `X` rule with such an escape stops the run, as listed below.

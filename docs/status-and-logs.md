@@ -530,7 +530,9 @@ descendants, as `--print-in-use0` reports), or `0` when the run failed before
 its cleanup rules were generated. If the rules were generated but exporting,
 sorting or counting the in-use paths then fails, the gauge is `NaN` (the
 paths were protected, but their number is unknown) and the run logs the
-warning `cannot count protected in-use paths`.
+warning `cannot count protected in-use paths`. The number includes each
+directory or file below `/tmp` that is mounted elsewhere, also below a path that
+an exclusion keeps anyway: each running service with `PrivateTmp=` adds one.
 
 `tmpcleaner_marked_directories` is the number of `/tmp` directories
 `.tmpcleaner-keep` markers kept in the last run, or `0` when the run failed

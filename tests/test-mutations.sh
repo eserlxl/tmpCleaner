@@ -20,6 +20,16 @@ tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path
 in-use-readdir-race	cmd = "find /tmp -ignore_readdir_race -xdev	cmd = "find /tmp -xdev	FAIL: find deletion races must not fail strict cleanup, mark the protection walk partial, or invalidate counts
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)	if (fields[4] == devhex) want(fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
+mount-source-filesystem	if (fields[3] == sbdev && index(	if (index(	FAIL: cleanup must remove a file that no mount uses (mount: /tmp/foreign/old)
+mount-source-below-tmp	if (fields[3] == sbdev && index(fields[4], root "/") == 1 && 	if (fields[3] == sbdev && 	FAIL: cleanup must remove a file that no mount uses (directory: /tmp/dir2/old)
+mount-source-plain-tmp	$4 == "/" ? "" : $4, $5 == "/" ? "/tmp" : ""	$4 == "/" ? "" : $4, ""	FAIL: cleanup must keep the source of a mount below /tmp (directory: /tmp/dir/old)
+mount-source-octal	while (match(path, /\\[0-7]{3}/)) {	while (0 && match(path, /\\[0-7]{3}/)) {	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/odd name\dir/old)
+mount-source-empty-table	if (read_error(got)) mounts_error[task] = view	if (read_error(got) || !readable) mounts_error[task] = view	FAIL: strict cleanup must accept an empty mount table and count three sources of mounts (mount, exit 1)
+mount-source-early-exit	!length(ambiguous_basename) && !length(mounted)) exit	!length(ambiguous_basename)) exit	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/dir/old)
+mount-source-emit	if (key in wanted || path in mounted) emit(path, key)	if (key in wanted) emit(path, key)	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/dir/old)
+mount-source-second-table	if (!have_mounts[view]) have_mounts[view] = mount_sources(task, view)	if (!(view in have_mounts)) have_mounts[view] = mount_sources(task, view)	FAIL: only a view without any readable mount table is partial (fallback, complete=1, exit 1)
+mount-source-unreadable-table	if (!have_mounts[mounts_error[task]]) unreadable[task] = 1	if (0 && !have_mounts[mounts_error[task]]) unreadable[task] = 1	FAIL: strict cleanup without a readable mount table must remove nothing
+mount-source-unknown-namespace	view = (namespace[task] != "" ? namespace[task] : pid) SUBSEP $0	view = namespace[task] SUBSEP $0	FAIL: cleanup must keep the sources from each readable mount table (unknown-namespace: 999999401)
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: --print-rules must format glob, quote, backslash, percent, control-byte, and overlong exclusions directly without sed or tr
 dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: noncanonical owner (dot) with unaged X must skip unshare on systemd 262
 root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible

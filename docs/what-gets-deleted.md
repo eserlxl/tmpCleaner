@@ -23,7 +23,7 @@ letters apply to files and uppercase letters to directories (`man tmpfiles.d`,
 A file that was recently written or extracted survives because its
 status-change time is fresh even when the archive kept an old modification time.
 Reading alone is a weak signal: with the usual `relatime` mount option the
-access time moves at most once a day.
+access time moves at most once a day, and with `noatime` it never does.
 
 A directory's access time is ignored, because merely listing a directory
 (`ls`, a `--dry-run` preview) can renew it. An empty directory created less
@@ -63,6 +63,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 |----------|----------|----------------|
 | Files in use | Executables of running processes, files a running process holds open, memory-mapped files such as loaded libraries | Each one gets its own exclusion, read from `/proc` just before the run |
 | Directories in use | Everything inside a directory a running process works in (its current directory) or uses as its root directory (chrooted or containerized processes), including files and directories reached through bind mounts | Same scan; a process working in `/tmp` itself does not keep all of `/tmp` |
+| Directories and files that are mounted elsewhere | The source of a container volume, such as `/tmp/data` mounted at `/data` in a container, and everything below it | The scan also reads the mounts that each running process sees; after the unmount the source ages like everything else. A mount of all of `/tmp` keeps nothing |
 | Live processes' TMPDIR directories (opt-in) | A directory strictly below `/tmp` named by a live process's absolute `TMPDIR`, owned by that process's real UID, and everything below it | With `TMPCLEANER_PROTECT_TMPDIR=1`, readable process environments are scanned and directories resolved inside each process's root; directories owned by another UID, bare `/tmp`, relative paths, paths escaping `/tmp` and non-directories add no protection ([configuration](configuration.md#protect-live-jobs-tmpdir-directories)) |
 | Unix sockets that are still in use | Filesystem sockets where a service listens, including services in other network namespaces | A server may sit idle on its socket longer than the age limit |
 | Marked job directories | `/tmp/<a>` or `/tmp/<a>/<b>` (or up to `TMPCLEANER_MARKER_DEPTH` levels below `/tmp`, at most 5) holding a regular `.tmpcleaner-keep` file | Scanned before each run; kept until the marker is removed or its modification age reaches the opt-in `TMPCLEANER_MARKER_AGE` (symlinks are ignored; a regular marker directly in `/tmp` or in a directory deeper than the configured level keeps nothing, and markers found up to file depth 6, or file depth 7 when `TMPCLEANER_MARKER_DEPTH=5`, warn `tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: PATH` on stderr for up to 5 paths, then `tmpcleaner: ... and N more`) |
@@ -136,6 +137,23 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   the one its mount lists. On filesystems where `/proc/PID/maps` shows a
   backing file's device instead, such as older overlayfs, a file that is only
   mapped (its descriptor already closed) is not protected.
+- The source of a mount is protected only if the scan finds the mount in the
+  mount table of a running process. It misses a mount in a namespace without a
+  process or in one whose table it may not read, a mount that no process of its
+  namespace can reach from its root directory, and a mount made after the scan.
+  A cleaner in a `chroot` can also miss a mount outside its root directory. If
+  that root is not a mount point and its `/tmp` is not one either, it cannot tell
+  which mounts come from its `/tmp`: it keeps no source and gives no warning, not
+  even with `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`. The same holds for a `/tmp` on
+  NFS, because the mount table does not name the mounted directory there.
+- Only a directory or file that is mounted itself counts as the source of a
+  mount. The layers of an overlay mount and the image file behind a loop device
+  are not recognized.
+- The source of a mount can stay longer than expected. A namespace with private
+  propagation keeps its own copy of a mount that the host has unmounted, so the
+  source stays while a process of that namespace lives. A directory below `/tmp`
+  that another namespace uses as its whole `/tmp`, such as the one of a running
+  service with `PrivateTmp=` or of a login session, is kept entirely.
 - Socket protection can miss a socket whose own name forges a line of
   `/proc/net/unix` or whose absolute name no process can reach any more (bound,
   then chrooted away, by the last process of a private mount namespace).

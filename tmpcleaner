@@ -276,7 +276,7 @@ case "${1:-}" in
 Usage: tmpcleaner [options]
 
 Cleans /tmp using systemd-tmpfiles rules while protecting paths currently
-in use by running processes.
+in use by running processes or mounts.
 
 Options:
   -h, --help       Show this help message and exit
@@ -286,7 +286,8 @@ Options:
                    --exclude-from0=FILE filters
                    Add --with-sources to label each rule's source file
                    (--print-rules and --check only)
-  --print-in-use0  Print unique in-use paths as NUL-separated records and exit
+  --print-in-use0  Print unique in-use paths, the sources of mounts included,
+                   as NUL-separated records and exit
                    Standalone option; accepts no other arguments
   --print-markers0 Print unique marker-protected directories as NUL-separated records and exit
                    Standalone option; accepts no other arguments
@@ -1973,12 +1974,20 @@ in_use() {
 	devhex=$(printf '%02x:%02x' "$(((tmpdev >> 8) & 0xfff))" "$(((tmpdev & 0xff) | ((tmpdev >> 12) & 0xfff00)))")
 	# maps print the superblock device, which can differ from stat's (a btrfs
 	# subvolume reports its own anonymous device). Read it from the /tmp mount;
-	# without that mount line, maps match stat's device alone.
-	sbhex=$(LC_ALL=C gawk '
+	# without that mount line, maps match stat's device alone. Keep the device also
+	# as mount tables print it, and the directory of that filesystem that is /tmp.
+	tmpmount=$(LC_ALL=C gawk '
 		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
-		id != "" && $1 == id && split($3, dev, ":") == 2 { printf "%02x:%02x", dev[1], dev[2]; exit }
+		id != "" && $1 == id && split($3, dev, ":") == 2 {
+			printf "%02x:%02x %s %s%s", dev[1], dev[2], $3, $4 == "/" ? "" : $4, $5 == "/" ? "/tmp" : ""
+			exit
+		}
 	' /proc/self/mountinfo < /tmp) || return 1
+	sbhex=${tmpmount%% *}
 	sbhex=${sbhex:-$devhex}
+	tmproot=${tmpmount##* }
+	sbdev=${tmpmount#* }
+	sbdev=${sbdev% *}
 	# Keep a hidepid= mode that leaves processes out of /proc without a diagnostic.
 	hidepid=$(LC_ALL=C gawk '
 		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
@@ -2012,7 +2021,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v hidepid="$hidepid" -v run="$$" "$path_helpers_awk"'
+		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -2203,6 +2212,36 @@ in_use() {
 				if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)
 			}
 			if (read_error(got)) maps_error[task] = pid
+			close(file)
+			RS = saved
+			return readable && got == 0
+		}
+		# Keep a path that a mount uses. The kernel prints some of its bytes as octal
+		# escapes. A deleted path ends in //deleted, which no name in /tmp equals.
+		function keep_mounted(path, name) {
+			while (match(path, /\\[0-7]{3}/)) {
+				name = name substr(path, 1, RSTART - 1) sprintf("%c", strtonum("0" substr(path, RSTART + 1, 3)))
+				path = substr(path, RSTART + RLENGTH)
+			}
+			mounted[name path] = 1
+		}
+		# Find the mounts of a directory or file below /tmp. An empty table is no
+		# error: kernel threads have one, and so can a process in a chroot.
+		function mount_sources(task, view, file, line, saved, readable, got, root) {
+			root = ENVIRON["TMP_ROOT"]
+			file = task "/mountinfo"
+			saved = RS
+			RS = "\n"
+			while ((got = getline line < file) > 0) {
+				readable = 1
+				# Cheap pre-check, then the device field itself: a mount can have any source name.
+				if (!index(line, " " sbdev " ")) continue
+				split(line, fields, " ")
+				# A mount of all of /tmp would keep everything.
+				if (fields[3] == sbdev && index(fields[4], root "/") == 1 && length(fields[4]) > length(root) + 1)
+					keep_mounted("/tmp" substr(fields[4], length(root) + 1))
+			}
+			if (read_error(got)) mounts_error[task] = view
 			close(file)
 			RS = saved
 			return readable && got == 0
@@ -2597,12 +2636,17 @@ in_use() {
 			# All threads share their maps. Try another if this task vanished.
 			pid = group_pid(task)
 			if (!have_maps[pid]) have_maps[pid] = mapped(task, pid)
+			# A table lists the mounts of one namespace below one root.
+			view = (namespace[task] != "" ? namespace[task] : pid) SUBSEP $0
+			if (!have_mounts[view]) have_mounts[view] = mount_sources(task, view)
 			next
 		}
 		# One walk of /tmp finds every file looked up by inode; a hard link
-		# or bind alias only keeps another name of a file in use.
+		# or bind alias only keeps another name of a file in use. The sources
+		# of mounts are found by name.
 		END {
 			for (task in maps_error) if (!have_maps[maps_error[task]]) unreadable[task] = 1
+			for (task in mounts_error) if (!have_mounts[mounts_error[task]]) unreadable[task] = 1
 			if (expect || expect_ns || !batches || !("/proc/self" in namespace)) failed = 1
 			if (!failed) {
 				if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
@@ -2623,7 +2667,7 @@ in_use() {
 			if (!keep_sockets)
 				for (inode in socket_fd)
 					if (!(inode in listed_socket)) { keep_sockets = -1; break }
-			if (!nwanted && !keep_sockets && !length(ambiguous_basename)) exit
+			if (!nwanted && !keep_sockets && !length(ambiguous_basename) && !length(mounted)) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = "find /tmp -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""
 			if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" " cmd
@@ -2634,7 +2678,7 @@ in_use() {
 				path = substr(line, n + 3)
 				if (path == "/tmp") walked = 1
 				if (kind == "l") printf "%s%c", path, 0 > link_file
-				if (key in wanted) emit(path, key)
+				if (key in wanted || path in mounted) emit(path, key)
 				else if (kind == "s" && index(key, tmpdev ":") == 1) {
 					# Inspect fdinfo once, only if a socket pathname needs the fallback.
 					if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
@@ -5622,7 +5666,7 @@ if [ -n "$check$check0" ]; then
 					marked = masked(marked_raw)
 					if (exact) {
 						who = holders(path)
-						print "tmpcleaner: in use by a running process" (who != "" ? ": " who : "")
+						print "tmpcleaner: in use by a running process" (who != "" ? ": " who : " or a mount")
 					} else if (held != "") {
 						who = holders(held_raw)
 						print "tmpcleaner: holds an in-use path: " held (who != "" ? "; used by " who : "")
