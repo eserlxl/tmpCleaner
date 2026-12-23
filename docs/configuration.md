@@ -612,6 +612,42 @@ before cleaning. To enable strict mode for the service, add this drop-in with
 Environment=TMPCLEANER_REQUIRE_COMPLETE_SCAN=1
 ```
 
+## Harden the service further
+
+The shipped `tmpcleaner.service` makes most of the file system outside `/tmp`
+read-only and denies new privileges, set-ID bits and changes to the kernel,
+control groups and host name. These further settings would blind the in-use scan
+or block cleanup, so keep them out of your drop-ins. The last column says
+whether `tmpcleaner --status` has a [warning](status-and-logs.md#status-warnings)
+for the setting.
+
+| Setting | Effect on a run | `--status` |
+| --- | --- | --- |
+| `PrivatePIDs=yes` | Hides all processes outside the service, so files that they hold open can be removed. A run that the unit starts directly is PID 1 and refuses. Behind a wrapper that stays its parent it only warns. Beside another visible process, such as the reader of its output in a pipe, it is silent. | Warns |
+| `PrivateUsers=` other than `no` | Hides the open files of all processes outside its user namespace, those of root included, so those files can be removed. The run warns. With `yes`, `self` or `managed` it also cannot empty other users' directories. | Warns |
+| `CapabilityBoundingSet=` without `CAP_SYS_PTRACE` | Hides the open files of other users' processes, and of root processes with more capabilities than the run, so those files can be removed. The run warns. | Warns |
+| `User=` other than root, `DynamicUser=yes` | Hides the open files of other users' processes, and the run warns. It also cannot remove files of other users. `DynamicUser=yes` implies a private `/tmp` as well. | Warns |
+| `ProtectProc=` other than `default` | Harmless alone. With a setting from the three rows above it hides other processes, and the run warns. | Silent |
+| `ProcSubset=pid` | Hides the boot ID and the uptime. A run refuses with `cannot resolve %b` if a rule contains `%b`, as rules in systemd's own `systemd-tmp.conf` do. With [`TMPCLEANER_MAX_SCAN_AGE`](#refuse-cleanup-with-a-stale-in-use-snapshot), every real run refuses. Other runs keep stale sockets. | Silent |
+| `PrivateTmp=` other than `no` | The run cleans a private `/tmp` and leaves the real one alone. | Warns |
+| `ReadOnlyPaths=` or `InaccessiblePaths=` for `/tmp`, or no `ReadWritePaths=` for `/tmp` | The run refuses because `/tmp` is read-only, or cannot reach the real `/tmp`. | Warns, but not for `InaccessiblePaths=`, nor for `ReadOnlyPaths=` while `ReadWritePaths=/tmp` is set |
+| `RestrictNamespaces=` that denies `mnt`, `SystemCallFilter=` without `@mount`, `CapabilityBoundingSet=` without `CAP_SYS_ADMIN` | A run whose rules [need a private mount](#age-directories-by-access-time) refuses with `cannot preserve directory access time`. `PrivateUsers=`, `User=` and `DynamicUser=` have this effect too. | Silent |
+
+No smaller `CapabilityBoundingSet=` has been tested with the service, so leave
+it unset. `ProtectClock=`, `PrivateDevices=` and `DeviceAllow=` limit which
+device nodes a run may open. Cleanup skips device nodes, so no harm is known,
+but the service has not been tested with them and `--status` is silent.
+
+`systemd-analyze security` gives a better score for many of these settings. A
+better score is not a goal for this service. After any change to the unit:
+
+1. Set [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](#require-complete-protection-walks).
+   A run then refuses wherever the middle column says that the run warns. It
+   does not help in the other cases, such as a private `/tmp`.
+2. Run `tmpcleaner --status`, then [rehearse a timer run](#rehearse-timer-runs).
+   A rehearsal shows the refusals above, except those for a read-only `/tmp`
+   and for `TMPCLEANER_MAX_SCAN_AGE`.
+
 ## Refuse cleanup with a stale in-use snapshot
 
 Set `TMPCLEANER_MAX_SCAN_AGE` to a positive integer number of seconds of at

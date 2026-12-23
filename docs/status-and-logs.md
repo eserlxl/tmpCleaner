@@ -138,6 +138,10 @@ value in the service's `Environment=`. An invalid value gets no row here. The
 configuration check reports it instead. On systemd older than 256 that check does
 not run, as [Status report](#status-report) explains.
 
+Some unit settings harm a run without a warning here.
+[Harden the service further](configuration.md#harden-the-service-further) lists
+the settings to keep out of the service.
+
 | Warning | Meaning | Remedy |
 | --- | --- | --- |
 | `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. A name that starts with a dot gives no warning. | Rename it to end in `.conf`, or move it out of the directory. |
