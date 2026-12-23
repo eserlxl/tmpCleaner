@@ -124,6 +124,21 @@ for want_arg in -V --version; do
 		fail=1
 	fi
 done
+# The changelog says what --version must print: the first number below [Unreleased], with +dev while
+# [Unreleased] has a list entry. $home/out still holds the output of --version.
+version=$(sed 's/^tmpcleaner //' "$home/out")
+changelog_version=$(LC_ALL=C gawk '
+	/^## \[Unreleased\]/ { unreleased = 1; next }
+	!unreleased { next }
+	/^## / { if (match($0, /^## \[([0-9][^]]*)\]/, heading)) number = heading[1]; exit }
+	/^[-*+] / { dev = "+dev" }
+	END { if (number == "") exit 1; print number dev }
+' "$here/CHANGELOG.md" 2>/dev/null) || changelog_version='a version heading below [Unreleased]'
+[ -r "$here/CHANGELOG.md" ] || changelog_version='to exist and be readable'
+if [ "$version" != "$changelog_version" ]; then
+	echo "FAIL: the version constant and CHANGELOG.md disagree: tmpcleaner --version prints $version, the changelog needs $changelog_version" >&2
+	fail=1
+fi
 expect 2 'unsupported argument: --bogus' --bogus
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --summary-only
 extra_arg=--summary-only

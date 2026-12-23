@@ -467,6 +467,13 @@ as `m:12h`, uses the default directory selector `ABM`, which also checks access
 time. The shipped `abcmBCM:12h` rule checks birth, status-change and modification
 times for directories. See the [tmpfiles.d age selectors](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html#Age).
 
+Before systemd 262, an `X` rule without an age takes over the duration of the
+directory rule above it, but not its selector, so it uses the default selector
+and checks access time. systemd itself ships such a rule,
+`X /tmp/systemd-private-%b-*/tmp`. On these versions the next paragraph
+therefore applies to every directory rule with an age, the shipped one
+included, whatever its selector.
+
 When a policy uses directory access time, tmpcleaner preserves it during
 protection scans, previews and cleanup. A read-only (per-mount or superblock
 `ro`, such as after `errors=remount-ro`), `noatime` or `nodiratime` mount
@@ -478,6 +485,12 @@ mount namespace. If it cannot establish that view, it reports
 `cannot preserve directory access time` before the protection walk and exits
 with status 1 (2 for `--check` and `--check0`). A run reports this refusal
 under the `protection` [failure category](status-and-logs.md#failure-categories).
+
+This refusal affects previews without root and every run in a container that may
+not create a mount namespace. To avoid it, mount `/tmp` with `noatime` or
+`nodiratime`, or give tmpcleaner the right to create a mount namespace. With
+systemd 262 or later, a selector that has uppercase letters but no `A`, such as
+the shipped `abcmBCM:12h`, avoids it too.
 
 ## Expire abandoned markers
 

@@ -145,6 +145,34 @@ if ! pkg_check_out=$(sh "$pkg_check_dir/tests/check-package.sh" help 2>&1) || [ 
 	echo 'FAIL: package smoke check help selector must pass and start tmpcleaner exactly once, for --help'
 	exit 1
 fi
+# The full check ties the version to the changelog. An invented number keeps these runs valid on a
+# release commit. A mutant changes only tmpcleaner and does not pay for more package checks.
+if [ "${TMPCLEANER_MUTATING:-0}" != 1 ]; then
+	cp -- "$here/tmpcleaner.8" "$pkg_check_dir/tmpcleaner.8"
+	for pkg_case in 9.8.7+dev:entry: 9.8.7:empty: 9.8.7+dev:empty:9.8.7 9.8.7:entry:9.8.7+dev \
+		'9.8.7:no-heading:a version heading below [Unreleased]' '9.8.7:no-file:to exist and be readable'; do
+		pkg_version=${pkg_case%%:*} pkg_wanted=${pkg_case##*:}
+		pkg_state=${pkg_case#*:} pkg_state=${pkg_state%%:*}
+		sed "s/^VERSION=.*/VERSION=$pkg_version/" "$here/tmpcleaner" > "$pkg_check_dir/tmpcleaner"
+		{
+			printf '# Changelog\n\n- An introduction.\n\n## [Unreleased]\n\n### Added\n\n'
+			[ "$pkg_state" != entry ] || printf -- '- An entry.\n\n'
+			[ "$pkg_state" = no-heading ] || printf '## [9.8.7] - 2000-01-01\n\n- A released entry.\n\n## [9.8.6] - 1999-01-01\n'
+		} > "$pkg_check_dir/CHANGELOG.md"
+		[ "$pkg_state" != no-file ] || rm -- "$pkg_check_dir/CHANGELOG.md"
+		pkg_expected=PASS pkg_expected_rc=0 pkg_rc=0
+		[ -z "$pkg_wanted" ] || {
+			pkg_expected="FAIL: the version constant and CHANGELOG.md disagree: tmpcleaner --version prints $pkg_version, the changelog needs $pkg_wanted"
+			pkg_expected_rc=1
+		}
+		pkg_check_out=$(sh "$pkg_check_dir/tests/check-package.sh" 2>&1) || pkg_rc=$?
+		if [ "$pkg_rc" -ne "$pkg_expected_rc" ] || [ "$pkg_check_out" != "$pkg_expected" ]; then
+			printf '%s\n' "$pkg_check_out"
+			echo "FAIL: package smoke check must compare the version constant with the changelog ($pkg_version, $pkg_state)"
+			exit 1
+		fi
+	done
+fi
 rm -rf "$pkg_check_dir"
 
 outside_tmpdir() {
@@ -27541,11 +27569,14 @@ for suggest_status in 1 0; do
 		fail=1
 	fi
 done
-aur_depends=$(gawk '
-	/^  depends:$/ { deps = 1; next }
-	deps && /^    - / { print; next }
-	deps { exit }
-' "$here/aur/aurgen.install.yaml")
+aur_list() {
+	gawk -v head="  $1:" '
+		$0 == head { list = 1; next }
+		list && /^    - / { print; next }
+		list { exit }
+	' "$here/aur/aurgen.install.yaml"
+}
+aur_depends=$(aur_list depends)
 # Each runtime tool docs/installation.md requires (diffutils is optional) must be a package dependency.
 requirements_line=$(grep -F 'GNU coreutils' "$here/docs/installation.md")
 for dep in 'systemd>=256' 'coreutils>=8.32' findutils gawk grep sed util-linux; do
@@ -27565,6 +27596,17 @@ for tool in 'coreutils >= 8.32' findutils gawk grep sed util-linux; do
 		;;
 	esac
 done
+# aurgen local drops every *.md file that this list does not name, and the package check needs these.
+aur_keep=$(aur_list keep)
+kept_files='CHANGELOG.md'
+for kept_file in $kept_files; do
+	grep -Fxq "    - '$kept_file'" <<EOF_KEEP || {
+$aur_keep
+EOF_KEEP
+		echo "FAIL: aur/aurgen.install.yaml must list $kept_file in package.keep"
+		fail=1
+	}
+done
 
 timer_triggers=$(gawk '
 	/^\[Timer\]$/ { timer = 1; next }
@@ -27577,7 +27619,7 @@ if [ "$timer_triggers" != "$timer_expected" ]; then
 	fail=1
 fi
 
-# All internal markdown links and heading anchors in README.md and docs/*.md
+# All internal markdown links and heading anchors in README.md, CHANGELOG.md and docs/*.md
 # resolve relative to the containing file's directory, and no doc carries a
 # local-environment path prefix.
 check_doc_links() {
@@ -27642,7 +27684,7 @@ END {
 }
 	' "$@"
 }
-check_doc_links "$here/README.md" "$here"/docs/*.md || fail=1
+check_doc_links "$here/README.md" "$here/CHANGELOG.md" "$here"/docs/*.md || fail=1
 
 doc_dir="$cfg/reader's \$HOME checkout"
 doc_target='guide "$draft".md'

@@ -174,6 +174,7 @@ their own ages), and the other service settings are in
 
 | Document | Contents |
 |----------|----------|
+| [CHANGELOG.md](CHANGELOG.md) | What changed since the last release, starting with the upgrade notes |
 | [docs/installation.md](docs/installation.md) | Requirements, AUR and source installs, Makefile variables and targets, uninstalling |
 | [docs/what-gets-deleted.md](docs/what-gets-deleted.md) | Age rules for files and directories, and everything that is never deleted |
 | [docs/configuration.md](docs/configuration.md) | Exclusion list, merging new defaults after an upgrade, environment variables, age override, pressure mode, removal listing |

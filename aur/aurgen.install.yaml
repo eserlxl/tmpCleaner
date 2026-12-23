@@ -133,6 +133,9 @@ package:
   backup:
     - 'etc/tmpcleaner/tmpcleaner.conf'
   check: 'make check-package'
+  # The tarball of `aurgen local` leaves out *.md files; the check reads this one.
+  keep:
+    - 'CHANGELOG.md'
   install_vars:
     - 'UNITDIR=/usr/lib/systemd/system'
   post_package:

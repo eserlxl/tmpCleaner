@@ -101,6 +101,7 @@ review-defaults-live-controls	if (line ~ /[\000\013\014\015]/) {	if (export_live
 version-read-only	-h|--help|-V|--version|--print-rules|	-h|--help|--print-rules|	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
 version-printed	echo "tmpcleaner $VERSION"	echo "tmpcleaner"	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
 version-on-stdout	echo "tmpcleaner $VERSION"	echo "tmpcleaner $VERSION" >&2	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
+version-changelog	VERSION=	VERSION=0	FAIL: the version constant and CHANGELOG.md disagree
 export-exclusions-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions) cleanup_run=0 ;;	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
 export-exclusions-bare-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions=*) cleanup_run=0 ;;	FAIL: --print-missing-exclusions must reject invalid selectors ()
 export-exclusions-selector	--print-missing-exclusions=new|--print-missing-exclusions=pacnew)	--print-missing-exclusions=*)	FAIL: --print-missing-exclusions must reject invalid selectors

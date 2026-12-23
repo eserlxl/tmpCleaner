@@ -12,7 +12,7 @@
 # the distribution's /tmp age limit and the timer and service state to that check.
 set -eu
 # +dev means development after that release, not the release itself.
-# tests/check-package.sh is to compare this with CHANGELOG.md once that file exists.
+# tests/check-package.sh compares this with CHANGELOG.md.
 VERSION=1.4.0+dev
 failure=config
 

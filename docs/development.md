@@ -49,6 +49,18 @@ It is optional before a release.
 The mandatory gate before every push or release is `sh tests/test.sh && make lint`.
 The packaging check, `aurgen test`, runs before a release only.
 
+`VERSION` in `tmpcleaner` and [CHANGELOG.md](../CHANGELOG.md) must agree, or `make check-package` fails, and with it the suite and the package build.
+`NUMBER` below is the first version heading under `[Unreleased]`:
+
+| `[Unreleased]` | `VERSION` |
+|----------------|-----------|
+| Has at least one list entry | `NUMBER+dev` |
+| Has no list entry, as on a release commit | `NUMBER` |
+
+A commit that changes something users can notice adds its line to `[Unreleased]` in the same commit.
+The first such commit after a release also adds `+dev` to `VERSION`.
+A change to what is deleted or kept, to which runs stop, or to what users must do goes into the upgrade notes at the top of `[Unreleased]`.
+
 ### Adding a guard mutant
 
 Each case in the `cases()` table of `tests/test-mutations.sh` is one line of four tab-separated, non-empty fields: a case name, the text to replace in `tmpcleaner`, its replacement, and the expected failure text. The text to replace must occur in `tmpcleaner` exactly once; the driver reports an anchor that matches zero or several times as an `ERROR`, and `tests/test.sh` checks every anchor against the current `tmpcleaner` so a refactor cannot silently break a case. The driver first runs the suite once on an unchanged copy, then once per mutant. A mutant counts as killed only when the suite exits non-zero and a line that starts with `FAIL: ` contains the expected text, matched as a fixed string (`grep -F`), so copy it from a `FAIL:` line the suite prints for that guard; a failing suite that shows the text on no `FAIL:` line is an `ERROR`. Once that `FAIL:` line appears, the driver gives the suite about two seconds to end by itself, then ends it with `TERM` so that its cleanup still runs. Expected text on any other kind of line does not end the suite early. The suite stops at checkpoints after a failing section, so an earlier check may kill the mutant first and the guard's own test never runs; use a `FAIL:` line that the mutant actually produces. The disposable copy holds only git-tracked files: `git add` any new fixture or test file before running the driver. To run selected cases alone, name them: `sh tests/test-mutations.sh NAME...`.
@@ -57,4 +69,13 @@ Each case in the `cases()` table of `tests/test-mutations.sh` is one line of fou
 
 From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
 
-To publish the AUR package, edit `aur/aurgen.install.yaml`, tag the release, run `aurgen aur`, run the packaging check `aurgen test`, optionally test the package with `aurgen local`, and publish with `aurgen aur-deploy`.
+To release a version and publish the AUR package:
+
+1. Edit `aur/aurgen.install.yaml` if the recipe changes.
+2. Set `VERSION` in `tmpcleaner` to the plain new number, without `+dev`.
+3. In `CHANGELOG.md`, rename `[Unreleased]` to `[NUMBER] - YYYY-MM-DD` and add a new, empty `## [Unreleased]` above it.
+4. Run the gate, `sh tests/test.sh && make lint`, and commit.
+5. Tag the commit `vNUMBER`.
+6. Compare the tag with the program: `sh tmpcleaner --version` must print the number of the tag. No test compares them, because the source archive has no git data.
+7. Run `aurgen aur`, then the packaging check `aurgen test`. Optionally test the package with `aurgen local`.
+8. Publish with `aurgen aur-deploy`.
