@@ -2217,28 +2217,56 @@ in_use() {
 			return readable && got == 0
 		}
 		# Keep a path that a mount uses. The kernel prints some of its bytes as octal
-		# escapes. A deleted path ends in //deleted, which no name in /tmp equals.
+		# escapes.
 		function keep_mounted(path, name) {
 			while (match(path, /\\[0-7]{3}/)) {
 				name = name substr(path, 1, RSTART - 1) sprintf("%c", strtonum("0" substr(path, RSTART + 1, 3)))
 				path = substr(path, RSTART + RLENGTH)
 			}
-			mounted[name path] = 1
+			name = name path
+			gsub(/\/+/, "/", name)
+			sub(/\/$/, "", name)
+			if (index(name, "/tmp/") == 1) mounted[name] = 1
+		}
+		# Keep the layers of an overlay, which are only in the options of its mount.
+		# lowerdir= separates its layers at colons, and there and in upperdir= and
+		# workdir= a backslash escapes the next byte. lowerdir+= and datadir+= hold one
+		# path as it is. Remember every reading: one that names nothing keeps nothing.
+		function keep_layers(options, parts, layers, i, j) {
+			# Each copy of a mount namespace repeats the same options.
+			if (layers_read[options]++) return
+			for (i = split(options, parts, ","); i; i--) {
+				if (!sub(/^(lowerdir\+?|datadir\+|upperdir|workdir)=/, "", parts[i])) continue
+				keep_mounted(parts[i])
+				# The kernel prints no plain comma in a name, so one can stand for an escaped backslash.
+				gsub(/\\134\\134/, ",", parts[i])
+				gsub(/\\134:/, "\\072", parts[i])
+				gsub(/\\134/, "", parts[i])
+				j = split(parts[i], layers, ":")
+				for (layers[0] = parts[i]; j >= 0; j--) {
+					gsub(/,/, "\\134", layers[j])
+					keep_mounted(layers[j])
+				}
+			}
 		}
 		# Find the mounts of a directory or file below /tmp. An empty table is no
 		# error: kernel threads have one, and so can a process in a chroot.
-		function mount_sources(task, view, file, line, saved, readable, got, root) {
+		function mount_sources(task, view, file, line, saved, readable, got, root, n) {
 			root = ENVIRON["TMP_ROOT"]
 			file = task "/mountinfo"
 			saved = RS
 			RS = "\n"
 			while ((got = getline line < file) > 0) {
 				readable = 1
-				# Cheap pre-check, then the device field itself: a mount can have any source name.
-				if (!index(line, " " sbdev " ")) continue
-				split(line, fields, " ")
-				# A mount of all of /tmp would keep everything.
-				if (fields[3] == sbdev && index(fields[4], root "/") == 1 && length(fields[4]) > length(root) + 1)
+				# Cheap pre-check, then the device field itself: a mount can have any source
+				# name. An overlay has a device of its own.
+				if (!index(line, " " sbdev " ") && !index(line, " - overlay ")) continue
+				n = split(line, fields, " ")
+				# An escaping backslash can stand inside /tmp/ too.
+				if ((index(fields[n], "/tmp/") || index(fields[n], "\\134")) && index(line, " - overlay ")) keep_layers(fields[n])
+				# A mount of all of /tmp would keep everything. The kernel shows a removed
+				# source as PATH//deleted, which must not keep an entry PATH/deleted.
+				if (fields[3] == sbdev && index(fields[4], root "/") == 1 && length(fields[4]) > length(root) + 1 && fields[4] !~ /\/\/deleted$/)
 					keep_mounted("/tmp" substr(fields[4], length(root) + 1))
 			}
 			if (read_error(got)) mounts_error[task] = view
@@ -2667,6 +2695,16 @@ in_use() {
 			if (!keep_sockets)
 				for (inode in socket_fd)
 					if (!(inode in listed_socket)) { keep_sockets = -1; break }
+			# No process holds the file behind a loop device. Its path is not escaped.
+			cmd = "printf \"%s\\0\" /sys/block/loop*/loop/backing_file"
+			while ((cmd | getline file) > 0) {
+				if ((getline path < file) > 0 && index(path, "/tmp/") == 1) {
+					sub(/\n$/, "", path)
+					mounted[path] = 1
+				}
+				close(file)
+			}
+			close(cmd)
 			if (!nwanted && !keep_sockets && !length(ambiguous_basename) && !length(mounted)) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = "find /tmp -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""

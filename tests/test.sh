@@ -22673,10 +22673,9 @@ mount --bind /opt/dir2 at/beside
 unshare -m sh -c 'mount --bind "$1" /tmp && : > /work/ready && exec sleep infinity' sh "$odd" &
 holder=$!
 # The table of a process in a chroot without a mount below it is empty.
-sleep=$(command -v sleep)
-ldd "$sleep" | gawk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' |
-	xargs cp -L --parents -t jail "$sleep"
-chroot jail "$sleep" infinity &
+ldd /usr/bin/sleep | gawk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// && $1 !~ /:$/ { print $1 }' |
+	xargs cp -L --parents -t jail /usr/bin/sleep
+chroot jail /usr/bin/sleep infinity &
 jailed=$!
 tries=0
 until [ -e ready ] && [ "$(readlink "/proc/$jailed/root")" = /work/jail ]; do
@@ -22730,6 +22729,89 @@ run
 for path in /tmp/dir/old /tmp/file "$odd/old"; do
 	[ "$rc" = 0 ] && [ ! -e "$path" ] || { echo "FAIL: cleanup must remove the source of a mount after the unmount ($layout: $path)"; bad=1; }
 done
+# The kernel uses the layers of an overlay and the file behind a loop device while
+# no process holds them, and no mount table shows them as the root of a mount.
+layers() {
+	mkdir -p /tmp/neighbor at/merged "$@"
+	touch /tmp/neighbor/old
+	for path; do : > "$path/in ${path##*/}"; done
+	find /tmp -mindepth 1 -exec touch -d '2 days ago' {} +
+}
+neighbor_gone() {
+	[ "$rc" = 0 ] && [ ! -e /tmp/neighbor/old ] || { echo "FAIL: cleanup must remove a file beside $1 ($layout, exit $rc)"; bad=1; }
+}
+layers '/tmp/com,ma' '/tmp/co:lon' '/tmp/back\slash' '/tmp/up:p\er' /tmp/work
+set -- '/tmp/com,ma/in com,ma' '/tmp/co:lon/in co:lon' '/tmp/back\slash/in back\slash' '/tmp/up:p\er/in up:p\er' '/tmp/work/in work'
+if mount -t overlay overlay -o 'userxattr,lowerdir=/tmp/com\,ma:/tmp/co\:lon/:/tmp//back\\slash,upperdir=/tmp/up:p\\er,workdir=/tmp/work' at/merged 2>/dev/null; then
+	run
+	neighbor_gone 'overlay layers'
+	for path; do
+		[ -e "$path" ] || { printf '%s\n' "FAIL: cleanup must keep the layers of a mounted overlay ($layout: $path)"; bad=1; }
+	done
+	[ "$(ls at/merged)" = "$(printf '%s\n' 'in back\slash' 'in co:lon' 'in com,ma' 'in up:p\er')" ] || {
+		echo "FAIL: a mounted overlay must still show its files after cleanup ($layout)"; bad=1; }
+	umount at/merged
+	run
+	for path; do
+		[ "$rc" = 0 ] && [ ! -e "$path" ] || { echo "FAIL: cleanup must remove the layers of an overlay after the unmount ($layout: $path)"; bad=1; }
+	done
+else
+	echo "SKIP: overlay layers with /tmp as a $layout (an overlay mount in a user namespace is refused)"
+fi
+# A backslash can escape any byte, so the options of an overlay may not show /tmp/.
+layers /tmp/first /tmp/second
+if mount -t overlay overlay -o 'userxattr,lowerdir=/t\mp/first:/tm\p/second' at/merged 2>/dev/null; then
+	run
+	neighbor_gone 'overlay layers with an escaped name'
+	for path in '/tmp/first/in first' '/tmp/second/in second'; do
+		[ -e "$path" ] || { echo "FAIL: cleanup must keep an overlay layer whose option escapes /tmp ($layout: $path)"; bad=1; }
+	done
+	umount at/merged
+else
+	echo "SKIP: escaped overlay layers with /tmp as a $layout (an overlay mount in a user namespace is refused)"
+fi
+# These options name one layer each and take a backslash as it is.
+layers '/tmp/one\layer' /tmp/data
+if mount -t overlay overlay -o 'userxattr,lowerdir+=/tmp/one\layer,datadir+=/tmp/data' at/merged 2>/dev/null; then
+	run
+	neighbor_gone 'single overlay layers'
+	for path in '/tmp/one\layer/in one\layer' '/tmp/data/in data'; do
+		[ -e "$path" ] || { echo "FAIL: cleanup must keep the single layers of a mounted overlay ($layout: $path)"; bad=1; }
+	done
+	umount at/merged
+else
+	echo "SKIP: single overlay layers with /tmp as a $layout (lowerdir+= or datadir+= is refused)"
+fi
+# The mount table shows the removed source of a mount as /gone//deleted.
+layers /tmp/gone
+mount --bind /tmp/gone at/merged
+rm -r /tmp/gone
+mkdir /tmp/gone
+touch -d '2 days ago' /tmp/gone/deleted
+run
+neighbor_gone 'the removed source of a mount'
+[ ! -e /tmp/gone/deleted ] || { echo "FAIL: cleanup must remove a file named deleted in a new directory with the name of a removed mount source ($layout)"; bad=1; }
+umount at/merged
+# A stand-in for the devices: this root has no /sys. Their names are not escaped.
+layers /tmp/images
+set -- '/tmp/images/disk \054image' "$(printf '/tmp/images/new\nline')"
+touch -d '2 days ago' "$@" /tmp/images/deleted
+mkdir -p /sys/block/loop0/loop /sys/block/loop1 /sys/block/loop2/loop /sys/block/loop3/loop
+printf '%s\n' "$1" > /sys/block/loop0/loop/backing_file
+printf '%s\n' '/tmp/images/deleted (deleted)' > /sys/block/loop2/loop/backing_file
+printf '%s\n' "$2" > /sys/block/loop3/loop/backing_file
+run
+neighbor_gone 'loop files'
+for path; do
+	[ -e "$path" ] || { printf '%s\n' "FAIL: cleanup must keep the file behind a loop device ($layout: $path)"; bad=1; }
+done
+[ ! -e /tmp/images/deleted ] || { echo "FAIL: cleanup must remove a new file with the name of a deleted loop file ($layout)"; bad=1; }
+rm -r /sys/block/loop?/loop
+run
+for path; do
+	[ "$rc" = 0 ] && [ ! -e "$path" ] || { echo "FAIL: cleanup must remove the file of a detached loop device ($layout: $path)"; bad=1; }
+done
+! grep -E 'loop|/sys' err || { echo "FAIL: a system without loop devices must print nothing about them ($layout)"; bad=1; }
 exit "$bad"
 MOUNT_SOURCES
 mkdir "$cfg/mount-sources"

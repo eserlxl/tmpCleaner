@@ -30,6 +30,20 @@ mount-source-emit	if (key in wanted || path in mounted) emit(path, key)	if (key 
 mount-source-second-table	if (!have_mounts[view]) have_mounts[view] = mount_sources(task, view)	if (!(view in have_mounts)) have_mounts[view] = mount_sources(task, view)	FAIL: only a view without any readable mount table is partial (fallback, complete=1, exit 1)
 mount-source-unreadable-table	if (!have_mounts[mounts_error[task]]) unreadable[task] = 1	if (0 && !have_mounts[mounts_error[task]]) unreadable[task] = 1	FAIL: strict cleanup without a readable mount table must remove nothing
 mount-source-unknown-namespace	view = (namespace[task] != "" ? namespace[task] : pid) SUBSEP $0	view = namespace[task] SUBSEP $0	FAIL: cleanup must keep the sources from each readable mount table (unknown-namespace: 999999401)
+overlay-layers	 && index(line, " - overlay ")) keep	 && 0) keep	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/com,ma/in com,ma)
+overlay-line-precheck	 && !index(line, " - overlay ")) continue	) continue	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/com,ma/in com,ma)
+overlay-layer-split	j = split(parts[i], layers, ":")	j = split(parts[i], layers, " ")	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/com,ma/in com,ma)
+overlay-layer-escaped-colon	gsub(/\\134:/, "\\072", parts[i])	{}	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/co:lon/in co:lon)
+overlay-layer-escaped-backslash	gsub(/\\134\\134/, ",", parts[i])	{}	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/back\slash/in back\slash)
+overlay-layer-escaped-prefix	index(fields[n], "\\134")	0	FAIL: cleanup must keep an overlay layer whose option escapes /tmp (mount: /tmp/first/in first)
+overlay-layer-lone-backslash	gsub(/\\134/, "", parts[i])	{}	FAIL: cleanup must keep an overlay layer whose option escapes /tmp (mount: /tmp/first/in first)
+overlay-layer-unsplit	for (layers[0] = parts[i]; j >= 0; j--)	for (; j > 0; j--)	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/up:p\er/in up:p\er)
+overlay-layer-as-is	keep_mounted(parts[i])	{}	FAIL: cleanup must keep the single layers of a mounted overlay (mount: /tmp/one\layer/in one\layer)
+overlay-layer-trailing-slash	sub(/\/$/, "", name)	{}	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/co:lon/in co:lon)
+overlay-layer-double-slash	gsub(/\/+/, "/", name)	{}	FAIL: cleanup must keep the layers of a mounted overlay (mount: /tmp/back\slash/in back\slash)
+mount-source-removed	 && fields[4] !~ /\/\/deleted$/	 && 1	FAIL: cleanup must remove a file named deleted in a new directory with the name of a removed mount source (mount)
+loop-file-read	if ((getline path < file) > 0 && index(	if (0 && index(	FAIL: cleanup must keep the file behind a loop device (mount: /tmp/images/disk \054image)
+loop-file-as-is	mounted[path] = 1	keep_mounted(path)	FAIL: cleanup must keep the file behind a loop device (mount: /tmp/images/disk \054image)
 long-path-ancestor	path_max = 4096	path_max = 1001	FAIL: --print-rules must format glob, quote, backslash, percent, control-byte, and overlong exclusions directly without sed or tr
 dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, "-mz"); if (path ~ /(^|\/)\.\.?($|\/)/) path = lexical	FAIL: noncanonical owner (dot) with unaged X must skip unshare on systemd 262
 root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
