@@ -3656,6 +3656,7 @@ EOF
 		unit_fragment='' unit_dropins='' unit_exec='' unit_env='' unit_env_files='' unit_env_paths=''
 		unit_private_tmp='' unit_need_reload='' unit_protect_system='' unit_rw_paths='' unit_ro_paths=''
 		unit_protect_home='' unit_user='' unit_dynamic_user=''
+		unit_private_pids='' unit_private_users='' unit_lacks_ptrace=''
 		unit_runtime_dir='' unit_runtime_preserve='' unit_state_dir='' unit_cache_dir='' unit_logs_dir='' unit_config_dir=''
 		unit_result='' unit_code='' unit_status='' unit_exit_time='' unit_timeout_start=''
 		while IFS= read -r unit_line || [ -n "$unit_line" ]; do
@@ -3698,6 +3699,14 @@ EOF
 				ProtectHome=*) unit_protect_home=$unit_value ;;
 				User=*) unit_user=$unit_value ;;
 				DynamicUser=*) unit_dynamic_user=$unit_value ;;
+				PrivatePIDs=*) unit_private_pids=$unit_value ;;
+				PrivateUsers=*) unit_private_users=$unit_value ;;
+				CapabilityBoundingSet=*)
+					# An empty set lacks the capability; a missing line says nothing.
+					case " $unit_value " in
+						*' cap_sys_ptrace '*) ;;
+						*) unit_lacks_ptrace=1 ;;
+					esac ;;
 				RuntimeDirectory=*) unit_runtime_dir=$unit_value ;;
 				RuntimeDirectoryPreserve=*) unit_runtime_preserve=$unit_value ;;
 				StateDirectory=*) unit_state_dir=$unit_value ;;
@@ -4106,7 +4115,7 @@ EOF
 	if command -v systemctl > /dev/null 2>&1 &&
 		show_unit systemd-tmpfiles-clean.timer LoadState,UnitFileState,ActiveState,SubState &&
 		show_unit tmpcleaner.timer LoadState,UnitFileState,ActiveState,SubState,FragmentPath,LastTriggerUSec,NextElapseUSecRealtime,NextElapseUSecMonotonic,NeedDaemonReload,Unit &&
-		show_unit tmpcleaner.service LoadState,UnitFileState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,RuntimeDirectory,RuntimeDirectoryPreserve,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
+		show_unit tmpcleaner.service LoadState,UnitFileState,FragmentPath,DropInPaths,ExecStart,Environment,EnvironmentFiles,ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,ExecMainExitTimestamp,TimeoutStartUSec,PrivateTmp,NeedDaemonReload,ProtectSystem,ReadWritePaths,ReadOnlyPaths,ProtectHome,User,DynamicUser,PrivatePIDs,PrivateUsers,CapabilityBoundingSet,RuntimeDirectory,RuntimeDirectoryPreserve,StateDirectory,CacheDirectory,LogsDirectory,ConfigurationDirectory,Names; then
 		status_systemd=1
 		load_unit tmpcleaner.service
 		status_service_names=$unit_names
@@ -4387,6 +4396,15 @@ EOF
 		''|root|0) ;;
 		*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;
 	esac
+	if [ "$unit_private_pids" = yes ]; then
+		status_line warning "tmpcleaner.service has PrivatePIDs=yes; the service sees only its own processes, so in-use protection cannot work"
+	fi
+	if [ "$unit_private_users" = yes ]; then
+		status_line warning "tmpcleaner.service has PrivateUsers=yes; the user namespace hides other users' open files from in-use protection"
+	fi
+	if [ -n "$unit_lacks_ptrace" ]; then
+		status_line warning "tmpcleaner.service CapabilityBoundingSet= lacks CAP_SYS_PTRACE; other users' open files are hidden from in-use protection"
+	fi
 	# systemctl show prints each command as { path=PATH ; argv[]=ARGS ; ... }.
 	path_copy=$(command -v tmpcleaner 2>/dev/null) || path_copy=
 	case "$path_copy" in /*) ;; *) path_copy= ;; esac

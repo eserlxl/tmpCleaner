@@ -15532,15 +15532,52 @@ for st_u_ok in '' root 0; do
 		fail=1
 	fi
 done
+# Each setting that takes processes out of the in-use scan gives one warning, which
+# --require-ready turns into exit 1. systemctl prints an empty capability set as an empty
+# value and no line at all for a property that systemd does not know.
+for st_hide in PrivatePIDs=yes PrivateUsers=yes CapabilityBoundingSet= \
+	'CapabilityBoundingSet=cap_chown cap_sys_chroot cap_sys_pacct'; do
+	case "$st_hide" in
+		PrivatePIDs=*) st_hide_warning='tmpcleaner.service has PrivatePIDs=yes; the service sees only its own processes, so in-use protection cannot work' ;;
+		PrivateUsers=*) st_hide_warning="tmpcleaner.service has PrivateUsers=yes; the user namespace hides other users' open files from in-use protection" ;;
+		*) st_hide_warning="tmpcleaner.service CapabilityBoundingSet= lacks CAP_SYS_PTRACE; other users' open files are hidden from in-use protection" ;;
+	esac
+	st_units "$cfg/st-bin/tmpcleaner" "$st_hide" "$st_live_timer" tmpcleaner.service
+	st_run
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: $st_hide_warning" || [ "$(grep -c '^warning: ' "$cfg/st.out")" -ne 1 ]; then
+		echo "FAIL: --status must warn once with exit 0 when tmpcleaner.service has $st_hide"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_ready_check "$st_hide" 1 0 "warning: $st_hide_warning"
+	if ! grep -Fq "\"warnings\":[\"$st_hide_warning\"]" "$cfg/st.out"; then
+		echo "FAIL: --status --json must list the warning for $st_hide in warnings"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_hide in '' PrivatePIDs=no PrivateUsers=no CapabilityBoundingSet=cap_sys_ptrace \
+	'CapabilityBoundingSet=cap_chown cap_sys_ptrace cap_sys_pacct'; do
+	st_units "$cfg/st-bin/tmpcleaner" "$st_hide" "$st_live_timer" tmpcleaner.service
+	st_run --require-ready
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -q '^warning: ' "$cfg/st.out"; then
+		echo "FAIL: --status --require-ready must accept tmpcleaner.service with ${st_hide:-no process visibility settings}"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 # Masked/unloaded timer and service omit reload-drift, sandbox, and visibility warnings.
 st_units "$cfg/st-bin/tmpcleaner" \
-	"$(printf 'LoadState=masked\nNeedDaemonReload=yes\nProtectSystem=strict\nProtectHome=yes\nProtectProc=invisible\nDynamicUser=yes\nUser=nobody')" \
+	"$(printf 'LoadState=masked\nNeedDaemonReload=yes\nProtectSystem=strict\nProtectHome=yes\nProtectProc=invisible\nDynamicUser=yes\nUser=nobody\nPrivatePIDs=yes\nPrivateUsers=yes\nCapabilityBoundingSet=')" \
 	"$(printf 'LoadState=masked\nNeedDaemonReload=yes')"
 st_env="TMPCLEANER_METRICS=/home/alice/m.prom"
 st_run
 st_env=''
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-	grep -Fq -e 'changed on disk' -e 'ProtectSystem=' -e 'ProtectHome=' -e 'ProtectProc=' -e 'DynamicUser=' -e 'has User=' "$cfg/st.out"; then
+	grep -Fq -e 'changed on disk' -e 'ProtectSystem=' -e 'ProtectHome=' -e 'ProtectProc=' -e 'DynamicUser=' -e 'has User=' \
+		-e 'PrivatePIDs=' -e 'PrivateUsers=' -e 'CapabilityBoundingSet=' "$cfg/st.out"; then
 	echo 'FAIL: --status must omit reload-drift, sandbox, and visibility warnings for masked units'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1

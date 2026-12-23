@@ -742,6 +742,10 @@ status-sandbox-metrics-cover-lex	lex = max_cover(list, count, mdir_lex)	lex = 0	
 status-sandbox-metrics-home-real	if (path_covers("/home", mdir) || path_covers("/root", mdir) ||	if (0 ||	FAIL: --status must warn when ProtectHome=yes blocks a metrics directory reached through a symlink to /root
 status-dynamic-user-warning	if [ "$unit_dynamic_user" = yes ]; then	if false; then	FAIL: --status must warn with exit 0 when tmpcleaner.service has DynamicUser=yes
 status-nonroot-user-warning	*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;	*) ;;	FAIL: --status must warn with exit 0 when tmpcleaner.service has non-root User=tmpcleaner
+status-private-pids-warning	if [ "$unit_private_pids" = yes ]; then	if false; then	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivatePIDs=yes
+status-private-users-warning	if [ "$unit_private_users" = yes ]; then	if false; then	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateUsers=yes
+status-no-ptrace-warning	if [ -n "$unit_lacks_ptrace" ]; then	if false; then	FAIL: --status must warn once with exit 0 when tmpcleaner.service has CapabilityBoundingSet=
+status-no-ptrace-test	*' cap_sys_ptrace '*) ;;	'') ;;	FAIL: --status --require-ready must accept tmpcleaner.service with CapabilityBoundingSet=cap_sys_ptrace
 early-write-message	tmpcleaner: cannot write a scratch file	tmpcleaner:	FAIL: --check must exit 2 with empty stdout when early scratch write fails (full-scratch-paths)
 early-write-full-stderr	cannot write a scratch file" >&2 || :	cannot write a scratch file" >&2	FAIL: --check must exit 2 when stderr cannot take its diagnostic (full-scratch-paths)
 check-note-full-stderr	$check_mode $1" >&2 || :	$check_mode $1" >&2	FAIL: --check must exit 2 when stderr cannot take its diagnostic (no-path)
