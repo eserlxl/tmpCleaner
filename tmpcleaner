@@ -354,6 +354,8 @@ Options:
                    Add --max-run-age=DURATION to require a successful last
                    service run within DURATION (1 to 6 digits, positive,
                    with an optional s, m, min, h, d or w suffix).
+                   A run in progress must have started within DURATION; with
+                   no completion recorded, uptime within DURATION passes.
                    Exit 0 on success, 1 on invalid configuration, a failed
                    last service run, an unmet --require-ready or
                    --max-run-age condition, or an early setup failure such

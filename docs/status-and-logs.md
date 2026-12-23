@@ -209,6 +209,7 @@ The `--max-run-age` warning gives one of these reasons:
 | `the last run failed` | The `last run:` line gives the details. |
 | `no successful completion is confirmed` | systemd did not report the result of the last run. |
 | `no completion timestamp is recorded` | systemd has no completed run on record, and the system has been up longer than the limit. |
+| `no start timestamp is recorded` | systemd has no start on record for the run in progress. This fails however long the system has been up. |
 | `the completion timestamp is in the future` | The run ended later than the current system time. |
 | `the completion timestamp is unparseable` | systemd returned a time in an unexpected form. |
 | `the Unix completion timestamp query failed` | `systemctl --timestamp=unix` failed. It needs systemd 251 or newer. |
@@ -217,8 +218,8 @@ The `--max-run-age` warning gives one of these reasons:
 | `systemd is unavailable` | `systemctl` is missing or cannot reach systemd. |
 | `the service is not loaded` | systemd has not loaded `tmpcleaner.service`. |
 
-While a run is in progress, the timestamp reasons say `start` in place of
-`completion`.
+While a run is in progress, the other timestamp reasons say `start` in place
+of `completion`.
 
 ## Timer status
 
