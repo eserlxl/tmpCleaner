@@ -226,7 +226,10 @@ the current time. A successful completion exactly at the limit passes. While a
 run is in progress, the check reads that run's start timestamp instead and
 passes if the run started within the limit, so a probe during a normal run
 raises no alarm. Otherwise the command exits `1` with a warning that names the
-limit and the [reason](#run-age-reasons).
+limit and the [reason](#run-age-reasons). The service state, the result and
+both timestamps come from one `systemctl show` taken after the configuration
+check, so a run that starts or ends while the report is being built is judged
+by its new state.
 The check also works with `--require-ready` and `--env-file=FILE`.
 
 The timer schedule and run history come from systemd itself:

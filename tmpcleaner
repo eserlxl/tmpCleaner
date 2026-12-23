@@ -4091,47 +4091,66 @@ EOF
 			status_age_reason='systemd is unavailable'
 		elif [ "$unit_load" != loaded ]; then
 			status_age_reason='the service is not loaded'
-		elif [ "$unit_active" = failed ] || [ "${unit_result:-success}" != success ]; then
-			status_age_reason='the last run failed'
-		elif [ "$unit_result" != success ]; then
-			status_age_reason='no successful completion is confirmed'
 		else
-			# A run in progress has not completed yet, so check when it started.
-			status_age_property=ExecMainExitTimestamp status_age_event=completion status_age_run='last successful run was'
-			case "$unit_active" in
-				activating) status_age_property=ExecMainStartTimestamp status_age_event=start status_age_run='run in progress started' ;;
-			esac
-			if ! status_epoch=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property="$status_age_property" --timestamp=unix -- tmpcleaner.service 2>/dev/null); then
+			# The --check-config child ran since the first query, so a run may
+			# have started or ended in between. One later snapshot decides the
+			# state, the event and its timestamp together. A failed query can
+			# name only the event the first query implies.
+			status_age_event=completion
+			[ "$unit_active" != activating ] || status_age_event=start
+			if ! status_age_show=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl show --property=ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service 2>/dev/null); then
 				status_age_reason="the Unix $status_age_event timestamp query failed"
 			else
-				status_now=$(date +%s 2>/dev/null) || status_now=
-				# systemd keeps no completion timestamp across a reboot, and the
-				# timer first fires some time after boot.
-				read -r status_uptime _ 2>/dev/null < /proc/uptime || status_uptime=
-				status_age_reason=$(RUN_TIMESTAMP=$status_epoch EVENT=$status_age_event RUN=$status_age_run \
-					NOW=$status_now UPTIME=$status_uptime LIMIT=$max_run_age_seconds LC_ALL=C gawk '
-					BEGIN {
-						stamp = ENVIRON["RUN_TIMESTAMP"]
-						event = ENVIRON["EVENT"]
-						now = ENVIRON["NOW"]
-						uptime = ENVIRON["UPTIME"]
-						if (stamp ~ /^(|ExecMain(Exit|Start)Timestamp=(|n\/a|0|@0+))$/) {
-							# No completion since boot is overdue only once the
-							# system has been up longer than the limit.
-							if (event != "completion" || uptime !~ /^[0-9]+(\.[0-9]+)?$/ || uptime + 0 > ENVIRON["LIMIT"] + 0)
-								print "no " event " timestamp is recorded"
-						} else if (stamp !~ /^ExecMain(Exit|Start)Timestamp=@[0-9]+$/)
-							print "the " event " timestamp is unparseable"
-						else if (now !~ /^[0-9]+$/)
-							print "the current time is unavailable"
-						else {
-							elapsed = now - substr(stamp, index(stamp, "@") + 1)
-							if (elapsed < 0) print "the " event " timestamp is in the future"
-							else if (elapsed > ENVIRON["LIMIT"] + 0)
-								printf "the %s %.0f seconds ago\n", ENVIRON["RUN"], elapsed
+				status_age_active='' status_age_result='' status_age_start='' status_age_exit=''
+				while IFS= read -r status_age_line; do
+					case "$status_age_line" in
+						ActiveState=*) status_age_active=${status_age_line#*=} ;;
+						Result=*) status_age_result=${status_age_line#*=} ;;
+						ExecMainStartTimestamp=*) status_age_start=$status_age_line ;;
+						ExecMainExitTimestamp=*) status_age_exit=$status_age_line ;;
+					esac
+				done <<EOF
+$status_age_show
+EOF
+				if [ "$status_age_active" = failed ] || [ "${status_age_result:-success}" != success ]; then
+					status_age_reason='the last run failed'
+				elif [ "$status_age_result" != success ]; then
+					status_age_reason='no successful completion is confirmed'
+				else
+					# A run in progress has not completed yet, so check when it started.
+					status_epoch=$status_age_exit status_age_event=completion status_age_run='last successful run was'
+					case "$status_age_active" in
+						activating) status_epoch=$status_age_start status_age_event=start status_age_run='run in progress started' ;;
+					esac
+					status_now=$(date +%s 2>/dev/null) || status_now=
+					# systemd keeps no completion timestamp across a reboot, and the
+					# timer first fires some time after boot.
+					read -r status_uptime _ 2>/dev/null < /proc/uptime || status_uptime=
+					status_age_reason=$(RUN_TIMESTAMP=$status_epoch EVENT=$status_age_event RUN=$status_age_run \
+						NOW=$status_now UPTIME=$status_uptime LIMIT=$max_run_age_seconds LC_ALL=C gawk '
+						BEGIN {
+							stamp = ENVIRON["RUN_TIMESTAMP"]
+							event = ENVIRON["EVENT"]
+							now = ENVIRON["NOW"]
+							uptime = ENVIRON["UPTIME"]
+							if (stamp ~ /^(|ExecMain(Exit|Start)Timestamp=(|n\/a|0|@0+))$/) {
+								# No completion since boot is overdue only once the
+								# system has been up longer than the limit.
+								if (event != "completion" || uptime !~ /^[0-9]+(\.[0-9]+)?$/ || uptime + 0 > ENVIRON["LIMIT"] + 0)
+									print "no " event " timestamp is recorded"
+							} else if (stamp !~ /^ExecMain(Exit|Start)Timestamp=@[0-9]+$/)
+								print "the " event " timestamp is unparseable"
+							else if (now !~ /^[0-9]+$/)
+								print "the current time is unavailable"
+							else {
+								elapsed = now - substr(stamp, index(stamp, "@") + 1)
+								if (elapsed < 0) print "the " event " timestamp is in the future"
+								else if (elapsed > ENVIRON["LIMIT"] + 0)
+									printf "the %s %.0f seconds ago\n", ENVIRON["RUN"], elapsed
+							}
 						}
-					}
-				' < /dev/null 2>/dev/null) || status_age_reason="the $status_age_event timestamp could not be checked"
+					' < /dev/null 2>/dev/null) || status_age_reason="the $status_age_event timestamp could not be checked"
+				fi
 			fi
 		fi
 		if [ -n "$status_age_reason" ]; then

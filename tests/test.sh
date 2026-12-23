@@ -13396,16 +13396,32 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_SHIM_LOG"
 [ -z "${SYSTEMCTL_SHIM_FAIL:-}" ] || { echo 'Failed to connect to bus: No such file or directory' >&2; exit 1; }
 [ "$1" = show ] || exit 64
 if [ "${3:-}" = --timestamp=unix ]; then
-	case "$*" in
-		'show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service') stamp=${SYSTEMCTL_SHIM_TIMESTAMP:-} ;;
-		'show --property=ExecMainStartTimestamp --timestamp=unix -- tmpcleaner.service') stamp=${SYSTEMCTL_SHIM_START:-} ;;
-		*) exit 64 ;;
+	# The run-age snapshot: the unit state from the unit file, or ActiveState
+	# SYSTEMCTL_SHIM_AGE_STATE with Result=success when a run starts or ends
+	# after the first query, and both main timestamps, in systemctl's order.
+	[ "$*" = 'show --property=ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service' ] ||
+		exit 64
+	case "${SYSTEMCTL_SHIM_START:-}:${SYSTEMCTL_SHIM_TIMESTAMP:-}" in
+		fail:* | *:fail) exit 1 ;;
 	esac
-	case "$stamp" in
-		fail) exit 1 ;;
+	if [ -n "${SYSTEMCTL_SHIM_AGE_STATE:-}" ]; then
+		echo Result=success
+	else
+		LC_ALL=C grep -a '^Result=' "$SYSTEMCTL_SHIM_UNITS/tmpcleaner.service" || :
+	fi
+	case "${SYSTEMCTL_SHIM_START:-}" in
 		missing) ;;
-		*) printf '%s=%s\n' "${2#--property=}" "$stamp" ;;
+		*) printf 'ExecMainStartTimestamp=%s\n' "${SYSTEMCTL_SHIM_START:-}" ;;
 	esac
+	case "${SYSTEMCTL_SHIM_TIMESTAMP:-}" in
+		missing) ;;
+		*) printf 'ExecMainExitTimestamp=%s\n' "${SYSTEMCTL_SHIM_TIMESTAMP:-}" ;;
+	esac
+	if [ -n "${SYSTEMCTL_SHIM_AGE_STATE:-}" ]; then
+		printf 'ActiveState=%s\n' "$SYSTEMCTL_SHIM_AGE_STATE"
+	else
+		LC_ALL=C grep -a '^ActiveState=' "$SYSTEMCTL_SHIM_UNITS/tmpcleaner.service" || :
+	fi
 	exit 0
 fi
 for unit do :; done
@@ -13726,7 +13742,7 @@ SHIM
 chmod +x "$cfg/st-bin/date"
 st_age_time='Fri 2027-01-15 07:59:01 UTC'
 st_age_service="ExecMainExitTimestamp=$st_age_time"
-st_age_query='show --property=ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service'
+st_age_query='show --property=ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp --timestamp=unix -- tmpcleaner.service'
 st_units "$cfg/st-bin/tmpcleaner" "$st_age_service" "$st_live_timer" tmpcleaner.service
 for st_format in prose json; do
 	st_json_arg=
@@ -13857,6 +13873,19 @@ st_age_check running-failed-query 1min 1 'the Unix start timestamp query failed'
 st_env=SYSTEMCTL_SHIM_START=@1799999940 st_env2=AWK_SHIM_FAIL_STATUS_AGE=1
 st_age_check running-failed-comparison 1min 1 'the start timestamp could not be checked'
 st_env2=
+# One snapshot taken after the --check-config child decides the state, the
+# event and its timestamp, so a run that starts or ends after the first query
+# is judged by its new state. A starting run has no completion timestamp, and
+# the real uptime is above 1s.
+st_units "$cfg/st-bin/tmpcleaner" "$st_age_service" "$st_live_timer" tmpcleaner.service
+st_env=SYSTEMCTL_SHIM_AGE_STATE=activating st_env2=SYSTEMCTL_SHIM_START=@1800000000
+st_age_check run-started-mid-report 1s 0 ''
+st_env=SYSTEMCTL_SHIM_AGE_STATE=failed st_env2=SYSTEMCTL_SHIM_TIMESTAMP=@1800000000
+st_age_check run-failed-mid-report 1min 1 'the last run failed'
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=activating\nSubState=start')" "$st_live_timer" tmpcleaner.service
+st_env=SYSTEMCTL_SHIM_AGE_STATE=inactive st_env2=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
+st_age_check run-ended-mid-report 1min 0 ''
+st_env=SYSTEMCTL_SHIM_START=@1799999940 st_env2=
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=activating\nSubState=start\nResult=')" "$st_live_timer" tmpcleaner.service
 st_age_check running-missing-result 1min 1 'no successful completion is confirmed'
 st_env=SYSTEMCTL_SHIM_TIMESTAMP=@1799999940
