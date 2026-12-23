@@ -3865,6 +3865,11 @@ EOF
 			{ [ -z "$status_mdir" ] || [ -z "$unit_runtime_dir" ] || [ "$unit_runtime_preserve" = yes ]; }; then
 			return 0
 		fi
+		# When realpath -m fails (a symlink loop), compare the spelling as written.
+		status_mdir_real=$status_mdir
+		if [ -n "$status_mdir" ] && resolve_path -m -- "$status_mdir"; then
+			status_mdir_real=$resolved_path
+		fi
 		status_sandbox_warnings=$(
 			UNIT_PROTECT_SYSTEM=$unit_protect_system \
 			UNIT_PRIVATE_TMP=$unit_private_tmp \
@@ -3878,6 +3883,7 @@ EOF
 			UNIT_LOGS_DIR=$unit_logs_dir \
 			UNIT_CONFIG_DIR=$unit_config_dir \
 			STATUS_MDIR=$status_mdir \
+			STATUS_MDIR_REAL=$status_mdir_real \
 			LC_ALL=C gawk "$systemd_words_awk$unit_dirs_awk"'
 				function max_cover(list, count, target,    i, best) {
 					best = 0
@@ -3886,6 +3892,13 @@ EOF
 							best = length(list[i])
 					}
 					return best
+				}
+				# The longest entry covering the metrics directory in either spelling:
+				# an entry written through the same symlink still covers it.
+				function mdir_cover(list, count,    best, lex) {
+					best = max_cover(list, count, mdir)
+					lex = max_cover(list, count, mdir_lex)
+					return lex > best ? lex : best
 				}
 				function add_abs_paths(raw, dest,    words, n, i, p, count) {
 					count = 0
@@ -3914,7 +3927,10 @@ EOF
 					}
 
 					if (mdir_raw != "") {
-						mdir = norm_path(mdir_raw)
+						# systemd resolves symlinks in namespace paths, so the checks
+						# below use the resolved directory; warnings name mdir_raw.
+						mdir = norm_path(ENVIRON["STATUS_MDIR_REAL"])
+						mdir_lex = norm_path(mdir_raw)
 						rt_n = add_unit_dirs(ENVIRON["UNIT_RUNTIME_DIR"], "/run", rt_dirs, 0)
 						rw_n = add_unit_dirs(ENVIRON["UNIT_RUNTIME_DIR"], "/run", rw_paths, rw_n)
 						rw_n = add_unit_dirs(ENVIRON["UNIT_STATE_DIR"], "/var/lib", rw_paths, rw_n)
@@ -3927,8 +3943,8 @@ EOF
 							rw_paths[++rw_n] = "/var/tmp"
 						}
 
-						mdir_rw = max_cover(rw_paths, rw_n, mdir)
-						mdir_ro = max_cover(ro_paths, ro_n, mdir)
+						mdir_rw = mdir_cover(rw_paths, rw_n)
+						mdir_ro = mdir_cover(ro_paths, ro_n)
 						ps_ro = 0
 						if (ps == "strict") {
 							if (!path_covers("/dev", mdir) &&
@@ -3950,8 +3966,9 @@ EOF
 
 						if (ph == "yes" || ph == "read-only" || ph == "tmpfs") {
 							home_ro = 0
-							if (path_covers("/home", mdir) || path_covers("/root", mdir)) home_ro = 5
-							else if (path_covers("/run/user", mdir)) home_ro = 9
+							if (path_covers("/home", mdir) || path_covers("/root", mdir) ||
+								path_covers("/home", mdir_lex) || path_covers("/root", mdir_lex)) home_ro = 5
+							else if (path_covers("/run/user", mdir) || path_covers("/run/user", mdir_lex)) home_ro = 9
 							if (home_ro > 0 && (ph != "read-only" || home_ro > mdir_rw)) {
 								print "tmpcleaner.service ProtectHome=" ph " blocks writes to metrics directory " mdir_raw "; runs cannot write metrics"
 							}

@@ -183,6 +183,17 @@ path. For example, `ReadWritePaths=/` does not lift the block that
 not count, because runs also create a temporary file and the lock directory
 beside it.
 
+systemd follows symlinks in the paths of the service's file system view, so
+these checks also follow them in the metrics directory. A directory reached
+through a symlink, such as `/var/run/tmpcleaner` where `/var/run` leads to
+`/run`, gets the same verdict as the directory it leads to. The
+`ProtectSystem=` and `RuntimeDirectory=` checks look only at that resolved
+directory. A `ReadWritePaths=` or `ReadOnlyPaths=` entry covers the metrics
+directory when it covers either spelling, so an entry written through the same
+symlink still counts. The `ProtectHome=` check also accepts either spelling.
+The entries themselves are compared as written. The warnings name the
+directory as configured.
+
 ### Run age reasons
 
 The `--max-run-age` warning gives one of these reasons:

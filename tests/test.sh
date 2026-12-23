@@ -14796,6 +14796,70 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# systemd follows symlinks in namespace paths, so a metrics directory reached
+# through a symlink gets the verdict of its target; the warnings keep the spelling.
+mkdir -p "$cfg/st-rl-real/m"
+ln -s st-rl-real "$cfg/st-rl-link"
+ln -s /run "$cfg/st-rl-run"
+ln -s /etc "$cfg/st-rl-etc"
+ln -s /root "$cfg/st-rl-root"
+st_rl_mdir=$cfg/st-rl-link/m
+for st_rl_rw in "$cfg/st-rl-real" "$cfg/st-rl-real/m" "$cfg/st-rl-link" "$st_rl_mdir"; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rl_rw")"
+	st_env="TMPCLEANER_METRICS=$st_rl_mdir/m.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must let ReadWritePaths=$st_rl_rw cover a metrics directory reached through a symlink"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_rl_ro in "$cfg/st-rl-real" "$cfg/st-rl-link"; do
+	st_units "$cfg/st-bin/tmpcleaner" "ReadOnlyPaths=$st_rl_ro"
+	st_env="TMPCLEANER_METRICS=$st_rl_mdir/m.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: tmpcleaner.service ReadOnlyPaths= blocks writes to metrics directory $st_rl_mdir; allow the directory with ReadWritePaths="; then
+		echo "FAIL: --status must warn when ReadOnlyPaths=$st_rl_ro blocks a metrics directory reached through a symlink"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" 'ProtectSystem=full'
+st_env="TMPCLEANER_METRICS=$cfg/st-rl-etc/metrics/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service ProtectSystem=full blocks writes to metrics directory $cfg/st-rl-etc/metrics; allow the directory with ReadWritePaths="; then
+	echo 'FAIL: --status must warn when ProtectSystem=full blocks a metrics directory reached through a symlink to /etc'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" 'ProtectHome=yes'
+st_env="TMPCLEANER_METRICS=$cfg/st-rl-root/metrics/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: tmpcleaner.service ProtectHome=yes blocks writes to metrics directory $cfg/st-rl-root/metrics; runs cannot write metrics"; then
+	echo 'FAIL: --status must warn when ProtectHome=yes blocks a metrics directory reached through a symlink to /root'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only\nRuntimeDirectoryPreserve=no')"
+st_env="TMPCLEANER_METRICS=$cfg/st-rl-run/tmpcleaner/x.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	! st_has "warning: metrics directory $cfg/st-rl-run/tmpcleaner is in tmpcleaner.service RuntimeDirectory=, which systemd removes when the service stops; runs cannot keep metrics" ||
+	grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+	echo 'FAIL: --status must judge a metrics directory reached through a symlink to /run by its RuntimeDirectory= target'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -rf "$cfg/st-rl-real" "$cfg/st-rl-link" "$cfg/st-rl-run" "$cfg/st-rl-etc" "$cfg/st-rl-root"
 for st_udir_case in \
 	'RuntimeDirectory=tmpcleaner|/run/tmpcleaner/m.prom' \
 	'RuntimeDirectory=tmpcleaner:alias|/run/tmpcleaner/sub/m.prom' \

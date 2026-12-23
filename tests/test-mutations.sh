@@ -714,6 +714,10 @@ status-metrics-dir-unit-state	creates(ENVIRON["UNIT_STATE_DIR"], "/var/lib") ||	
 status-metrics-dir-unit-cache	creates(ENVIRON["UNIT_CACHE_DIR"], "/var/cache") ||	0 ||	FAIL: --status --require-ready must accept a missing metrics directory that CacheDirectory=tmpcleaner-status-fixture/textfile creates
 status-metrics-dir-unit-logs	creates(ENVIRON["UNIT_LOGS_DIR"], "/var/log") ||	0 ||	FAIL: --status --require-ready must accept a missing metrics directory that LogsDirectory="tmpcleaner-status-fixture/a b" creates
 status-metrics-dir-unit-config	creates(ENVIRON["UNIT_CONFIG_DIR"], "/etc"))	0)	FAIL: --status --require-ready must accept a missing metrics directory that ConfigurationDirectory=other tmpcleaner-status-fixture:alias creates
+status-sandbox-metrics-resolved	status_mdir_real=$resolved_path	:	FAIL: --status must warn when ProtectSystem=full blocks a metrics directory reached through a symlink to /etc
+status-sandbox-metrics-cover-real	best = max_cover(list, count, mdir)	best = 0	cover a metrics directory reached through a symlink
+status-sandbox-metrics-cover-lex	lex = max_cover(list, count, mdir_lex)	lex = 0	cover a metrics directory reached through a symlink
+status-sandbox-metrics-home-real	if (path_covers("/home", mdir) || path_covers("/root", mdir) ||	if (0 ||	FAIL: --status must warn when ProtectHome=yes blocks a metrics directory reached through a symlink to /root
 status-dynamic-user-warning	if [ "$unit_dynamic_user" = yes ]; then	if false; then	FAIL: --status must warn with exit 0 when tmpcleaner.service has DynamicUser=yes
 status-nonroot-user-warning	*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;	*) ;;	FAIL: --status must warn with exit 0 when tmpcleaner.service has non-root User=tmpcleaner
 EOF
