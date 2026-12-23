@@ -102,6 +102,9 @@ path holds a wildcard or a backslash, or when a directory on it cannot be
 searched by the caller. A service that reads two or more existing
 `EnvironmentFile=` entries stays `unknown`, because `--env-file` covers only
 one file.
+When the service reads no `EnvironmentFile=`, `--status` ignores `--env-file`
+for rehearsal and adds a [warning](#status-warnings) that the service does not
+read it.
 
 When the service uses `TMPCLEANER_PREVIEW=summary`, the line shows that value in
 place of `TMPCLEANER_PREVIEW=1`.
@@ -159,6 +162,7 @@ not run, as [Status report](#status-report) explains.
 | `tmpcleaner on PATH is <file>, but the service runs <program>` | The `tmpcleaner` that you run by name is not a copy that the service runs. The service runs a copy when any `ExecStart=` command starts it directly, or names it as an absolute argument of a wrapper such as `flock` or `nice`. | Remove the copy that you do not want, or put the service's copy first on `PATH`. |
 | `another tmpcleaner is installed at <file>; the service runs <program>` | `/usr/local/bin/tmpcleaner` or `/usr/bin/tmpcleaner` exists, and the service does not run it. The wrapper rule of the row above applies. A copy that the row above names is not reported again. | Remove the copy that you do not want. See [Migrating from a source install](installation.md#migrating-from-a-source-install). |
 | `TMPCLEANER_CLEANUP_TIMEOUT=<seconds>s is not shorter than tmpcleaner.service TimeoutStartSec=<time>; systemd may stop the service before cleanup times out` | The effective `TMPCLEANER_CLEANUP_TIMEOUT` is equal to or longer than the service's `TimeoutStartSec=` (`TimeoutStartUSec` in `systemctl show`). A `TimeoutStartSec=` that is `infinity`, zero or unset gives no warning. | Choose a shorter `TMPCLEANER_CLEANUP_TIMEOUT`. See [Bound how long cleanup runs](configuration.md#bound-how-long-cleanup-runs). |
+| `--env-file <file> is not an EnvironmentFile= of tmpcleaner.service; its settings were checked but the service does not read them` | The loaded `tmpcleaner.service` reads no `EnvironmentFile=`: it lists none, or only optional ones whose paths do not exist. The `--env-file` settings still feed the configuration check and the metrics and timeout warnings, so the report validates settings that timer runs never use. A run without `--env-file`, an `--env-file` that matches a read `EnvironmentFile=`, and a service that is not loaded give no warning. | Pass the file that the service reads, or add `EnvironmentFile=<file>` to the service. |
 
 Warnings from the `--check-config` check go to stderr with a `tmpcleaner:`
 prefix, not to the report. The JSON `warnings` array includes them.

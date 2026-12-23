@@ -335,6 +335,9 @@ status-env-file-optional-read	elif [ -n "$env_files_read" ] && [ "$status_file_p
 status-env-file-optional-flag	[ "$1" = yes ] || return 1	:	FAIL: --status must keep rehearsal unknown for a missing required EnvironmentFile=
 status-env-file-optional-wildcard	''|[!/]*|*'*'*|*'?'*|*'['*|*'\'*) return 1 ;;	''|[!/]*) return 1 ;;	FAIL: --status must keep rehearsal unknown for an optional EnvironmentFile= it cannot prove missing (wildcard)
 status-env-file-optional-symlink	[ ! -e "$2" ] && [ ! -L "$2" ] || return 1	[ ! -e "$2" ] || return 1	FAIL: --status must keep rehearsal unknown for an optional EnvironmentFile= it cannot prove missing (dangling)
+status-env-file-unread-warning	if [ -n "$env_file" ] && [ -z "$env_files_read" ]; then	if false; then	FAIL: --status must warn once when --env-file names a file that tmpcleaner.service does not read (prose)
+status-env-file-unread-read	if [ -n "$env_file" ] && [ -z "$env_files_read" ]; then	if [ -n "$env_file" ]; then	FAIL: --status must not warn about an unread --env-file (matched)
+status-env-file-unread-set	if [ -n "$env_file" ] && [ -z "$env_files_read" ]; then	if [ -z "$env_files_read" ]; then	FAIL: --status must not warn about an unread --env-file (no-env-file)
 status-env-file-optional-search	[ -d "${env_file_dir:-/}" ] && [ -x "${env_file_dir:-/}" ]	[ -d "${env_file_dir:-/}" ]	FAIL: --status must keep rehearsal unknown for an optional EnvironmentFile= it cannot prove missing (unsearchable)
 status-private-tmp-warning	*) status_line warning "tmpcleaner.service has PrivateTmp=$unit_private_tmp; the service cleans a private /tmp instead of the real /tmp" ;;	*) ;;	FAIL: --status must warn once with exit 0 when tmpcleaner.service has PrivateTmp=
 status-config-dropins-list	[ -z "$status_dropins" ] || status_line 'config drop-ins' "$status_dropins"	:	FAIL: --status must list active *.conf drop-ins in C-locale order

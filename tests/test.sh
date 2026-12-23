@@ -14211,7 +14211,8 @@ fi
 printf 'TMPCLEANER_PREVIEW=\n' > "$cfg/st-other.env"
 st_run "--env-file=$cfg/st-other.env"
 if [ "$st_status" -ne 0 ] || ! st_untouched ||
-	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing'; then
+	! st_has 'rehearsal: on (TMPCLEANER_PREVIEW=1 in Environment=): timer runs remove nothing' \
+		"warning: --env-file $cfg/st-other.env is not an EnvironmentFile= of tmpcleaner.service; its settings were checked but the service does not read them"; then
 	echo 'FAIL: --status must not let --env-file override Environment= when the only EnvironmentFile= is a missing optional file'
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
@@ -14361,6 +14362,54 @@ for st_preview in 1 summary; do
 		fail=1
 	fi
 done
+# The --env-file settings feed the configuration check and the metrics and
+# timeout warnings, so --status warns once when tmpcleaner.service reads no
+# EnvironmentFile= and the report validates settings the service never sees.
+printf 'TMPCLEANER_AGE=6h\n' > "$cfg/st.env"
+st_unread_warning="--env-file $cfg/st.env is not an EnvironmentFile= of tmpcleaner.service; its settings were checked but the service does not read them"
+st_units "$cfg/st-bin/tmpcleaner"
+st_run "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched || ! st_has 'rehearsal: off' ||
+	[ "$(grep -Fxc -- "warning: $st_unread_warning" "$cfg/st.out")" -ne 1 ] ||
+	[ "$(grep -c '^warning: ' "$cfg/st.out")" -ne 1 ]; then
+	echo 'FAIL: --status must warn once when --env-file names a file that tmpcleaner.service does not read (prose)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --json "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 0 ] || ! st_untouched ||
+	! grep -Fq "\"exit_status\":0," "$cfg/st.out" ||
+	! grep -Fq "\"warnings\":[\"$st_unread_warning\"]}" "$cfg/st.out"; then
+	echo 'FAIL: --status must warn once when --env-file names a file that tmpcleaner.service does not read (json)'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+st_run --require-ready "--env-file=$cfg/st.env"
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! st_has "warning: $st_unread_warning"; then
+	echo 'FAIL: --status --require-ready must exit 1 when --env-file names a file that tmpcleaner.service does not read'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+# A matched or mismatched read EnvironmentFile=, a run without --env-file and a
+# service that is not loaded give no such warning.
+for st_unread_case in matched mismatched no-env-file unloaded; do
+	st_unread_arg=--env-file=$cfg/st.env
+	case $st_unread_case in
+		matched) st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st.env (ignore_errors=no)" ;;
+		mismatched) st_units "$cfg/st-bin/tmpcleaner" "EnvironmentFiles=$cfg/st-other.env (ignore_errors=no)" ;;
+		no-env-file) st_units "$cfg/st-bin/tmpcleaner"; st_unread_arg=--json ;;
+		unloaded) st_units "$cfg/st-bin/tmpcleaner" LoadState=masked ;;
+	esac
+	st_run "$st_unread_arg"
+	if ! st_untouched || grep -Fq 'is not an EnvironmentFile= of tmpcleaner.service' "$cfg/st.out" ||
+		{ [ "$st_unread_case" = no-env-file ] && ! grep -Fq '"warnings":[]}' "$cfg/st.out"; }; then
+		echo "FAIL: --status must not warn about an unread --env-file ($st_unread_case)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner"
 # An invalid configuration fails the report but leaves the rest of it.
 st_units "$cfg/st-bin/tmpcleaner"
 for st_bad in "TMPCLEANER_CONF=$cfg/st-missing.conf" 'TMPCLEANER_AGE=6 hours'; do

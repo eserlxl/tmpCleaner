@@ -4392,6 +4392,11 @@ EOF
 		status_record rehearsal_state off
 		status_line rehearsal off
 	fi
+	# env_files_checked fails only after reading an entry, so an empty
+	# env_files_read means the service reads no EnvironmentFile= at all.
+	if [ -n "$env_file" ] && [ -z "$env_files_read" ]; then
+		status_line warning "--env-file $env_file is not an EnvironmentFile= of tmpcleaner.service; its settings were checked but the service does not read them"
+	fi
 	if [ -n "$require_ready" ] && { [ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]; }; then
 		status_exit=1
 	fi
