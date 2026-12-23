@@ -751,6 +751,8 @@ expected_fail_line() {
 # text on any other line proves nothing, so such a suite runs to its end.
 run_mutated_suite() {
 	suite_status=0
+	# On a busy host the loop below can read this file before the job has created it.
+	: > "$workdir/suite.out"
 	# The shell starts a background job with INT and QUIT ignored; reset them so
 	# the suite's signal checks see what a foreground run sees.
 	(cd "$workdir" && exec env --default-signal=INT,QUIT TMPCLEANER_MUTATING=1 sh tests/test.sh) \
