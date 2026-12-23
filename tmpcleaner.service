@@ -1,6 +1,6 @@
 [Unit]
 Description=Delete /tmp entries older than 12 hours
-Documentation=https://github.com/eserlxl/tmpCleaner man:tmpfiles.d(5)
+Documentation=https://github.com/eserlxl/tmpCleaner man:tmpfiles.d(5) man:tmpcleaner(8)
 
 [Service]
 Type=oneshot

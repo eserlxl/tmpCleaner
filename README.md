@@ -52,7 +52,8 @@ sudo tmpcleaner --check /tmp/my-job/file
 journalctl -u tmpcleaner.service
 ```
 
-Every option is in the [command-line reference](docs/cli-reference.md).
+Every option is in the [command-line reference](docs/cli-reference.md). Both kinds
+of installation include the manual page, `man tmpcleaner`, and the user guides.
 
 ## Install
 

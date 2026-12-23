@@ -315,7 +315,7 @@ Options:
                    "not old enough" and "would be removed" verdicts)
                    Exit 0 if removed, 1 if kept (only), 2 for any error
                    (invalid path or usage, configuration, protection, scratch
-                   or backend failure; see the CLI reference).
+                   or backend failure; see tmpcleaner(8)).
                    With backend exit 73, checks still judge paths kept by a
                    nested mount or unaffected by directory permission denials.
   --check0         Judge NUL-separated /tmp paths from stdin in one scan and

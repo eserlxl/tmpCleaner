@@ -140,6 +140,7 @@ pkg=/pkg/linux-tmpcleaner.pkg.tar
 # (1) pacman -U --noconfirm installs /usr/bin/tmpcleaner,
 # /usr/lib/systemd/system/tmpcleaner.service and .timer,
 # /etc/tmpcleaner/tmpcleaner.conf, /etc/tmpcleaner/tmpcleaner.conf.d and the license,
+# the package lists the manual page and the guides (pacman can be set up not to extract them),
 # the service's ExecStart names /usr/bin/tmpcleaner, tmpcleaner.timer is not enabled,
 # .default is absent, and live /usr/bin/tmpcleaner --status passes with no warnings.
 # A clean install prints no source-install warning.
@@ -159,6 +160,9 @@ elif [ -e /etc/tmpcleaner/tmpcleaner.conf.default ] || pacman -Qlq linux-tmpclea
 	fail_check "pacman -U install" "/etc/tmpcleaner/tmpcleaner.conf.default is present or packaged"
 elif ! pacman -Qlq linux-tmpcleaner 2>/dev/null | grep -Eq '^/usr/share/licenses/linux-tmpcleaner/.+'; then
 	fail_check "pacman -U install" "license missing under /usr/share/licenses/linux-tmpcleaner"
+elif ! pacman -Qlq linux-tmpcleaner 2>/dev/null | grep -Eq '^/usr/share/man/man8/tmpcleaner\.8(\.gz)?$' ||
+	! pacman -Qlq linux-tmpcleaner 2>/dev/null | grep -Fxq '/usr/share/doc/tmpcleaner/cli-reference.md'; then
+	fail_check "pacman -U install" "manual page or guides missing from the package"
 elif ! grep -Eq '^ExecStart="?/usr/bin/tmpcleaner"?$' /usr/lib/systemd/system/tmpcleaner.service; then
 	fail_check "pacman -U install" "ExecStart in /usr/lib/systemd/system/tmpcleaner.service does not name /usr/bin/tmpcleaner"
 else

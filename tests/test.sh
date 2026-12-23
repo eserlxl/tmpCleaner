@@ -26386,7 +26386,7 @@ cp "$here/Makefile" "$here/tmpcleaner.conf" "$confsource"
 # Relative install paths must fail before either install target writes anything.
 mkdir "$confdir/cwd"
 for conf_target in install-conf install; do
-	for relative_path in BINDIR=rel/bin CONFDIR=rel/conf UNITDIR=rel/units; do
+	for relative_path in BINDIR=rel/bin CONFDIR=rel/conf UNITDIR=rel/units MANDIR=rel/man DOCDIR=rel/doc; do
 		path_var=${relative_path%%=*}
 		status=0
 		conf_log=$(cd "$confdir/cwd" && make -s -C "$confsource" "$conf_target" \
@@ -26402,26 +26402,32 @@ for conf_target in install-conf install; do
 done
 
 # Reject every relative uninstall path before removing any staged or cwd files.
-for relative_path in BINDIR=rel/bin CONFDIR=rel UNITDIR=rel/units; do
+for relative_path in BINDIR=rel/bin CONFDIR=rel UNITDIR=rel/units MANDIR=rel/man DOCDIR=rel; do
 	path_var=${relative_path%%=*}
 	uninstall_root=$(mktemp -d "$confdir/uninstall.XXXXXX")
 	uninstall_dest=$uninstall_root/stage
-	uninstall_bin=/bin uninstall_conf=/conf uninstall_units=/units
+	uninstall_bin=/bin uninstall_conf=/conf uninstall_units=/units uninstall_man=/man uninstall_doc=/doc
 	case "$path_var" in
 		BINDIR) uninstall_bin=rel/bin ;;
 		CONFDIR) uninstall_conf=rel ;;
 		UNITDIR) uninstall_units=rel/units ;;
+		MANDIR) uninstall_man=rel/man ;;
+		DOCDIR) uninstall_doc=rel ;;
 	esac
 	mkdir -p "$uninstall_dest$uninstall_conf/tmpcleaner.conf.d" "$uninstall_dest$uninstall_units" \
-		"$uninstall_dest$uninstall_bin" "$uninstall_root/cwd/rel"
+		"$uninstall_dest$uninstall_bin" "$uninstall_dest$uninstall_man/man8" "$uninstall_dest$uninstall_doc" \
+		"$uninstall_root/cwd/rel"
 	touch "$uninstall_dest$uninstall_conf/tmpcleaner.conf" "$uninstall_dest$uninstall_conf/tmpcleaner.conf.default" \
 		"$uninstall_dest$uninstall_conf/tmpcleaner.conf.new" "$uninstall_dest$uninstall_conf/tmpcleaner.conf.d/local.conf" \
 		"$uninstall_dest$uninstall_units/tmpcleaner.service" "$uninstall_dest$uninstall_units/tmpcleaner.timer" \
-		"$uninstall_dest$uninstall_bin/tmpcleaner" "$uninstall_root/cwd/rel/tmpcleaner.conf"
+		"$uninstall_dest$uninstall_bin/tmpcleaner" "$uninstall_dest$uninstall_man/man8/tmpcleaner.8" \
+		"$uninstall_dest$uninstall_doc/cli-reference.md" "$uninstall_root/cwd/rel/tmpcleaner.conf" \
+		"$uninstall_root/cwd/rel/cli-reference.md"
 	cp -R "$uninstall_root" "$uninstall_root.expected"
 	status=0
 	conf_log=$(cd "$uninstall_root/cwd" && make -s -f "$confsource/Makefile" uninstall \
-		DESTDIR="$uninstall_dest" BINDIR="$uninstall_bin" CONFDIR="$uninstall_conf" UNITDIR="$uninstall_units" 2>&1) || status=$?
+		DESTDIR="$uninstall_dest" BINDIR="$uninstall_bin" CONFDIR="$uninstall_conf" UNITDIR="$uninstall_units" \
+		MANDIR="$uninstall_man" DOCDIR="$uninstall_doc" 2>&1) || status=$?
 	if [ "$status" -eq 0 ] ||
 		! printf '%s\n' "$conf_log" | grep -Fq "$path_var must be absolute" ||
 		! diff -r "$uninstall_root.expected" "$uninstall_root" >/dev/null; then
@@ -26630,6 +26636,9 @@ rm -rf "$confdir"
 
 # Staged install (package build): honors DESTDIR, PREFIX and UNITDIR, rewrites
 # ExecStart in the installed unit, and never invokes systemctl.
+# Values of the caller, also those of `make test NAME=VALUE`, would win over PREFIX
+# and send the unstaged calls below to the live system.
+unset PREFIX BINDIR CONFDIR UNITDIR MANDIR DOCDIR DESTDIR ENABLE_TIMER KEEP_CONFIG MAKEFLAGS GNUMAKEFLAGS
 staged=$(mktemp -d "$cfg/install.XXXXXX")
 staged_dest="$staged/root safe"
 staged_units="/usr/lib/systemd units"
@@ -26729,6 +26738,26 @@ done
 	echo "FAIL: staged install must not call systemctl"
 	fail=1
 }
+staged_docs=$staged_dest/usr/share/doc/tmpcleaner
+if ! cmp -s "$here/tmpcleaner.8" "$staged_dest/usr/share/man/man8/tmpcleaner.8" ||
+	[ "$(stat -c %a "$staged_dest/usr/share/man/man8/tmpcleaner.8")" != 644 ]; then
+	echo 'FAIL: staged install must install the manual page'
+	fail=1
+fi
+for guide in cli-reference configuration installation status-and-logs what-gets-deleted; do
+	cmp -s "$here/docs/$guide.md" "$staged_docs/$guide.md" || {
+		echo "FAIL: staged install must install the guide $guide.md"
+		fail=1
+	}
+done
+for unit in service timer; do
+	grep -Eq '^Documentation=(.* )?man:tmpcleaner\(8\)( |$)' "$staged_dest$staged_units/tmpcleaner.$unit" || {
+		echo "FAIL: the installed tmpcleaner.$unit must name the manual page"
+		fail=1
+	}
+done
+mkdir -p "$staged_docs"
+echo foreign > "$staged_docs/foreign.md"
 PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall DESTDIR="$staged_dest" PREFIX=/usr UNITDIR="$staged_units" >/dev/null
 if [ -e "$staged_dest/usr/bin/tmpcleaner" ] ||
 	[ -e "$staged_dest$staged_units/tmpcleaner.service" ] ||
@@ -26739,15 +26768,39 @@ if [ -e "$staged_dest/usr/bin/tmpcleaner" ] ||
 	echo "FAIL: staged uninstall should remove binary, units and .default while keeping config and drop-ins by default"
 	fail=1
 fi
+if [ "$(find "$staged_dest/usr/share" ! -type d)" != "$staged_docs/foreign.md" ]; then
+	echo 'FAIL: staged uninstall must remove the page and the guides and keep a foreign file in DOCDIR'
+	fail=1
+fi
+rm -f "$staged_docs/foreign.md"
 PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall KEEP_CONFIG=0 DESTDIR="$staged_dest" PREFIX=/usr UNITDIR="$staged_units" >/dev/null
 if [ -e "$staged_dest/etc/tmpcleaner" ]; then
 	echo "FAIL: staged uninstall with KEEP_CONFIG=0 should remove CONFDIR"
+	fail=1
+fi
+if [ -e "$staged_docs" ]; then
+	echo 'FAIL: a second staged uninstall must remove the empty DOCDIR'
 	fail=1
 fi
 [ ! -e "$staged/systemctl.log" ] || {
 	echo "FAIL: staged uninstall must not call systemctl"
 	fail=1
 }
+# A trailing / or /. makes a test for a symbolic link follow the link, and rmdir refuses a final /.
+linked_docs="$staged/linked/it's \$docs"
+mkdir -p "$staged/linked/shared docs"
+ln -s 'shared docs' "$linked_docs"
+linked_status=0
+for linked_goal in install uninstall uninstall; do
+	PATH="$staged/fakes:$PATH" make -s -C "$here" "$linked_goal" DESTDIR="$staged/linked" PREFIX=/usr \
+		UNITDIR=/units MANDIR="/it's man" DOCDIR="/it's \$\$docs//./" > "$staged/linked.log" 2>&1 || linked_status=$?
+	[ "$linked_goal" != install ] || [ -f "$staged/linked/shared docs/cli-reference.md" ] || linked_status=missing
+done
+if [ "$linked_status" != 0 ] || [ ! -L "$linked_docs" ] || [ ! -d "$staged/linked/shared docs" ] ||
+	[ -n "$(find "$staged/linked/shared docs" "$staged/linked/it's man" ! -type d)" ]; then
+	echo 'FAIL: uninstall must remove the guides through a linked DOCDIR and keep the link and its directory'
+	fail=1
+fi
 
 # Spaced uninstall paths stay single operands. Run from an owned directory so
 # even the old split relative operands can only reach disposable fixtures.
@@ -26806,18 +26859,21 @@ for link_operation in install-conf install uninstall purge; do
 		link_paths="$link_paths conf/tmpcleaner.conf conf/tmpcleaner.conf.new conf/tmpcleaner.conf.d"
 	fi
 	if [ "$link_goal" != install-conf ]; then
-		link_paths="$link_paths bin bin/tmpcleaner units units/tmpcleaner.service units/tmpcleaner.timer"
+		link_paths="$link_paths bin bin/tmpcleaner units units/tmpcleaner.service units/tmpcleaner.timer \
+			man man/man8/tmpcleaner.8 doc doc/cli-reference.md"
 	fi
 	for link_path in $link_paths; do
 		link_root=$(mktemp -d "$staged/escape.XXXXXX")
 		link_dest=$link_root/stage
 		link_outside=$link_root/stage-other
-		mkdir -p "$link_dest/conf/tmpcleaner.conf.d" "$link_dest/units" "$link_dest/bin" "$link_outside"
+		mkdir -p "$link_dest/conf/tmpcleaner.conf.d" "$link_dest/units" "$link_dest/bin" \
+			"$link_dest/man/man8" "$link_dest/doc" "$link_outside"
 		chmod 700 "$link_dest/conf/tmpcleaner.conf.d"
 		printf 'local config\n' > "$link_dest/conf/tmpcleaner.conf"
 		touch "$link_dest/conf/tmpcleaner.conf.default" "$link_dest/conf/unrelated.conf" \
 			"$link_dest/conf/tmpcleaner.conf.new" "$link_dest/conf/tmpcleaner.conf.d/local.conf" \
-			"$link_dest/units/tmpcleaner.service" "$link_dest/units/tmpcleaner.timer" "$link_dest/bin/tmpcleaner"
+			"$link_dest/units/tmpcleaner.service" "$link_dest/units/tmpcleaner.timer" "$link_dest/bin/tmpcleaner" \
+			"$link_dest/man/man8/tmpcleaner.8" "$link_dest/doc/cli-reference.md"
 		mv "$link_dest/$link_path" "$link_outside/target"
 		ln -s "$link_outside/target" "$link_dest/$link_path"
 		if [ "$link_path" = bin ]; then
@@ -26828,7 +26884,7 @@ for link_operation in install-conf install uninstall purge; do
 		cp -a "$link_root" "$link_root.expected"
 		status=0
 		PATH="$staged/fakes:$PATH" make -s -C "$here" "$link_goal" DESTDIR="$link_dest" \
-			BINDIR=/bin CONFDIR=/conf UNITDIR=/units KEEP_CONFIG="$link_keep" >/dev/null 2>&1 || status=$?
+			BINDIR=/bin CONFDIR=/conf UNITDIR=/units MANDIR=/man DOCDIR=/doc KEEP_CONFIG="$link_keep" >/dev/null 2>&1 || status=$?
 		if [ "$status" -eq 0 ] || ! diff -r --no-dereference "$link_root.expected" "$link_root" >/dev/null ||
 			[ "$(stat -Lc %a "$link_dest/conf/tmpcleaner.conf.d")" != 700 ] ||
 			[ -e "$staged/systemctl.log" ]; then
@@ -26842,7 +26898,7 @@ done
 # Install and purge through internal links, including a symlink naming DESTDIR.
 link_root=$(mktemp -d "$staged/internal.XXXXXX")
 link_dest=$link_root/stage
-mkdir -p "$link_root/real/config" "$link_root/real/programs" "$link_root/real/services"
+mkdir -p "$link_root/real/config" "$link_root/real/programs" "$link_root/real/services" "$link_root/real/man/man8"
 ln -s real "$link_dest"
 ln -s config "$link_dest/conf"
 ln -s "$link_root/real/programs" "$link_dest/bin"
@@ -26850,7 +26906,7 @@ ln -s services "$link_dest/units"
 touch "$link_dest/config/unrelated.conf"
 cp -a "$link_root/real" "$link_root/expected"
 PATH="$staged/fakes:$PATH" make -s -C "$here" install DESTDIR="$link_dest" \
-	BINDIR=/bin CONFDIR=/conf UNITDIR=/units ENABLE_TIMER=1 >/dev/null
+	BINDIR=/bin CONFDIR=/conf UNITDIR=/units MANDIR=/man DOCDIR=/doc ENABLE_TIMER=1 >/dev/null
 if [ ! -x "$link_dest/programs/tmpcleaner" ] || [ ! -f "$link_dest/services/tmpcleaner.service" ] ||
 	! cmp -s "$here/tmpcleaner.timer" "$link_dest/services/tmpcleaner.timer" ||
 	! cmp -s "$here/tmpcleaner.conf" "$link_dest/config/tmpcleaner.conf" ||
@@ -26861,7 +26917,7 @@ if [ ! -x "$link_dest/programs/tmpcleaner" ] || [ ! -f "$link_dest/services/tmpc
 fi
 touch "$link_dest/config/tmpcleaner.conf.new" "$link_dest/config/tmpcleaner.conf.d/local.conf"
 PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall DESTDIR="$link_dest" KEEP_CONFIG=0 \
-	BINDIR=/bin CONFDIR=/conf UNITDIR=/units >/dev/null
+	BINDIR=/bin CONFDIR=/conf UNITDIR=/units MANDIR=/man DOCDIR=/doc >/dev/null
 if [ ! -L "$link_dest" ] || ! diff -r --no-dereference "$link_root/expected" "$link_root/real" >/dev/null ||
 	[ -e "$staged/systemctl.log" ]; then
 	echo 'FAIL: staged purge must preserve internal directory links and unrelated files and skip systemctl'
@@ -26939,6 +26995,7 @@ done
 
 # Unstaged install/uninstall (empty DESTDIR): invokes systemctl in order and
 # honors custom PREFIX, BINDIR, CONFDIR, and UNITDIR without touching source files.
+# Every call names PREFIX, since the page and the guides go below /usr/local otherwise.
 custom_suffix=" '\"\\ %n \$HOME &|;${tab}$(printf '\001')"
 custom_bin="$staged/bin %n \$HOME &|;"
 custom_conf=$staged/conf$custom_suffix
@@ -26999,6 +27056,11 @@ fi
 	echo "FAIL: unstaged install should install tmpcleaner.timer in custom UNITDIR"
 	fail=1
 }
+if [ ! -f "$staged/prefix/share/man/man8/tmpcleaner.8" ] ||
+	[ ! -f "$staged/prefix/share/doc/tmpcleaner/cli-reference.md" ]; then
+	echo 'FAIL: unstaged install should install the page and the guides below PREFIX'
+	fail=1
+fi
 [ -f "$custom_conf/tmpcleaner.conf" ] || {
 	echo "FAIL: unstaged install should install tmpcleaner.conf in custom CONFDIR"
 	fail=1
@@ -27010,7 +27072,7 @@ if [ ! -f "$staged/systemctl.log" ] ||
 fi
 : > "$staged/systemctl.log"
 PATH="$staged/fakes:$PATH" make -s -C "$here" install ENABLE_TIMER=1 \
-	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
+	PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ "$(cat "$staged/systemctl.log")" != "$(printf 'daemon-reload\nenable --now tmpcleaner.timer')" ]; then
 	echo 'FAIL: ENABLE_TIMER=1 must run daemon-reload then enable --now tmpcleaner.timer'
 	fail=1
@@ -27019,7 +27081,7 @@ printf 'x /tmp/local-install-rule\n' >> "$custom_conf/tmpcleaner.conf"
 cp "$custom_conf/tmpcleaner.conf" "$staged/edited.conf"
 : > "$staged/systemctl.log"
 PATH="$staged/fakes:$PATH" make -s -C "$here" install ENABLE_TIMER=0 \
-	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
+	PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ "$(cat "$staged/systemctl.log")" != daemon-reload ] ||
 	[ ! -x "$custom_bin/tmpcleaner" ] || [ ! -f "$custom_units/tmpcleaner.service" ] || [ ! -f "$custom_units/tmpcleaner.timer" ] ||
 	! cmp -s "$staged/edited.conf" "$custom_conf/tmpcleaner.conf" ||
@@ -27031,7 +27093,7 @@ for invalid_timer in '' 2 yes '0 1' '1 0' 00; do
 	: > "$staged/systemctl.log"
 	status=0
 	PATH="$staged/fakes:$PATH" make -s -C "$here" install "ENABLE_TIMER=$invalid_timer" \
-		BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/invalid-timer.log" 2>&1 || status=$?
+		PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/invalid-timer.log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ] || [ -s "$staged/systemctl.log" ] ||
 		! grep -Fq 'ENABLE_TIMER must be 0 or 1' "$staged/invalid-timer.log"; then
 		echo 'FAIL: invalid ENABLE_TIMER must fail before service actions'
@@ -27045,7 +27107,7 @@ for invalid_keep in '' 2 yes '0 1' '1 0' 00; do
 	: > "$staged/systemctl.log"
 	status=0
 	PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall "KEEP_CONFIG=$invalid_keep" \
-		BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/invalid-keep.log" 2>&1 || status=$?
+		PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/invalid-keep.log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ] || [ -s "$staged/systemctl.log" ] ||
 		[ ! -x "$custom_bin/tmpcleaner" ] || [ ! -f "$custom_units/tmpcleaner.service" ] ||
 		[ ! -f "$custom_units/tmpcleaner.timer" ] || ! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null ||
@@ -27060,7 +27122,7 @@ for failed_action in 'disable tmpcleaner.timer' 'stop tmpcleaner.timer' 'stop tm
 	touch "$staged/tmpcleaner.timer.active" "$staged/tmpcleaner.service.active"
 	status=0
 	PATH="$staged/fakes:$PATH" SYSTEMCTL_FAIL="$failed_action" make -s -C "$here" uninstall KEEP_CONFIG=0 \
-		BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/failed-stop.log" 2>&1 || status=$?
+		PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" > "$staged/failed-stop.log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ] || ! grep -Fxq "$failed_action" "$staged/systemctl.log" ||
 		grep -Fxq daemon-reload "$staged/systemctl.log" || [ ! -x "$custom_bin/tmpcleaner" ] ||
 		[ ! -f "$custom_units/tmpcleaner.service" ] || [ ! -f "$custom_units/tmpcleaner.timer" ] ||
@@ -27074,7 +27136,7 @@ rm "$staged/custom-config.expected/tmpcleaner.conf.default"
 : > "$staged/systemctl.log"
 touch "$staged/tmpcleaner.timer.active" "$staged/tmpcleaner.service.active"
 PATH="$staged/fakes:$PATH" make -s -C "$here" uninstall \
-	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
+	PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ -e "$custom_bin/tmpcleaner" ] || [ -e "$custom_units/tmpcleaner.service" ] ||
 	[ -e "$custom_units/tmpcleaner.timer" ] || ! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null ||
 	[ -e "$staged/tmpcleaner.timer.active" ] || [ -e "$staged/tmpcleaner.service.active" ] ||
@@ -27083,11 +27145,11 @@ if [ -e "$custom_bin/tmpcleaner" ] || [ -e "$custom_units/tmpcleaner.service" ] 
 	fail=1
 fi
 PATH="$staged/fakes:$PATH" make -s -C "$here" install \
-	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
+	PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 : > "$staged/systemctl.log"
 touch "$staged/tmpcleaner.service.active"
 PATH="$staged/fakes:$PATH" SYSTEMCTL_ABSENT=tmpcleaner.timer make -s -C "$here" uninstall KEEP_CONFIG=1 \
-	BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
+	PREFIX="$staged/prefix" BINDIR="$make_bin" CONFDIR="$make_conf" UNITDIR="$make_units" >/dev/null
 if [ -e "$custom_bin/tmpcleaner" ] || [ -e "$custom_units/tmpcleaner.service" ] ||
 	[ -e "$custom_units/tmpcleaner.timer" ] || ! diff -r "$staged/custom-config.expected" "$custom_conf" >/dev/null ||
 	[ -e "$staged/tmpcleaner.service.active" ] ||
@@ -27107,8 +27169,9 @@ PATH="$staged/fakes:$PATH" SYSTEMCTL_ABSENT=tmpcleaner.service make -s -C "$here
 if [ -e "$custom_bin/tmpcleaner" ] ||
 	[ -e "$custom_units/tmpcleaner.service" ] ||
 	[ -e "$custom_units/tmpcleaner.timer" ] ||
+	[ -n "$(find "$staged/prefix" ! -type d)" ] || [ -e "$staged/prefix/share/doc/tmpcleaner" ] ||
 	[ -e "$custom_conf" ]; then
-	echo "FAIL: unstaged uninstall with KEEP_CONFIG=0 should remove binary, units, and custom CONFDIR"
+	echo "FAIL: unstaged uninstall with KEEP_CONFIG=0 should remove binary, units, page, guides, and custom CONFDIR"
 	fail=1
 fi
 if [ -e "$staged/tmpcleaner.timer.active" ] ||
@@ -27116,13 +27179,14 @@ if [ -e "$staged/tmpcleaner.timer.active" ] ||
 	echo 'FAIL: with an absent service, uninstall must still disable and stop the timer before reloading systemd'
 	fail=1
 fi
-for collision_target in bin/tmpcleaner units/tmpcleaner.service units/tmpcleaner.timer; do
-	collision_root=$staged/collision-${collision_target#*/}
+for collision_target in bin/tmpcleaner units/tmpcleaner.service units/tmpcleaner.timer \
+	share/man/man8/tmpcleaner.8 share/doc/tmpcleaner/cli-reference.md; do
+	collision_root=$staged/collision-${collision_target##*/}
 	mkdir -p "$collision_root/bin" "$collision_root/conf" "$collision_root/units" "$collision_root/$collision_target"
 	: > "$staged/systemctl.log"
 	status=0
 	PATH="$staged/fakes:$PATH" make -s -C "$here" install \
-		BINDIR="$collision_root/bin" CONFDIR="$collision_root/conf" UNITDIR="$collision_root/units" \
+		PREFIX="$collision_root" CONFDIR="$collision_root/conf" UNITDIR="$collision_root/units" \
 		> "$collision_root/log" 2>&1 || status=$?
 	if [ "$status" -eq 0 ] ||
 		[ -n "$(find "$collision_root/$collision_target" -mindepth 1 -print -quit)" ] ||
@@ -27923,9 +27987,15 @@ for tool in 'coreutils >= 8.32' findutils gawk grep sed util-linux; do
 		;;
 	esac
 done
-# aurgen local drops every *.md file that this list does not name, and the package check needs these.
+# aurgen local drops every *.md file that this list does not name; the package check needs the
+# changelog, and make install needs each guide that it installs.
 aur_keep=$(aur_list keep)
+guide_stage=$(mktemp -d "$cfg/guides.XXXXXX")
+make -s -C "$here" install DESTDIR="$guide_stage" PREFIX=/usr >/dev/null
 kept_files='CHANGELOG.md'
+for guide in "$guide_stage"/usr/share/doc/tmpcleaner/*.md; do
+	kept_files="$kept_files docs/${guide##*/}"
+done
 for kept_file in $kept_files; do
 	grep -Fxq "    - '$kept_file'" <<EOF_KEEP || {
 $aur_keep
@@ -28012,6 +28082,11 @@ END {
 	' "$@"
 }
 check_doc_links "$here/README.md" "$here/CHANGELOG.md" "$here"/docs/*.md || fail=1
+# The installed guides have no maintainer guides and no README beside them.
+check_doc_links "$guide_stage"/usr/share/doc/tmpcleaner/*.md || {
+	echo 'FAIL: each relative link in an installed guide must name an installed file'
+	fail=1
+}
 
 doc_dir="$cfg/reader's \$HOME checkout"
 doc_target='guide "$draft".md'

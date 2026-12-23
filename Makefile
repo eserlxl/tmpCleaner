@@ -2,6 +2,8 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 CONFDIR ?= /etc/tmpcleaner
 UNITDIR ?= /etc/systemd/system
+MANDIR ?= $(PREFIX)/share/man
+DOCDIR ?= $(PREFIX)/share/doc/tmpcleaner
 DESTDIR ?=
 ENABLE_TIMER ?= 0
 ifneq ($(ENABLE_TIMER),0)
@@ -21,8 +23,15 @@ define newline
 endef
 shell_quote = $(if $(findstring $(newline),$(1)),$(error source-install paths cannot contain newlines),'$(subst ','"'"',$(1))')
 
+# Written out because uninstall can run from another directory. package.keep in
+# aur/aurgen.install.yaml names the same guides.
+guides = cli-reference.md configuration.md installation.md status-and-logs.md what-gets-deleted.md
+# $(1) is DESTDIR, or empty for check_install_paths, which adds it itself.
+doc_paths = $(call shell_quote,$(1)$(MANDIR)/man8/tmpcleaner.8) \
+	$(foreach file,$(guides),$(call shell_quote,$(1)$(DOCDIR)/$(file)))
 program_paths = $(call shell_quote,$(BINDIR)/tmpcleaner) \
-	$(foreach file,tmpcleaner.service tmpcleaner.timer,$(call shell_quote,$(UNITDIR)/$(file)))
+	$(foreach file,tmpcleaner.service tmpcleaner.timer,$(call shell_quote,$(UNITDIR)/$(file))) \
+	$(call doc_paths,)
 local_config_paths = $(foreach file,tmpcleaner.conf tmpcleaner.conf.new tmpcleaner.conf.d,$(call shell_quote,$(CONFDIR)/$(file)))
 
 # realpath --relative-base prints an absolute path for anything outside the
@@ -31,6 +40,8 @@ define check_install_paths
 @case $(call shell_quote,$(BINDIR)) in /*) ;; *) echo "make: BINDIR must be absolute" >&2; exit 1 ;; esac
 @case $(call shell_quote,$(CONFDIR)) in /*) ;; *) echo "make: CONFDIR must be absolute" >&2; exit 1 ;; esac
 @case $(call shell_quote,$(UNITDIR)) in /*) ;; *) echo "make: UNITDIR must be absolute" >&2; exit 1 ;; esac
+@case $(call shell_quote,$(MANDIR)) in /*) ;; *) echo "make: MANDIR must be absolute" >&2; exit 1 ;; esac
+@case $(call shell_quote,$(DOCDIR)) in /*) ;; *) echo "make: DOCDIR must be absolute" >&2; exit 1 ;; esac
 @stage=$(call shell_quote,$(DESTDIR)); [ -n "$$stage" ] || exit 0; \
 for path in $(call shell_quote,$(CONFDIR)/tmpcleaner.conf.default) $(1); do \
 	while [ -n "$$path" ]; do \
@@ -77,6 +88,8 @@ install:
 		$(install_file) -m755 -- tmpcleaner $(call shell_quote,$(DESTDIR)$(BINDIR)/tmpcleaner) && \
 		printf '%s' "$${unit%x}" | $(install_file) -m644 -- /dev/stdin $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.service)
 	$(install_file) -m644 -- tmpcleaner.timer $(call shell_quote,$(DESTDIR)$(UNITDIR)/tmpcleaner.timer)
+	$(install_file) -m644 -- tmpcleaner.8 $(call shell_quote,$(DESTDIR)$(MANDIR)/man8/tmpcleaner.8)
+	for guide in $(guides); do $(install_file) -m644 -- "docs/$$guide" $(call shell_quote,$(DESTDIR)$(DOCDIR))/"$$guide" || exit 1; done
 ifeq ($(DESTDIR),)
 	systemctl daemon-reload
 ifeq ($(ENABLE_TIMER),1)
@@ -173,6 +186,12 @@ endif
 ifeq ($(DESTDIR),)
 	systemctl daemon-reload
 endif
+	rm -f -- $(call doc_paths,$(DESTDIR))
+# DOCDIR can be a shared directory or a link to one. A trailing / or /. would hide the link from -L,
+# and rmdir refuses a path that ends in /.
+	@dir=$(call shell_quote,$(DESTDIR)$(DOCDIR)); \
+	while case "$$dir" in */|*/.) ;; *) false ;; esac; do dir=$${dir%/*}; done; \
+	if [ -d "$$dir" ] && [ ! -L "$$dir" ]; then rmdir --ignore-fail-on-non-empty -- "$$dir"; fi
 
 test:
 	sh tests/test.sh

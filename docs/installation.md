@@ -19,7 +19,7 @@ git clone https://aur.archlinux.org/linux-tmpcleaner.git && cd linux-tmpcleaner 
 ```
 
 The package conflicts with the unrelated AUR package `tmpcleaner`, which installs a command of the same name.
-The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), and the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`. The timer is **not** enabled automatically.
+The package installs `/usr/bin/tmpcleaner`, the systemd units in `/usr/lib/systemd/system`, `/etc/tmpcleaner/tmpcleaner.conf` (tracked by pacman as a backup file so local edits survive upgrades and new defaults arrive as `.pacnew`), the drop-in directory `/etc/tmpcleaner/tmpcleaner.conf.d`, the manual page `tmpcleaner(8)`, and the user guides, this one included, in `/usr/share/doc/tmpcleaner`. The timer is **not** enabled automatically.
 The package depends on systemd >= 256, so every mode works.
 
 Before merging a `.pacnew` copy, run `tmpcleaner --check-config --review-defaults=pacnew`.
@@ -86,6 +86,11 @@ the package. The uninstall target removes all three paths. Passing
 `.new` copy and the `/etc/tmpcleaner/tmpcleaner.conf.d/` drop-ins even
 with older checkouts. Uninstall removes the `.default` comparison copy.
 Pacman keeps the existing configuration and supplies new defaults as `.pacnew`.
+A source install also leaves its manual page and guides below `/usr/local/share`,
+where the page can hide the packaged one. The uninstall command above removes them
+too, but it also disables and stops the timer of an installed package. If you have
+already installed the package, delete `/usr/local/share/man/man8/tmpcleaner.8` and
+the directory `/usr/local/share/doc/tmpcleaner` by hand instead.
 
 If you have a mask or an administrator override, install the package with it
 in place. On install and upgrade, the hook prints a removal command for each
@@ -121,7 +126,7 @@ sudo make preview
 The report is private (mode `0600`) and is owned by root when made with `sudo`.
 Read it with `sudo less preview.txt`.
 
-Add any needed exclusions under `/etc/tmpcleaner/tmpcleaner.conf.d/` or in `/etc/tmpcleaner/tmpcleaner.conf` *after* installing rather than editing `tmpcleaner.conf` in the source checkout (`make install` copies `tmpcleaner.conf` to both `/etc/tmpcleaner/tmpcleaner.conf` and `/etc/tmpcleaner/tmpcleaner.conf.default`, creates `/etc/tmpcleaner/tmpcleaner.conf.d`, installs the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, and reloads systemd without enabling the timer; keeping checkout `tmpcleaner.conf` unedited lets future upgrades detect local changes against `.default`; see [Configuration](configuration.md)), preview the installed configuration, and enable the timer when ready:
+Add any needed exclusions under `/etc/tmpcleaner/tmpcleaner.conf.d/` or in `/etc/tmpcleaner/tmpcleaner.conf` *after* installing rather than editing `tmpcleaner.conf` in the source checkout (`make install` copies `tmpcleaner.conf` to both `/etc/tmpcleaner/tmpcleaner.conf` and `/etc/tmpcleaner/tmpcleaner.conf.default`, creates `/etc/tmpcleaner/tmpcleaner.conf.d`, installs the wrapper to `/usr/local/bin/tmpcleaner`, installs the units, the manual page `tmpcleaner(8)` and, in `/usr/local/share/doc/tmpcleaner`, the user guides, and reloads systemd without enabling the timer; keeping checkout `tmpcleaner.conf` unedited lets future upgrades detect local changes against `.default`; see [Configuration](configuration.md)), preview the installed configuration, and enable the timer when ready:
 
 ```sh
 sudo make install && (
@@ -172,7 +177,7 @@ The installer finishes writing the new policy and its `.default` copy to tempora
 
 #### Makefile variables and targets
 
-Variables: `PREFIX=/usr/local`, `BINDIR=$(PREFIX)/bin`, `CONFDIR=/etc/tmpcleaner`, `UNITDIR=/etc/systemd/system`, `ENABLE_TIMER=0`, `KEEP_CONFIG=1`, and `DESTDIR=` (staged install; skips `systemctl` calls when non-empty). `install` rewrites `ExecStart=` in the installed service to `$(BINDIR)/tmpcleaner`. The wrapper's built-in default config is `/etc/tmpcleaner/tmpcleaner.conf`; with a different `CONFDIR`, `install` also adds `Environment="TMPCLEANER_CONF=$(CONFDIR)/tmpcleaner.conf"` to the installed service. `CONFDIR` must be absolute; quotes, backslashes, control bytes and `%` are escaped for systemd.
+Variables: `PREFIX=/usr/local`, `BINDIR=$(PREFIX)/bin`, `CONFDIR=/etc/tmpcleaner`, `UNITDIR=/etc/systemd/system`, `MANDIR=$(PREFIX)/share/man`, `DOCDIR=$(PREFIX)/share/doc/tmpcleaner`, `ENABLE_TIMER=0`, `KEEP_CONFIG=1`, and `DESTDIR=` (staged install; skips `systemctl` calls when non-empty). `install` rewrites `ExecStart=` in the installed service to `$(BINDIR)/tmpcleaner`. The wrapper's built-in default config is `/etc/tmpcleaner/tmpcleaner.conf`; with a different `CONFDIR`, `install` also adds `Environment="TMPCLEANER_CONF=$(CONFDIR)/tmpcleaner.conf"` to the installed service. `CONFDIR` must be absolute; quotes, backslashes, control bytes and `%` are escaped for systemd. `UNITDIR`, `MANDIR` and `DOCDIR` must be absolute too.
 
 Quote shell arguments when setting paths containing spaces or punctuation.
 Source-install paths cannot contain newlines. `BINDIR` must be absolute and
@@ -183,7 +188,7 @@ literal dollars in command-line variable values to be doubled, for example
 `make install 'BINDIR=/opt/my $$tools/bin'` installs under `/opt/my $tools/bin`.
 
 Targets: `preview` (dry-run of the checkout's `./tmpcleaner.conf` and `./tmpcleaner.conf.d` to `preview.txt`; after `sudo make preview`, open the report with `sudo less preview.txt`; the preview never reads `/etc/tmpcleaner`, so after installing use `sudo tmpcleaner --dry-run`), `install`, `install-conf` and `uninstall`.
-The `test`, `check-package`, `lint` and `mutate` targets are for maintainers; see [Development](development.md).
+The `test`, `check-package`, `lint` and `mutate` targets are for maintainers; see [Development](https://github.com/eserlxl/tmpCleaner/blob/main/docs/development.md).
 
 ## Uninstall
 
@@ -205,8 +210,8 @@ sudo make uninstall
 ```
 
 A live uninstall disables and stops `tmpcleaner.timer`, then stops `tmpcleaner.service`.
-It waits for both units to be inactive or absent before removing the unit files, binary
-or configuration. If systemd fails to disable or stop a present unit, or cannot confirm
+It waits for both units to be inactive or absent before removing the unit files, binary,
+manual page, guides or configuration. If systemd fails to disable or stop a present unit, or cannot confirm
 its state, uninstall exits with the files in place.
 
 By default (`KEEP_CONFIG=1`), `make uninstall` keeps `tmpcleaner.conf`, its `.new`
@@ -217,6 +222,9 @@ Uninstall always removes the `.default` comparison copy. Without it, a later
 An edited `tmpcleaner.conf` gets a `.new` at every install, with or without
 `.default`. See
 [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade).
+
+Uninstall removes the installed guides by name and `DOCDIR` only when that leaves it
+empty, so other files in a shared directory stay.
 
 To remove the configuration as well, pass `KEEP_CONFIG=0`:
 
@@ -236,4 +244,4 @@ during `make install`) and `KEEP_CONFIG=0` (removing the configuration during
 `make uninstall`). Pass `sudo make install ENABLE_TIMER=1` and
 `sudo make uninstall KEEP_CONFIG=0` when you want the previous behaviour.
 
-If `PREFIX`, `BINDIR`, `CONFDIR`, or `UNITDIR` was customized during installation, pass the same values when uninstalling (e.g. `sudo make uninstall CONFDIR=... UNITDIR=...`).
+If `PREFIX`, `BINDIR`, `CONFDIR`, `UNITDIR`, `MANDIR`, or `DOCDIR` was customized during installation, pass the same values when uninstalling (e.g. `sudo make uninstall CONFDIR=... UNITDIR=...`).

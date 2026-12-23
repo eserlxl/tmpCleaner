@@ -122,7 +122,7 @@ check_ready_status() {
 cp -R /src /build
 cd /build
 
-# (1) make install with default variables installs the binary, units and config,
+# (1) make install with default variables installs the binary, units, config, page and guides,
 # leaves tmpcleaner.timer disabled, and passes live --status readiness checks.
 if ! out=$(make install 2>&1); then
 	fail_check "make install" "$out"
@@ -132,6 +132,8 @@ elif [ ! -f /etc/systemd/system/tmpcleaner.service ] || [ ! -f /etc/systemd/syst
 	fail_check "make install" "systemd units missing under /etc/systemd/system"
 elif [ ! -f /etc/tmpcleaner/tmpcleaner.conf ] || [ ! -f /etc/tmpcleaner/tmpcleaner.conf.default ] || [ ! -d /etc/tmpcleaner/tmpcleaner.conf.d ]; then
 	fail_check "make install" "configuration files missing under /etc/tmpcleaner"
+elif [ ! -f /usr/local/share/man/man8/tmpcleaner.8 ] || [ ! -f /usr/local/share/doc/tmpcleaner/cli-reference.md ]; then
+	fail_check "make install" "manual page or guides missing under /usr/local/share"
 else
 	enabled=$(systemctl is-enabled tmpcleaner.timer 2>/dev/null || :)
 	active=$(systemctl is-active tmpcleaner.timer 2>/dev/null || :)
@@ -360,6 +362,8 @@ if ! out=$(make uninstall 2>&1); then
 	lifecycle_err="make uninstall failed: $out"
 elif [ -e /usr/local/bin/tmpcleaner ] || [ -e /etc/systemd/system/tmpcleaner.service ] || [ -e /etc/systemd/system/tmpcleaner.timer ]; then
 	lifecycle_err="make uninstall left binary or units behind"
+elif [ -e /usr/local/share/man/man8/tmpcleaner.8 ] || [ -e /usr/local/share/doc/tmpcleaner ]; then
+	lifecycle_err="make uninstall left the manual page or guides behind"
 elif [ ! -f /etc/tmpcleaner/tmpcleaner.conf ]; then
 	lifecycle_err="make uninstall removed /etc/tmpcleaner/tmpcleaner.conf"
 elif [ -e /etc/tmpcleaner/tmpcleaner.conf.default ]; then
@@ -380,6 +384,8 @@ else
 		lifecycle_err="make uninstall KEEP_CONFIG=0 failed: $out"
 	elif [ -e /usr/local/bin/tmpcleaner ] || [ -e /etc/systemd/system/tmpcleaner.service ] || [ -e /etc/systemd/system/tmpcleaner.timer ] || [ -e /etc/tmpcleaner ]; then
 		lifecycle_err="make uninstall KEEP_CONFIG=0 left installed files or /etc/tmpcleaner behind"
+	elif [ -e /usr/local/share/man/man8/tmpcleaner.8 ] || [ -e /usr/local/share/doc/tmpcleaner ]; then
+		lifecycle_err="make uninstall KEEP_CONFIG=0 left the manual page or guides behind"
 	fi
 fi
 

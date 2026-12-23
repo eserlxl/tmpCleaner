@@ -1,5 +1,6 @@
 [Unit]
 Description=Run tmpcleaner every 15 minutes, starting at boot
+Documentation=man:tmpcleaner(8)
 
 [Timer]
 OnBootSec=5min

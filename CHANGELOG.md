@@ -76,9 +76,13 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - Preview with the new version, not with 1.4.0, because the preview of 1.4.0 can delete files. `tmpcleaner --version` shows which one you run; 1.4.0 rejects that option.
 - Run `sudo tmpcleaner --check-config` to find rules that the new version refuses, then `sudo tmpcleaner --dry-run`, which also shows refusals that `--check-config` cannot see, such as those that depend on markers, open files or access times. Both need systemd 256 or later.
 - If you edited `tmpcleaner.conf`, it keeps the old directory rule until you [merge the new defaults](docs/configuration.md#merge-new-defaults-after-an-upgrade).
-- If you now use the package after an install from source, [remove the old units](docs/installation.md#migrating-from-a-source-install). A unit left in `/etc/systemd/system` takes precedence over the packaged one, lacks its new sandbox settings and still sets `TMPDIR`, so timer runs ignore `tmpfiles.d` exclusions with `%T`.
+- If you now use the package after an install from source, [remove the old units](docs/installation.md#migrating-from-a-source-install). A unit left in `/etc/systemd/system` takes precedence over the packaged one, lacks its new sandbox settings and still sets `TMPDIR`, so timer runs ignore `tmpfiles.d` exclusions with `%T`. The package reports it as a local override instead of printing a command that removes it, because the units have changed.
 - If you extended `tmpcleaner.service` with commands of your own, check that they still work: the unit has ten more sandbox settings, such as `MemoryDenyWriteExecute=` and `RestrictSUIDSGID=`.
 - `make uninstall` now also stops a cleanup that is running. If the timer or the service stays active, it fails and removes nothing.
+
+### Added
+
+- The manual page `tmpcleaner(8)` and the user guides are now installed, by the package and by `make install`, so `man tmpcleaner` and the guides in `share/doc/tmpcleaner` below the installation prefix can be read offline.
 
 ## [1.4.0] - 2026-11-30
 
