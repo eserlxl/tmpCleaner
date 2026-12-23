@@ -29,10 +29,10 @@ A directory's access time is ignored, because merely listing a directory
 (`ls`, a `--dry-run` preview) can renew it. An empty directory created less
 than 12 hours ago has a recent status-change time. It stays even if an archive
 restored an old modification time and the filesystem has no birth time.
-The same rule delays directories that cleanup empties: after removing entries,
-systemd-tmpfiles restores the directory's modification time, which renews its
-status-change time. The emptied directory goes about 12 hours after the last
-removal inside it, not in the same run.
+A directory that is itself old goes in the same run as its old contents. If an
+entry in it stays, the directory stays too, and every removal inside it renews
+its status-change time, because systemd-tmpfiles restores its modification time.
+Such a directory goes about 12 hours after the last removal inside it.
 
 12 hours is the shipped age. `TMPCLEANER_AGE` and the opt-in pressure mode
 change it; see [configuration.md](configuration.md).
@@ -138,7 +138,10 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
 - Memory-mapped files are matched by the `/tmp` device that `stat` reports or
   the one its mount lists. On filesystems where `/proc/PID/maps` shows a
   backing file's device instead, such as older overlayfs, a file that is only
-  mapped (its descriptor already closed) is not protected.
+  mapped (its descriptor already closed) is not protected. When `/tmp` is on
+  btrfs, all subvolumes of that file system share the listed device. A file
+  mapped from another subvolume then keeps a `/tmp` entry with the same inode
+  number while the mapping lives, and `--check` names that process.
 - The source of a mount is protected only if the scan finds the mount in the
   mount table of a running process. It misses a mount in a namespace without a
   process or in one whose table it may not read, a mount that no process of its

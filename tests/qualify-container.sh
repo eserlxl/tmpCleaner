@@ -163,7 +163,7 @@ else
 	fail_check "tmpcleaner --dry-run" "${out:-non-zero exit}"
 fi
 
-# (3) Service sandbox, age, protections, journal summary/JSON record and metrics.
+# (3) Service, age, protections, journal summary/JSON record and metrics.
 # The first run uses the shipped 12h age and supplies the prose journal line.
 mkdir -p /etc/systemd/system/tmpcleaner.service.d /var/lib/tmpcleaner-qualify
 extracted_dir=$(mktemp -d /tmp/qualify-extracted.XXXXXX)

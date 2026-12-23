@@ -437,9 +437,11 @@ Set `TMPCLEANER_AGE` to override the finite duration on `d` and `D` rules
 and the config unchanged. Use a non-negative integer with
 an optional unit: `us`, `ms`, `s`, `m`, `min`, `h`, `d`, or `w` (seconds when
 omitted), below 9×10¹⁸ microseconds (about 285,000 years, at most
-`14880952w`), so systemd-tmpfiles can represent it. An empty or invalid value
-stops the run before cleaning; when unset,
-the configured ages apply.
+`14880952w`), so systemd-tmpfiles can represent it. `0` does not switch cleaning
+off: every run then removes everything in `/tmp` that is not
+[protected](what-gets-deleted.md#never-deleted), however new it is. An empty or
+invalid value stops the run before cleaning; when unset, the configured ages
+apply.
 Only finite `d` and `D` durations are overridden: `d` and `D` rules with an
 unset age (`-` or omitted), an `infinity` age (e.g. `infinity`, `mM:infinity`,
 `~mM:infinity`), or an invalid age are left untouched so non-cleaning rules
@@ -728,8 +730,8 @@ metrics rather than triggering systemd's cgroup `SIGTERM`/`SIGKILL` teardown;
 Pressure mode is off by default (both variables unset). Set both
 `TMPCLEANER_FULL_PERCENT` (threshold percentage of `/tmp` usage, an integer from
 1 to 100) and `TMPCLEANER_FULL_AGE` (age duration to use when `/tmp` usage meets
-or exceeds `TMPCLEANER_FULL_PERCENT`, in the same format as `TMPCLEANER_AGE`) to
-enable it. With only one valid variable set, it is ignored with a warning and
+or exceeds `TMPCLEANER_FULL_PERCENT`, in the same format as `TMPCLEANER_AGE`, `0`
+included) to enable it. With only one valid variable set, it is ignored with a warning and
 the usual age applies. Empty or invalid values always stop the run before
 cleaning (like `TMPCLEANER_AGE=`, setting `TMPCLEANER_FULL_PERCENT=` or
 `TMPCLEANER_FULL_AGE=` stops the run even if the other is unset; leave both

@@ -9,7 +9,7 @@ Run `tmpcleaner --status` for a one-shot readiness check. It needs no root. Add
 installation with an enabled timer prints a report like this one:
 
 ```text
-tmpcleaner version: 1.4.0+dev
+tmpcleaner version: 1.5.0
 backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)
 config: /etc/tmpcleaner/tmpcleaner.conf: valid
 /tmp usage: 12% (blocks 12%, inodes 3%)
@@ -146,7 +146,7 @@ the settings to keep out of the service.
 | --- | --- | --- |
 | `<file> is ignored; only *.conf drop-ins are read` | A regular file or symlink in the drop-in directory has a name that does not end in `.conf`. Its rules do not apply. A name that starts with a dot gives no warning. | Rename it to end in `.conf`, or move it out of the directory. |
 | `<pending file> exists; merge new defaults into <config file>; review it with: <command>` | An upgrade left new defaults beside the configuration file, in a `.new` or `.pacnew` copy. The command is `tmpcleaner --check-config` with `--review-defaults=new` or `--review-defaults=pacnew`. It starts with `TMPCLEANER_CONF=` and the file when the configuration file is not `/etc/tmpcleaner/tmpcleaner.conf`. | Follow [Merge new defaults after an upgrade](configuration.md#merge-new-defaults-after-an-upgrade). |
-| `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. A missing directory gives no warning when systemd creates it at each start of the loaded `tmpcleaner.service`: a `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` or `ConfigurationDirectory=` directory, or a parent of one. This check follows symlinks too: a directory matches when it matches either as written or as the directory it leads to, so `/var/run/tmpcleaner` matches `RuntimeDirectory=tmpcleaner` where `/var/run` leads to `/run`. | Create the directory, or correct the setting. |
+| `metrics directory <directory> is missing or not a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` names a file in this directory. The metrics checks create and change nothing. A missing directory gives no warning when systemd creates it at each start of the loaded `tmpcleaner.service`: a `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` or `ConfigurationDirectory=` directory, or a parent of one. This check follows symlinks too: a directory matches when it matches either as written or as the directory it leads to, so `/var/run/tmpcleaner` matches `RuntimeDirectory=tmpcleaner` where `/var/run` leads to `/run`. | Create the directory, or correct the setting. If `ReadWritePaths=` names the missing directory, the service does not start until it exists. |
 | `metrics target <file> is a directory or symlink to a directory; runs cannot write metrics` | The effective `TMPCLEANER_METRICS` path itself leads to a directory. The check does not read or judge the contents of a `.prom` file. | Move the directory or symlink away, or choose another file name. |
 | `metrics lock <path> is a symlink or not a directory; runs cannot write metrics` | Runs lock a directory beside the `.prom` file. It has the same name with `.lck` in place of `.prom`. Something else has that name. | Move it away. The next run that writes metrics creates the lock directory. |
 | `/tmp is mounted read-only; cleanup cannot remove entries` | `/proc/self/mountinfo` lists `ro` in the per-mount or superblock options of `/tmp`. A disk error can cause this on a file system mounted with `errors=remount-ro`. | Find the cause, then make `/tmp` writable again. |
@@ -244,7 +244,11 @@ Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling
 delays. systemd keeps no completion timestamp across a reboot, and the shipped
 timer first runs 5 minutes after boot, so a missing completion fails the check
-only once the system has been up longer than the limit. The check requires
+only once the system has been up longer than the limit. The timer does not count
+time spent in suspend, but the check does: after a suspend longer than the limit
+it fails until the next timer run, up to 15 minutes later. In a container,
+`/proc/uptime` can show the uptime of the host, so the check can also fail
+between the start of the container and the first run. The check requires
 systemd >= 251. It uses `systemctl --timestamp=unix` to read the service
 completion timestamp in Unix seconds and compares it with
 the current time. A successful completion exactly at the limit passes. While a
@@ -288,7 +292,7 @@ An existing nonzero exit status takes precedence.
 uses prose unless `--json` is passed.
 
 ```json
-{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"1.4.0+dev","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"1.5.0","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
 ```
 
 Every top-level key and every key within an object is present. Unavailable
@@ -773,6 +777,9 @@ described above.
 Environment=TMPCLEANER_METRICS=/var/lib/node_exporter/textfile_collector/tmpcleaner.prom
 ReadWritePaths=/var/lib/node_exporter/textfile_collector
 ```
+
+Create the directory first. While a directory named in `ReadWritePaths=` is
+missing, systemd does not start the service, and nothing is cleaned.
 
 Run `tmpcleaner --status` after the change. Its configuration check validates
 the `TMPCLEANER_METRICS` path syntax. On systemd older than 256 that check does
