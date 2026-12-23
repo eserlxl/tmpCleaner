@@ -208,7 +208,7 @@ The `--max-run-age` warning gives one of these reasons:
 | `the run in progress started N seconds ago` | A run is in progress and started longer ago than the limit. |
 | `the last run failed` | The `last run:` line gives the details. |
 | `no successful completion is confirmed` | systemd did not report the result of the last run. |
-| `no completion timestamp is recorded` | systemd has no completed run on record, and the system has been up longer than the limit. |
+| `no completion timestamp is recorded` | systemd has no completed run on record, and the system has been up longer than the limit, or `/proc/uptime` cannot be read or parsed. |
 | `no start timestamp is recorded` | systemd has no start on record for the run in progress. This fails however long the system has been up. |
 | `the completion timestamp is in the future` | The run ended later than the current system time. |
 | `the completion timestamp is unparseable` | systemd returned a time in an unexpected form. |
