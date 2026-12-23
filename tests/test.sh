@@ -14815,7 +14815,87 @@ for st_udir_case in \
 		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 		fail=1
 	fi
+	# systemd creates the directory when the service starts, so it may be absent
+	# now; it creates only the entry itself, not the sub directory below it.
+	case $st_udir_prom in
+		*/sub/*) ;;
+		*)
+			if grep -Fq 'is missing or not a directory' "$cfg/st.out"; then
+				echo "FAIL: --status must not call a metrics directory missing when $st_udir_prop creates it ($st_udir_prom)"
+				sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+				fail=1
+			fi ;;
+	esac
 done
+# Only directories that the loaded tmpcleaner.service creates at start are exempt from
+# the missing-directory warning: the entry itself, or a parent below the *Directory= base.
+st_cd_name=tmpcleaner-status-fixture
+st_units "$cfg/st-bin/tmpcleaner" "StateDirectory=$st_cd_name" "$st_live_timer" tmpcleaner.service
+st_env="TMPCLEANER_METRICS=/var/lib/$st_cd_name/m.prom"
+st_run --require-ready
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq -e 'metrics directory ' -e 'warning: ' "$cfg/st.out"; then
+	echo "FAIL: --status --require-ready must accept a missing metrics directory that StateDirectory=$st_cd_name creates"
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+for st_cd_case in \
+	"CacheDirectory=$st_cd_name/textfile|/var/cache/$st_cd_name/m.prom" \
+	"LogsDirectory=\"$st_cd_name/a b\"|/var/log/$st_cd_name/a b/m.prom" \
+	"ConfigurationDirectory=other $st_cd_name:alias|/etc/$st_cd_name/m.prom"; do
+	st_cd_prop=${st_cd_case%%|*}
+	st_cd_prom=${st_cd_case#*|}
+	st_units "$cfg/st-bin/tmpcleaner" "$st_cd_prop" "$st_live_timer" tmpcleaner.service
+	st_env="TMPCLEANER_METRICS=$st_cd_prom"
+	st_run --require-ready
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq -e 'metrics directory ' -e 'warning: ' "$cfg/st.out"; then
+		echo "FAIL: --status --require-ready must accept a missing metrics directory that $st_cd_prop creates ($st_cd_prom)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_cd_case in \
+	"StateDirectory=$st_cd_name|/var/lib/$st_cd_name/sub/m.prom" \
+	"StateDirectory=$st_cd_name|/var/lib/$st_cd_name-2/m.prom" \
+	"StateDirectory=$st_cd_name|/var/cache/$st_cd_name/m.prom" \
+	"StateDirectory=/var/lib/$st_cd_name|/var/lib/$st_cd_name/m.prom" \
+	"StateDirectory=../$st_cd_name|/var/$st_cd_name/m.prom" \
+	"RuntimeDirectory=$st_cd_name|/$st_cd_name/m.prom" \
+	"ConfigurationDirectory=passwd|/etc/passwd/m.prom" \
+	"LoadState=masked|/var/lib/$st_cd_name/m.prom"; do
+	st_cd_prop=${st_cd_case%%|*}
+	st_cd_prom=${st_cd_case#*|}
+	st_cd_mdir=${st_cd_prom%/*}
+	# A masked service keeps its StateDirectory= property but never starts.
+	case $st_cd_prop in
+		LoadState=*) st_cd_lines=$(printf '%s\nStateDirectory=%s' "$st_cd_prop" "$st_cd_name") ;;
+		*) st_cd_lines=$st_cd_prop ;;
+	esac
+	st_units "$cfg/st-bin/tmpcleaner" "$st_cd_lines" "$st_live_timer" tmpcleaner.service
+	st_env="TMPCLEANER_METRICS=$st_cd_prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: metrics directory $st_cd_mdir is missing or not a directory; runs cannot write metrics"; then
+		echo "FAIL: --status must still call a metrics directory missing when no tmpcleaner.service *Directory= creates it ($st_cd_prop, $st_cd_prom)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'RuntimeDirectory=%s\nRuntimeDirectoryPreserve=yes' "$st_cd_name")" \
+	"$st_live_timer" tmpcleaner.service
+st_env="TMPCLEANER_METRICS=/run/$st_cd_name/m.prom"
+st_run --require-ready
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq -e 'metrics directory ' -e 'warning: ' "$cfg/st.out"; then
+	echo "FAIL: --status --require-ready must accept a missing metrics directory that a preserved RuntimeDirectory=$st_cd_name creates"
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=/tmp\nRuntimeDirectory=tmpcleaner\nStateDirectory=../etc')"
 for st_udir_miss in '/run/tmpcleaner2/m.prom' '/etc/m.prom'; do
 	st_env="TMPCLEANER_METRICS=$st_udir_miss"
@@ -14844,6 +14924,13 @@ for st_rt_preserve in no restart ''; do
 		if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 			! st_has "warning: $st_rt_warning"; then
 			echo "FAIL: --status must warn when the metrics directory is in RuntimeDirectory= ($st_rt_kind, RuntimeDirectoryPreserve=$st_rt_preserve)"
+			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+			fail=1
+		fi
+		# systemd creates /run/tmpcleaner at start, so it is not also missing.
+		if [ "$st_rt_kind" = shipped ] &&
+			[ "$(grep -c '^warning: ' "$cfg/st.out")" -ne 1 ]; then
+			echo "FAIL: --status must print only the RuntimeDirectory= metrics warning for /run/tmpcleaner/x.prom ($st_rt_kind, RuntimeDirectoryPreserve=$st_rt_preserve)"
 			sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 			fail=1
 		fi
