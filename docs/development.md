@@ -43,6 +43,24 @@ A `SKIP` line can also come from the host itself:
 
 The suite stops at once when it runs as PID 1, as in a container without an init process, or when `/proc` hides processes from the user who runs it (`hidepid=`), because its scans would warn or refuse.
 
+### Another shell
+
+The scripts declare `/bin/sh`, which is a different shell on each distribution.
+To run the suite with another shell, put a link named `sh` first in `PATH`:
+
+```sh
+( d=$(mktemp -d) && trap 'rm -r "$d"' EXIT && ln -s /path/to/busybox "$d/sh" && env PATH="$d:$PATH" "$d/sh" tests/test.sh )
+```
+
+The command returns the exit status of the suite and removes its directory.
+It starts the link itself, so a wrong path is an error and not a run with the system shell.
+For dash, put its path in place of the one of busybox.
+Files that start through `#!/bin/sh` and the recipes of `make` still use the system shell.
+
+The suite was run with busybox ash.
+It shares its origin with dash, but the two differ: busybox ash has a builtin `sleep`, for example, and dash does not.
+A pass with one of them does not prove the other.
+
 ## Lint
 
 `make lint` runs shellcheck (0.10 or later) at warning level, skipping dataflow analysis for the large `tests/test.sh` to keep memory low.

@@ -1121,7 +1121,7 @@ exec "$(command -v realpath)" "\$@"
 SHIM
 chmod +x "$shimdir/df" "$shimdir/stat" "$shimdir/find" "$shimdir/mktemp" "$shimdir/systemd-tmpfiles" "$shimdir/date" "$shimdir/gawk" "$shimdir/realpath"
 dfout=$shimdir/out
-catout=$shimdir/cat
+catout=$shimdir/cat.out
 printf ' 50%%     -\n' > "$dfout"
 printf 'X %s/distro-* - - - amM:12h\nx "%s/quoted dir"\nx /tmp\nx /tmp/\nx /var/tmp/other\n' "$dir" "$dir" > "$catout"
 # The protection walks from /tmp cover only $dir unless the call names another
@@ -1575,10 +1575,10 @@ utf8="$dir/u$(printf '\377') x"
 touch "$utf8"
 old "$utf8"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
-sleep infinity < "$utf8" 3<"$bs*" & utf8_pid=$!
+exec sleep infinity < "$utf8" 3<"$bs*" & utf8_pid=$!
 pids="$pids $utf8_pid"
 # shellcheck disable=SC2217 # sleep only holds these files open for the in-use scan
-sleep infinity < "$dir/open a%b.txt" 3<"$star" 4<"$glob" 5<"$bs" 6<"$newline" 7<"$carriage" 8<"$tabbed" 9<"$quote" & held_pid=$!
+exec sleep infinity < "$dir/open a%b.txt" 3<"$star" 4<"$glob" 5<"$bs" 6<"$newline" 7<"$carriage" 8<"$tabbed" 9<"$quote" & held_pid=$!
 pids="$pids $held_pid"
 (cd "$dir/workdir" && exec sleep infinity) & workdir_pid=$!
 pids="$pids $workdir_pid"
@@ -1823,7 +1823,7 @@ mkdir -p "$walk_sibling/a/b/c" "$dir/walk"
 touch "$walk_sibling/held" "$walk_sibling/.tmpcleaner-keep" "$walk_sibling/a/b/c/.tmpcleaner-keep" \
 	"$dir/walk/held" "$dir/walk/.tmpcleaner-keep"
 printf 'd %s - - - mM:12h\n' "$walk_sibling" > "$cfg/walk.conf"
-sleep infinity 3< "$walk_sibling/held" 4< "$dir/walk/held" &
+exec sleep infinity 3< "$walk_sibling/held" 4< "$dir/walk/held" &
 walk_pid=$!
 pids="$pids $walk_pid"
 walk_holder_ready() { [ "/proc/$walk_pid/fd/3" -ef "$walk_sibling/held" ] && [ "/proc/$walk_pid/fd/4" -ef "$dir/walk/held" ]; }
@@ -2990,7 +2990,9 @@ if [ "$bind_running" = 1 ]; then
 	fi
 fi
 # With TMPDIR unset, a full /tmp still gets cleaned by falling back to /dev/shm.
-cat > "$shimdir/sort" <<SHIM
+# The here-document comes first: $shimdir is on PATH, and command -v in some
+# shells also finds the shim file that a redirection has just created.
+cat <<SHIM > "$shimdir/sort"
 #!/bin/sh
 previous=
 for arg do
@@ -5680,7 +5682,8 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/removable-partial.out" ]; then
 fi
 # A snapshot whose sort fails stops every preview mode with a diagnostic. The
 # backend marker tells the snapshot before the preview from the one after it.
-cat > "$shimdir/sort" <<SHIM
+# The here-document comes first so that command -v sort cannot find the shim.
+cat <<SHIM > "$shimdir/sort"
 #!/bin/sh
 case "\$*" in
 	*"-t   -k"*)
@@ -6815,7 +6818,7 @@ argdir=$(mktemp -d "$dir/args.XXXXXX")
 touch "$argdir/old.txt" "$argdir/held.txt"
 old "$argdir/old.txt" "$argdir/held.txt"
 # shellcheck disable=SC2217 # sleep only holds held.txt open for the in-use scan
-sleep infinity 3<"$argdir/held.txt" & arg_held_pid=$!
+exec sleep infinity 3<"$argdir/held.txt" & arg_held_pid=$!
 pids="$pids $arg_held_pid"
 cp "$conf" "$cfg/other.conf"
 for arg in --remove --create --purge --boot --root=/ --prefix --prefix= --prefix=tmp --prefix=relative/x --prefix=/tmp/a/../b --prefix=/tmp/./a --prefix=/tmp/a/. --exclude-prefix --exclude-prefix= --exclude-prefix=old.txt --exclude-from0 --exclude-from0=list "$cfg/other.conf"; do
@@ -7101,7 +7104,7 @@ for pair_order in 'a b' 'b a'; do
 	done
 	old "$pairdir" "$pairdir/a" "$pairdir/b"
 	# shellcheck disable=SC2217 # sleep only holds both files open for the in-use scan
-	sleep infinity 3<"$pairdir/a" 4<"$pairdir/b" & pair_pid=$!
+	exec sleep infinity 3<"$pairdir/a" 4<"$pairdir/b" & pair_pid=$!
 	pids="$pids $pair_pid"
 	pair_ready() {
 		[ "$(readlink "/proc/$pair_pid/fd/3" 2>/dev/null)" = "$pairdir/a" ] &&
@@ -7163,6 +7166,8 @@ old "$blocked/file" "$readable/old"
 ln -s "$blocked" "$check_tree/alias"
 printf 'd %s - - - amM:12h\n' "$check_tree" > "$cfg/check-denied.conf"
 printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.mounts"
+# Some shells print this line of their own when a child dies from a signal.
+shell_signal_line='^(Segmentation fault|Killed)( \(core dumped\))?$'
 for mode in --check --check0; do
 	for check_case in exact ancestor descendant alias unsafe unexplained unrelated \
 		mounted mount-parent mount-sibling missing mount-unrelated \
@@ -7302,7 +7307,7 @@ Failed to open directory $readable: Permission denied"
 		err_ok=1
 		if [ "$expected_status" = 2 ]; then
 			if [ -n "$expected_err" ]; then
-				[ "$(cat "$cfg/check-denied.err")" = "$expected_err" ] || err_ok=0
+				[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" = "$expected_err" ] || err_ok=0
 			elif [ -n "$diagnostic" ]; then
 				grep -Fxq -- "${diagnostic##*"$nl"}" "$cfg/check-denied.err" || err_ok=0
 			fi
@@ -7324,7 +7329,7 @@ Failed to open directory $readable: Permission denied"
 		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 		> "$cfg/check-denied.out" 2>> "$cfg/check-denied.err" || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
-		[ "$(cat "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11" ]; then
+		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11" ]; then
 		echo "FAIL: JOURNAL_STREAM matching stderr must prefix $mode signal diagnostic with <3>"
 		fail=1
 	fi
@@ -7334,7 +7339,7 @@ Failed to open directory $readable: Permission denied"
 		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 		> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
-		[ "$(cat "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 9" ]; then
+		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 9" ]; then
 		echo "FAIL: JOURNAL_STREAM naming another file must not tag $mode signal diagnostic"
 		fail=1
 	fi
@@ -8556,7 +8561,7 @@ old "$dir/reasons-hold/held" "$dir/reasons-hold" "$dir/reasons-marked/f" "$dir/r
 	"$dir/reasons-prefix.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" "$dir/reasons-both-ancestor" \
 	"$dir/reasons-from0.txt" "$dir/reasons-mount-parent/sub/f" "$dir/reasons-mount-parent/sub" "$dir/reasons-mount-parent"
 # shellcheck disable=SC2217 # sleep only holds the file open for the in-use scan
-sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
+exec sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
 pids="$pids $reasons_pid"
 wait_until 'timed out waiting for the reasons-hold fd holder' [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ]
 cat /proc/self/mountinfo > "$cfg/reasons.mountinfo"
@@ -17958,7 +17963,7 @@ mkdir "$dir/ctrlparent" "$dir/$ctrl_name"
 touch "$dir/ctrlparent/$ctrl_name" "$dir/$ctrl_name/f"
 old "$dir/ctrlparent/$ctrl_name" "$dir/ctrlparent" "$dir/$ctrl_name/f" "$dir/$ctrl_name"
 # shellcheck disable=SC2217 # sleep only holds the control-byte file open for --check
-sleep infinity < "$dir/ctrlparent/$ctrl_name" &
+exec sleep infinity < "$dir/ctrlparent/$ctrl_name" &
 ctrl_fd_pid=$!
 pids="$pids $ctrl_fd_pid"
 (cd "$dir/$ctrl_name" && exec sleep infinity) &
@@ -25627,7 +25632,7 @@ printf 'd %s - - - amM:12h\nd %s/ - - - amM:12h\n' "$list_root" "$list_root" > "
 touch "$list_root/held"
 old "$list_root/held"
 # shellcheck disable=SC2217 # sleep holds this file open for protection
-sleep infinity < "$list_root/held" & list_pid=$!; pids="$pids $list_pid"
+exec sleep infinity < "$list_root/held" & list_pid=$!; pids="$pids $list_pid"
 wait_until 'NUL listing holder did not start' [ "/proc/$list_pid/fd/0" -ef "$list_root/held" ]
 for list_status in 0 42; do
 	: > "$cfg/list.expected"
@@ -25987,7 +25992,7 @@ touch "$alias_sup_held" "$alias_sup_nested" "$alias_sup_real/sub/aged-sibling" "
 old "$alias_sup_held" "$alias_sup_nested" "$alias_sup_real/sub/aged-sibling" "$alias_other_root/old"
 
 # shellcheck disable=SC2217 # sleep holds the deep canonical files and glob directory open
-sleep infinity < "$alias_raw_held" 3< "$alias_esc_child_canon" 4< "$alias_sup_held" 5< "$alias_sup_nested" & alias_deep_pid=$!
+exec sleep infinity < "$alias_raw_held" 3< "$alias_esc_child_canon" 4< "$alias_sup_held" 5< "$alias_sup_nested" & alias_deep_pid=$!
 pids="$pids $alias_deep_pid"
 alias_deep_holder_ready() {
 	[ "/proc/$alias_deep_pid/fd/0" -ef "$alias_raw_held" ] &&
