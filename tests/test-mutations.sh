@@ -727,6 +727,14 @@ status-sandbox-metrics-cover-lex	lex = max_cover(list, count, mdir_lex)	lex = 0	
 status-sandbox-metrics-home-real	if (path_covers("/home", mdir) || path_covers("/root", mdir) ||	if (0 ||	FAIL: --status must warn when ProtectHome=yes blocks a metrics directory reached through a symlink to /root
 status-dynamic-user-warning	if [ "$unit_dynamic_user" = yes ]; then	if false; then	FAIL: --status must warn with exit 0 when tmpcleaner.service has DynamicUser=yes
 status-nonroot-user-warning	*) status_line warning "tmpcleaner.service has User=$unit_user; running as a non-root user hides other users' open files from in-use protection" ;;	*) ;;	FAIL: --status must warn with exit 0 when tmpcleaner.service has non-root User=tmpcleaner
+early-write-message	tmpcleaner: cannot write a scratch file	tmpcleaner:	FAIL: --check must exit 2 with empty stdout when early scratch write fails (full-scratch-paths)
+early-write-full-stderr	cannot write a scratch file" >&2 || :	cannot write a scratch file" >&2	FAIL: --check must exit 2 when stderr cannot take its diagnostic (full-scratch-paths)
+check-note-full-stderr	$check_mode $1" >&2 || :	$check_mode $1" >&2	FAIL: --check must exit 2 when stderr cannot take its diagnostic (no-path)
+refuse-check-full-stderr	fi || : # As in check_note	fi # As in check_note	FAIL: --check must exit 2 when stderr cannot take the unreadable diagnostic (mode 311)
+check-verdict-removed-write	printf 'would be removed: %s\n' "$shown" || check_error 'cannot write the verdict'	printf 'would be removed: %s\n' "$shown" || exit 2	FAIL: --check must exit 2 when it cannot publish the verdict for
+check-verdict-kept-write	printf 'kept: %s\n' "$shown" || check_error 'cannot write the verdict'	printf 'kept: %s\n' "$shown" || exit 2	FAIL: --check must exit 2 when it cannot publish the verdict for
+status-record-write	"$scratch/status-records" || scratch_write_failed	"$scratch/status-records" || exit 1	FAIL: --status --json must exit 1 and name the failed scratch write when its records cannot be stored
+status-report-write	cannot write the --status report	cannot write	FAIL: --status must exit 1 and name the failed report write when stdout is full
 EOF
 }
 

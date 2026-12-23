@@ -468,6 +468,11 @@ esac
 nl='
 '
 errstatus=1
+# Name a failed scratch write here: not every shell reports one from its builtin printf.
+scratch_write_failed() {
+	printf '%s\n' "${err_tag}tmpcleaner: cannot write a scratch file" >&2 || :
+	exit "$errstatus"
+}
 check=
 # check also holds the last --check0 path, so only check_one marks a single --check.
 check_one=
@@ -480,8 +485,9 @@ export_holders=
 print_expired_markers=
 [ "${1:-}" != --print-expired-markers0 ] || print_expired_markers=1
 # Print a check diagnostic that names the active mode (--check or --check0).
+# A failed write to stderr must not turn the error into status 1, which means "kept".
 check_note() {
-	printf '%s\n' "${err_tag}tmpcleaner: $check_mode $1" >&2
+	printf '%s\n' "${err_tag}tmpcleaner: $check_mode $1" >&2 || :
 }
 # Print a check diagnostic and take the usage-error exit.
 check_error() {
@@ -1252,7 +1258,7 @@ case "$lexical_scratch" in
 	*) lexical_scratch=$physical_scratch ;;
 esac
 scratch=$physical_scratch
-printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths" || exit "$errstatus"
+printf '%s\0' "$lexical_scratch" "$scratch" > "$scratch/scratch-paths" || scratch_write_failed
 printf '' > "$scratch/excludes" || exit "$errstatus"
 # --check names --exclude-from0 only for exclusions that came from that list alone.
 printf '' > "$scratch/excludes-from0" || exit "$errstatus"
@@ -1278,8 +1284,8 @@ add_exclusion() {
 		/tmp|/tmp/*) ;;
 		*) printf '%stmpcleaner: %s must be under /tmp: %s\n' "$err_tag" "$1" "$excl_shown" >&2; exit "$errstatus" ;;
 	esac
-	printf '%s\0' "$excl" >> "$scratch/excludes" || exit "$errstatus"
-	[ "$1" != --exclude-from0 ] || printf '%s\0' "$excl" >> "$scratch/excludes-from0" || exit "$errstatus"
+	printf '%s\0' "$excl" >> "$scratch/excludes" || scratch_write_failed
+	[ "$1" != --exclude-from0 ] || printf '%s\0' "$excl" >> "$scratch/excludes-from0" || scratch_write_failed
 }
 # Split an --exclude-from0 record as add_exclusion does: a trailing slash, "." or ".."
 # resolves the whole path, and any other final component stays literal below its parent.
@@ -1306,7 +1312,7 @@ if [ "$#" -gt 0 ]; then
 			--env-file=*|--summary-only) ;;
 			--prefix=*)
 				include_prefixes=$scratch/include-prefixes
-				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes" || exit "$errstatus"
+				printf '%s\0' "${arg#--prefix=}" >> "$include_prefixes" || scratch_write_failed
 				;;
 			--drop-in=*)
 				spec=${arg#--drop-in=}
@@ -1326,10 +1332,10 @@ if [ "$#" -gt 0 ]; then
 				fi
 				if [ -n "$dropin_name" ]; then
 					dropins_named=$scratch/dropins-named
-					printf '%s\0%s\0' "$dropin_name" "$dropin_file" >> "$dropins_named" || exit "$errstatus"
+					printf '%s\0%s\0' "$dropin_name" "$dropin_file" >> "$dropins_named" || scratch_write_failed
 				else
 					dropins_append=$scratch/dropins-append
-					printf '%s\0' "$dropin_file" >> "$dropins_append" || exit "$errstatus"
+					printf '%s\0' "$dropin_file" >> "$dropins_append" || scratch_write_failed
 				fi
 				;;
 			--exclude-prefix=*) add_exclusion --exclude-prefix "${arg#--exclude-prefix=}" ;;
@@ -1412,7 +1418,7 @@ if [ "$#" -gt 0 ]; then
 				case "$join_status" in
 					0)
 						cat -- "$scratch/exclude-from0-resolved" >> "$scratch/excludes" &&
-							cat -- "$scratch/exclude-from0-resolved" >> "$scratch/excludes-from0" || exit "$errstatus"
+							cat -- "$scratch/exclude-from0-resolved" >> "$scratch/excludes-from0" || scratch_write_failed
 						;;
 					3)
 						while IFS= read -r record; do
@@ -1667,7 +1673,7 @@ dropins() {
 			[ -e "$dropin" ] || [ -L "$dropin" ] || continue
 			[ -d "$dropin" ] && continue
 			if [ -n "$dropins_named$dropins_append" ]; then
-				printf '%s\0%s\0' "${dropin##*/}" "$dropin" >> "$scratch/dropins-dir" || exit "$errstatus"
+				printf '%s\0%s\0' "${dropin##*/}" "$dropin" >> "$scratch/dropins-dir" || scratch_write_failed
 				continue
 			fi
 			[ -f "$dropin" ] && [ -r "$dropin" ] || {
@@ -3509,7 +3515,7 @@ if [ "${1:-}" = --status ]; then
 	tab=$(printf '\t')
 	# Use NUL-delimited key/value pairs so paths can contain tabs and newlines.
 	status_record() {
-		[ -z "$status_json" ] || printf '%s\0' "$@" >> "$scratch/status-records"
+		[ -z "$status_json" ] || printf '%s\0' "$@" >> "$scratch/status-records" || scratch_write_failed
 	}
 	# Print "LABEL: VALUE" with every control byte in VALUE shown as ?.
 	status_line() {
@@ -3518,7 +3524,10 @@ if [ "${1:-}" = --status ]; then
 			[ "$1" != warning ] || status_record warning "$2"
 			return
 		fi
-		printf '%s: %s\n' "$1" "$(mask_controls "$2")"
+		printf '%s: %s\n' "$1" "$(mask_controls "$2")" || {
+			printf '%s\n' "${err_tag}tmpcleaner: cannot write the --status report" >&2
+			exit 1
+		}
 	}
 	# Print $1 as one shell word, quoted unless it holds only plain path characters.
 	shell_word() {
@@ -4857,7 +4866,7 @@ refuse_check() {
 		elif [ -z "$preview" ]; then
 			printf '%s\n' "${err_tag}tmpcleaner: systemd-tmpfiles preview exited with status $check_status" >&2
 		fi
-	fi
+	fi || : # As in check_note, an unwritable stderr must not replace the error status.
 	exit 2
 }
 
@@ -5352,7 +5361,7 @@ if [ -n "$check$check0" ]; then
 				done
 			fi
 			[ -z "$keep_sources" ] || print_cleanup_source removed
-			printf 'would be removed: %s\n' "$shown" || exit 2
+			printf 'would be removed: %s\n' "$shown" || check_error 'cannot write the verdict'
 			exit 0
 			;;
 		1)
@@ -5697,7 +5706,7 @@ if [ -n "$check$check0" ]; then
 			if [ -n "$keep_sources" ] && [ "$reason" = 'tmpcleaner: not old enough, or kept by a configuration rule' ]; then
 				print_cleanup_source ''
 			fi
-			printf 'kept: %s\n' "$shown" || exit 2
+			printf 'kept: %s\n' "$shown" || check_error 'cannot write the verdict'
 			exit 1
 			;;
 		*)

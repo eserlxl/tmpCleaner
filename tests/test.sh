@@ -562,27 +562,9 @@ case "\${MKTEMP_SHIM_FAIL:-}:\$*" in
 		printf '%s\n' "\$d"
 		exit 0
 		;;
-	full-scratch-paths:-d|full-scratch-paths:"-d -p "*)
+	full-*:-d|full-*:"-d -p "*)
 		d=\$("$(command -v mktemp)" "\$@") || exit 1
-		ln -s /dev/full "\$d/scratch-paths" || exit 1
-		printf '%s\n' "\$d"
-		exit 0
-		;;
-	full-excludes:-d|full-excludes:"-d -p "*)
-		d=\$("$(command -v mktemp)" "\$@") || exit 1
-		ln -s /dev/full "\$d/excludes" || exit 1
-		printf '%s\n' "\$d"
-		exit 0
-		;;
-	full-preview:-d|full-preview:"-d -p "*)
-		d=\$("$(command -v mktemp)" "\$@") || exit 1
-		ln -s /dev/full "\$d/preview" || exit 1
-		printf '%s\n' "\$d"
-		exit 0
-		;;
-	full-suggest-out:-d|full-suggest-out:"-d -p "*)
-		d=\$("$(command -v mktemp)" "\$@") || exit 1
-		ln -s /dev/full "\$d/suggest-out" || exit 1
+		ln -s /dev/full "\$d/\${MKTEMP_SHIM_FAIL#full-}" || exit 1
 		printf '%s\n' "\$d"
 		exit 0
 		;;
@@ -8673,7 +8655,7 @@ fi
 for target in "$dir/old.txt" "$dir/new.txt"; do
 	status=0
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$target" > /dev/full 2> "$cfg/check.err" || status=$?
-	if [ "$status" -ne 2 ]; then
+	if [ "$status" -ne 2 ] || ! grep -Fxq 'tmpcleaner: --check cannot write the verdict' "$cfg/check.err"; then
 		echo "FAIL: --check must exit 2 when it cannot publish the verdict for $target"
 		fail=1
 	fi
@@ -8693,14 +8675,52 @@ for early_case in full-scratch-paths full-excludes-prefix full-excludes-from0; d
 		printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
 			MKTEMP_SHIM_FAIL=$mkfail TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" \
 			> "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
-		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] || [ ! -s "$cfg/check0.err" ] ||
-			grep -Fq 'tmpcleaner: cannot create a scratch directory' "$cfg/check0.err"; then
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ] ||
+			! grep -Fxq 'tmpcleaner: cannot write a scratch file' "$cfg/check0.err"; then
 			echo "FAIL: $mode must exit 2 with empty stdout when early scratch write fails ($early_case)"
 			fail=1
 		fi
 	done
 done
 rm -f "$cfg/check-excl.from0"
+# Status 1 would report a kept path, so an unwritable stderr must not replace the error status.
+for early_case in full-scratch-paths no-path; do
+	set -- --check "$dir/old.txt"
+	[ "$early_case" != no-path ] || set -- --check
+	status=0
+	MKTEMP_SHIM_FAIL=$early_case TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" \
+		> "$cfg/check.out" 2> /dev/full || status=$?
+	if [ "$status" -ne 2 ] || [ -s "$cfg/check.out" ]; then
+		echo "FAIL: --check must exit 2 when stderr cannot take its diagnostic ($early_case)"
+		fail=1
+	fi
+done
+mkdir "$cfg/early.d"
+printf 'x /tmp/early-drop-in\n' > "$cfg/early.d/early.conf"
+: > "$cfg/early.err"
+for early_case in include-prefixes dropins-named dropins-append dropins-dir; do
+	early_conf_d='' early_journal='' early_tag=''
+	case "$early_case" in
+		include-prefixes) set -- --dry-run --prefix=/tmp ;;
+		dropins-named) set -- --check-config "--drop-in=early.conf=$cfg/early.d/early.conf" ;;
+		dropins-append) set -- --dry-run "--drop-in=$cfg/early.d/early.conf" ;;
+		dropins-dir)
+			set -- --check-config "--drop-in=early.conf=$cfg/early.d/early.conf"
+			early_conf_d=$cfg/early.d early_journal=$(stat -L -c '%d:%i' "$cfg/early.err") early_tag='<3>'
+			;;
+	esac
+	status=0
+	JOURNAL_STREAM=$early_journal MKTEMP_SHIM_FAIL=full-$early_case TMPCLEANER_CONF=$conf TMPCLEANER_CONF_D=$early_conf_d \
+		sh "$here/tmpcleaner" "$@" > "$cfg/early.out" 2> "$cfg/early.err" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$cfg/early.out" ] ||
+		! grep -Fxq "${early_tag}tmpcleaner: cannot write a scratch file" "$cfg/early.err"; then
+		echo "FAIL: $1 must exit 1 and name the failed scratch write ($early_case)"
+		sed 's/^/  /' "$cfg/early.err"
+		fail=1
+	fi
+done
+rm -f "$cfg/early.d/early.conf" "$cfg/early.out" "$cfg/early.err"
+rmdir "$cfg/early.d"
 cat /proc/self/mountinfo > "$cfg/check-mountinfo"
 printf '999999 1 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/fake-mnt" >> "$cfg/check-mountinfo"
 mkdir "$dir/check-desc-dir"
@@ -9682,6 +9702,17 @@ if [ "$(id -u)" -ne 0 ]; then
 		echo "FAIL: --check0 below an unreadable ancestor should name its own mode in the unreadable diagnostic"
 		fail=1
 	fi
+	# Mode 000 fails while the path is resolved, mode 311 in the entry walk after the preview.
+	for locked_mode in 000 311; do
+		chmod "$locked_mode" "$dir/locked"
+		status=0
+		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check "$dir/locked/sub/f" \
+			> "$cfg/check.out" 2> /dev/full || status=$?
+		if [ "$status" -ne 2 ] || [ -s "$cfg/check.out" ]; then
+			echo "FAIL: --check must exit 2 when stderr cannot take the unreadable diagnostic (mode $locked_mode)"
+			fail=1
+		fi
+	done
 fi
 chmod 700 "$dir/locked"
 rm -rf "$dir/locked"
@@ -13985,6 +14016,21 @@ st_stdout=/dev/full st_env2="TMPDIR=$st_scratch"
 st_run --json
 if [ "$st_status" -ne 1 ] || ! st_untouched || ! cmp -s "$cfg/st.expected" "$cfg/st.err"; then
 	echo 'FAIL: --status --json must exit 1 with one diagnostic when stdout is full'
+	sed 's/^/  /' "$cfg/st.err"
+	fail=1
+fi
+st_run
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: cannot write the --status report' "$cfg/st.err"; then
+	echo 'FAIL: --status must exit 1 and name the failed report write when stdout is full'
+	sed 's/^/  /' "$cfg/st.err"
+	fail=1
+fi
+st_stdout='' st_env=MKTEMP_SHIM_FAIL=full-status-records
+st_run --json
+if [ "$st_status" -ne 1 ] || ! st_untouched ||
+	! grep -Fxq 'tmpcleaner: cannot write a scratch file' "$cfg/st.err"; then
+	echo 'FAIL: --status --json must exit 1 and name the failed scratch write when its records cannot be stored'
 	sed 's/^/  /' "$cfg/st.err"
 	fail=1
 fi

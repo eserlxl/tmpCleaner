@@ -776,7 +776,10 @@ When the chosen location cannot create the directory or store a byte in it (for
 example a full `/tmp`), `tmpcleaner` retries once with a private scratch
 directory under `/dev/shm`; if that fails too, it stops with
 `tmpcleaner: cannot create a scratch directory` (exit 1, or 2 for
-`--check`/`--check0`) before anything is cleaned.
+`--check`/`--check0`) before anything is cleaned. When a write fails while the
+run still reads its options and configuration, it stops with a diagnostic such as
+`tmpcleaner: cannot write a scratch file` and the same exit statuses, also before
+anything is cleaned.
 
 ## Timer interval
 
