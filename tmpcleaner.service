@@ -14,5 +14,18 @@ ReadWritePaths=/tmp
 RuntimeDirectory=tmpcleaner
 ProtectHome=read-only
 NoNewPrivileges=yes
+# The scan needs CAP_SYS_PTRACE and the host's process view, and some rules need
+# unshare and mount, so no directive here may take those away. ProtectClock= is
+# left out because it restricts device access.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
 Nice=19
 IOSchedulingClass=idle

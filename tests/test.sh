@@ -26558,9 +26558,24 @@ if command -v systemd-analyze >/dev/null; then
 		cat "$staged/verify.log"
 		fail=1
 	fi
+	# systemd ignores a misspelled directive and still exits 0. The log can also
+	# name the host's own units and drop-ins, which this check must not judge.
+	if grep -q '/tmpcleaner\.service:[0-9]*: Unknown key' "$staged/verify.log"; then
+		echo 'FAIL: generated service must contain only directives that systemd knows'
+		cat "$staged/verify.log"
+		fail=1
+	fi
 else
 	echo 'SKIP: generated service verification (systemd-analyze unavailable)'
 fi
+for directive in ProtectKernelTunables=yes ProtectKernelModules=yes ProtectKernelLogs=yes \
+	ProtectControlGroups=yes ProtectHostname=yes RestrictRealtime=yes RestrictSUIDSGID=yes \
+	LockPersonality=yes MemoryDenyWriteExecute=yes SystemCallArchitectures=native; do
+	grep -Fxq "$directive" "$custom_units/tmpcleaner.service" || {
+		echo "FAIL: generated service must contain $directive"
+		fail=1
+	}
+done
 grep -v '^ExecStart=' "$here/tmpcleaner.service" > "$staged/unit.expected"
 grep -v '^ExecStart=\|^Environment="TMPCLEANER_CONF=' "$custom_units/tmpcleaner.service" > "$staged/unit.actual"
 # systemd decodes \\, \", \xHH and %% inside the quoted value.

@@ -733,9 +733,12 @@ publish exit status `129`, `130`, and `143`, while `SIGKILL` leaves the
 previous file in place.
 
 The service runs with `ProtectSystem=strict`, which makes the file system
-read-only except for the API file systems (`/dev`, which holds the `/dev/shm`
-scratch fallback, `/proc` and `/sys`). The shipped `tmpcleaner.service` makes
-`/tmp` writable with `ReadWritePaths=/tmp` and `/run/tmpcleaner` writable with
+read-only except for the API file systems `/dev`, `/proc` and `/sys`.
+`ProtectKernelTunables=yes` and `ProtectControlGroups=yes` make `/sys`,
+`/sys/fs/cgroup` and the kernel settings below `/proc/sys` read-only as well.
+`/dev`, which holds the `/dev/shm` scratch fallback, stays writable.
+The shipped `tmpcleaner.service` makes `/tmp` writable with
+`ReadWritePaths=/tmp` and `/run/tmpcleaner` writable with
 `RuntimeDirectory=tmpcleaner`. systemd removes `/run/tmpcleaner` each time the
 service stops, so it cannot hold the metrics file. Use `sudo systemctl edit tmpcleaner.service`
 to allow writes to the whole collector directory so the service can create
