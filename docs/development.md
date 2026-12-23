@@ -26,7 +26,8 @@ Each line names the skipped check and the reason.
 | `unshare -rm` (unprivileged user namespaces) | Bind mounts, lazy unmounts, chrooted processes, nested mounts, directory aging on `strictatime` mounts, and cleaning a full `/tmp`. |
 | `python3` with `unshare -rmn` | Sockets of chrooted processes. |
 | `python3` 3.12 or later (`os.unshare`) with `unshare -rmn` and `unshare -rn` | Sockets in other network namespaces, and a listener whose process changes its network namespace. |
-| `setpriv` | Loss of search permission during a run. Needed only when the suite runs with root's file-access capabilities. |
+| `unshare -rmpf` with a private `/proc` | PID namespaces and `hidepid=` mounts that hide processes from a run. |
+| `setpriv` | Loss of search permission during a run, needed only when the suite runs with root's file-access capabilities. Also the process views of a run without `CAP_SYS_PTRACE`. |
 | `systemd-analyze` | Verification of the generated `tmpcleaner.service`. |
 | `systemd-tmpfiles` 262 or later | Attribution, counts and suggestions for `r` and `R` rules, and `X` rules that inherit their age from an owning rule. |
 
@@ -35,7 +36,12 @@ A `SKIP` line can also come from the host itself:
 - `/tmp` does not permit execution.
 - A tmpfs cannot be mounted over `/tmp` in a user namespace.
 - The kernel does not report `scm_fds` in `fdinfo`.
+- The kernel exempts the user's group from `hidepid=`, as it does for root on the host.
+- The kernel cannot mount `/proc` with `hidepid=ptraceable`.
+- A user namespace cannot be created inside another one.
 - The suite runs inside a user namespace where `systemd-tmpfiles` rejects the path from `/` to `/tmp` as unsafe.
+
+The suite stops at once when it runs as PID 1, as in a container without an init process, or when `/proc` hides processes from the user who runs it (`hidepid=`), because its scans would warn or refuse.
 
 ## Lint
 

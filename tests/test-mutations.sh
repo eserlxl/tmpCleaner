@@ -207,7 +207,18 @@ pressure-block-dash-zero	[ "$block_use" != - ] || block_use=0	:	FAIL: '-' blocks
 pressure-inode-precedence	[ "$inode_use" -le "$usage" ] || usage=$inode_use	:	FAIL: pressure mode should switch to 30m for df line ' 50%   95%'
 pressure-threshold-ge	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then	if [ "$usage" -gt "$TMPCLEANER_FULL_PERCENT" ]; then	FAIL: pressure mode should switch to 30m for df line ' 90%     -'
 check-visibility-strict-refusal	if (ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1	if (0 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
-check-visibility-partial-report	print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" task ")" > "/dev/stderr"	print "" > "/dev/stderr"	FAIL: a denied live worker must report partial visibility (fd-denied, complete=1)
+check-visibility-partial-report	print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" reason ")" > "/dev/stderr"	print "" > "/dev/stderr"	FAIL: a denied live worker must report partial visibility (fd-denied, complete=1)
+process-view-pid1-probe	if ((getline line < file) <= 0) {	if (0) {	FAIL: --check must judge the process view (hidepid=ptraceable, complete=
+process-view-pid1-denied	if ((getline line < file) <= 0) {	if ((getline line < file) <= 0 && vanished(ERRNO)) {	FAIL: --check must judge the process view (hidepid=ptraceable, complete=
+process-view-own-status	if ((getline self < "/proc/self/status") <= 0) failed = 1	getline self < "/proc/self/status"	FAIL: --check must judge the process view (own status unreadable, complete=
+process-view-alone	&& alone()) {	&& 0) {	FAIL: --check must judge the process view (wrapper as PID 1, complete=
+process-view-alone-without-pid1	if (!(1 in parent)) return 0	if (0) return 0	FAIL: --check must judge the process view (hidepid=ptraceable, complete=
+process-view-pid1-refusal	if (run == 1) failed = 1	if (0) failed = 1	FAIL: --check must judge the process view (run as PID 1, complete=
+process-view-stale-parent	if (got > 0 && match(info, 	if (match(info, 	FAIL: --check must judge the process view (run as PID 1, complete=
+process-view-denied-parent	parent[pid] = 0	0	FAIL: --check must judge the process view (run as PID 1 beside a denied process, complete=
+process-view-outer-proc	if (self ~ /\nNSpid:[ \t]+[0-9]+\n/ && alone()) {	if (alone()) {	FAIL: --check must judge the process view (PID namespace on the outer /proc, complete=
+process-view-hidepid	if (hidepid != "" && self !~ /\nCapEff:[ \t]+[0-9a-f]*[89a-f][0-9a-f]{4}\n/) {	if (0) {	FAIL: --check must judge the process view (PID 1 without CAP_SYS_PTRACE, hidepid=
+process-view-capability	 && self !~ /\nCapEff:[ \t]+[0-9a-f]*[89a-f][0-9a-f]{4}\n/) {	) {	FAIL: --check must judge the process view (all capabilities, hidepid=
 socket-relative-fallback	} else keep_sockets = 1	} else keep_sockets = 0	FAIL: cannot reach the relative listener at 
 socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the relative listener at 
 socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 

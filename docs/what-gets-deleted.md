@@ -98,9 +98,26 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   hide an in-use path or a `.tmpcleaner-keep` marker. Set
   [`TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`](configuration.md#require-complete-protection-walks)
   to refuse cleanup on any of these partial scans. Tasks that exit and
-  descriptors that close during the scan are routine. The process scan covers
-  the PIDs visible in the cleaner's `/proc` mount. A process in another user
-  namespace can appear there even when the cleaner lacks permission to inspect it.
+  descriptors that close during the scan are routine.
+- The process scan covers only what the cleaner's `/proc` shows. tmpcleaner
+  gives the same warning, and refuses with the same setting, when `/proc` shows
+  only the run and its parents, when `/proc/1` cannot be read, or when `/proc`
+  is mounted with `hidepid=invisible` or `hidepid=ptraceable` and the run lacks
+  `CAP_SYS_PTRACE`. A run that sees only itself as PID 1 could protect nothing,
+  so it always refuses, previews and `--check` included. That is the case in a
+  container that runs only tmpcleaner, and with `PrivatePIDs=yes` when the unit
+  starts tmpcleaner directly. Behind a wrapper that stays its parent, the run
+  warns, and refuses only with that setting.
+- A cleaner in a container, or in a unit with `PrivatePIDs=yes`, cannot see
+  processes of the host or of other containers that use the same `/tmp`. Any
+  visible process that is neither one of its parents nor started by it, such as
+  the reader of its output in a pipe, silences the warning. Files that hidden
+  processes hold open can then be removed, also with
+  `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`. Clean a shared `/tmp` from the host,
+  without `PrivatePIDs=yes`.
+- A PID namespace without a `/proc` of its own, started inside a private one,
+  gives no warning: `/proc` then shows the outer namespace, and tmpcleaner
+  cannot tell that processes outside that one are missing.
 - A directory renamed while the protection walk runs is skipped, so open files
   inside it may not be protected in that run.
 - The in-use list is taken from `/proc` just before each run (a snapshot

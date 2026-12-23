@@ -584,7 +584,16 @@ groups:
 `tmpcleaner_partial_protection_walk` is `1` when access to a live process is
 incomplete, the `/tmp` inode walk returns status `1` after visiting its root,
 or the `.tmpcleaner-keep` marker walk returns status `1`. The process warning
-`incomplete visibility into live processes` includes an affected `/proc` path.
+`incomplete visibility into live processes` includes an affected `/proc` path
+or one of the reasons why `/proc` can hide processes:
+
+- `only this run and its parents are visible`: the run has a PID namespace of
+  its own, or no other process runs in its container. As PID 1 it refuses.
+- `/proc/1 cannot be read, as with hidepid=`: `/proc` hides or denies the
+  processes of others.
+- `/proc has hidepid=MODE and this run lacks CAP_SYS_PTRACE`: other processes
+  can be hidden although PID 1 is visible.
+
 A worker exiting or closing a descriptor during the scan leaves the gauge
 at `0` if the other protections complete.
 

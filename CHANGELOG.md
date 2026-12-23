@@ -34,6 +34,7 @@ In these notes a path is protected if a running process uses it, if it has a `.t
 - Open files, and files excluded with `--exclude-prefix` or `--exclude-from0`, are now kept when a cleanup rule reaches their directory through a symlink. 1.4.0 deleted them.
 - Files and directories with a backslash in their name are now kept when they are protected. 1.4.0 deleted them.
 - A file or directory that only a worker thread uses is now recognized as in use, and so is the socket of a running server that was bound with a relative name or whose server has moved to another network namespace. 1.4.0 could delete them.
+- A run now warns when it can tell that `/proc` hides processes from it: in a container or a service with `PrivatePIDs=yes` where nothing else runs, and with the mount option `hidepid=` if tmpcleaner lacks `CAP_SYS_PTRACE`. 1.4.0 deleted the open files of hidden processes without a message. A run that only warns still cannot protect them; a run that sees no process but itself stops, as listed below. The [limits](docs/what-gets-deleted.md#limits) name the cases that stay silent.
 - On Btrfs, a file that a process only has mapped into memory is now recognized as in use. This was tested with simulated mount data, not on a real Btrfs `/tmp`.
 - More spellings of exclusions for `/tmp` from `tmpfiles.d` now count: an `x` or `X` rule that writes `/tmp` as `%T` or whose type is quoted, escaped or written with `=`, and an `x` rule with an escape in its `/tmp` part, such as `x /tm\x70/build`. 1.4.0 ignored these rules; an `X` rule with such an escape stops the run, as listed below.
 - The shipped directory rule now also requires an old status-change time before it removes an empty directory. On file systems without a creation time, 1.4.0 could remove a directory that was just unpacked with an old date.
@@ -50,7 +51,8 @@ These changes can remove files or directories **sooner** than 1.4.0:
 
 A run that stops removes nothing. It exits with status 1, or 2 for `--check` and `--check0`, unless noted. Besides the cases above, these runs now stop:
 
-- With `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`: a run that may not read the `/proc` entries of a live process. Without the setting it warns and goes on.
+- A run that is process 1 and sees no other process, previews and checks included: in a container that runs only tmpcleaner, or in a service with `PrivatePIDs=yes`. Clean a shared `/tmp` from the host instead.
+- With `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`: a run that may not read the `/proc` entries of a live process, or that finds signs of hidden processes. Without the setting it warns and goes on.
 - A `--prefix` that is relative or contains `.` or `..` exits 2. 1.4.0 did nothing and exited 0.
 - A real run during which the configuration file or a drop-in changes before the cleanup starts.
 - A real run on a read-only `/tmp`, where 1.4.0 could remove nothing either.

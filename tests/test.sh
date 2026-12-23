@@ -7,6 +7,23 @@
 set -eu
 unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
 here=$(cd "$(dirname "$0")/.." && pwd -P)
+# As PID 1 the suite and its children are all that a scan can see, so each run would warn.
+if [ "$$" -eq 1 ]; then
+	echo 'FAIL: the suite cannot run as PID 1 (in a container, start it below an init process)'
+	exit 1
+fi
+# Each scan of the suite would warn or refuse where /proc hides processes from the test user.
+if ! cat /proc/1/status > /dev/null 2>&1 || LC_ALL=C gawk '
+	BEGIN {
+		while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2
+		while ((getline < "/proc/self/status") > 0) if ($1 == "CapEff:") cap = $2
+	}
+	$1 == id { hidden = $NF ~ /(^|,)hidepid=(invisible|ptraceable|2|4)(,|$)/ && cap !~ /[89a-f][0-9a-f]{4}$/ }
+	END { exit !hidden }
+' /proc/self/mountinfo < /proc; then
+	echo 'FAIL: the suite needs a /proc that shows every process (hidepid= hides them from this user)'
+	exit 1
+fi
 dir=
 cfg=
 dir2=
@@ -18092,6 +18109,142 @@ if ! TMPCLEANER_CONF="$cfg/scan2.conf" sh "$here/tmpcleaner" >/dev/null 2>&1 || 
 	fail=1
 fi
 rm -rf "$fresh2" "$cfg/scan2.conf"
+# A /proc that hides processes must not pass for a complete scan. The kernel makes
+# each view here, and no staged find narrows the scan, so PID 1 is part of it.
+# shellcheck disable=SC2016 # the scripts run inside the private namespaces
+if unshare -rmpf --kill-child --mount-proc sh -c '
+	mount -t tmpfs tmpfs /tmp && unshare -pf --mount-proc true
+' 2>/dev/null; then
+	status=0
+	unshare -rmpf --kill-child --mount-proc sh -c '
+		exec 3< "$1"
+		mount -t tmpfs -o mode=1777 tmpfs /tmp || exit 1
+		mkdir /tmp/work /tmp/view
+		cd /tmp/work || exit 1
+		export PATH=$2 TMPDIR=/tmp/work TMPCLEANER_CONF=/tmp/work/conf TMPCLEANER_METRICS=/tmp/work/view.prom
+		printf "d /tmp/view - - - mM:12h\n" > conf
+		touch -d "2 days ago" /tmp/view/held /tmp/view/old
+		# This holder also is the unrelated process that the silent cases can see.
+		sleep infinity 8< /tmp/view/held &
+		until [ /proc/$!/fd/8 -ef /tmp/view/held ]; do kill -0 $! || exit 1; sleep 0.01; done
+		# Mount /proc again with a hidepid mode. A privileged look at PID 1 changes
+		# the error that others get for it later.
+		cat > remount <<-\EOF
+			mount -t proc -o "hidepid=$1" proc /proc && cat /proc/1/status > /dev/null || exit 99
+			shift
+			exec "$@"
+		EOF
+		# As PID 1, give up CAP_SYS_PTRACE beside a process that keeps it.
+		cat > uncapped <<-\EOF
+			mount -t proc -o "hidepid=$1" proc /proc || exit 99
+			shift
+			sleep infinity &
+			exec setpriv --bounding-set -sys_ptrace --inh-caps -sys_ptrace "$@"
+		EOF
+		printf "%s\n" "\"\$@\"; exit \$?" > forks
+		printf "%s\n" "sleep infinity &" "\"\$@\"; exit \$?" > beside
+		# A copy whose scan cannot read the status of the run.
+		sed "s#/proc/self/status#/proc/self/absent#" /proc/self/fd/3 > blind
+		bad=0
+		# NAME DEFAULT STRICT REASON COMMAND...: the exit status of --check in both
+		# modes and the reason, a pattern, that one warning gives. Without a reason
+		# the run must be silent and see the holder.
+		view_check() {
+			name=$1 default=$2 strict=$3 reason=$4
+			shift 4
+			file=/tmp/view/old
+			[ -n "$reason" ] || file=/tmp/view/held
+			for complete in "" 1; do
+				want=$default
+				[ -z "$complete" ] || want=$strict
+				rc=0
+				TMPCLEANER_REQUIRE_COMPLETE_SCAN=$complete "$@" --check "$file" > out 2> err || rc=$?
+				seen=$(sed -n "s/^tmpcleaner: incomplete visibility into live processes (\(.*\))$/\1/p" err)
+				case "$rc $seen" in "$want "$reason) continue ;; esac
+				echo "FAIL: --check must judge the process view ($name, complete=$complete)"
+				echo "  exit $rc, expected $want"
+				sed "s/^/  stderr: /" err
+				bad=1
+			done
+		}
+		# NAME STATUS OLD PARTIAL COMPLETE COMMAND...: a real run.
+		view_run() {
+			name=$1 want="$2 $3" partial=$4 complete=$5
+			shift 5
+			rm -f view.prom
+			rc=0
+			TMPCLEANER_REQUIRE_COMPLETE_SCAN=$complete "$@" > out 2> err || rc=$?
+			left=gone
+			[ ! -e /tmp/view/old ] || left=kept
+			[ "$rc $left" = "$want" ] && grep -Fxq "tmpcleaner_partial_protection_walk $partial" view.prom && return
+			echo "FAIL: cleanup must judge the process view ($name, complete=$complete)"
+			echo "  exit $rc and old file $left, expected $want"
+			sed "s/^/  stderr: /" err
+			bad=1
+		}
+		own="unshare -pf --mount-proc"
+		run="sh /proc/self/fd/3"
+		alone="only this run and its parents are visible"
+		hidden="/proc/1 cannot be read, as with hidepid="
+		view_check "run as PID 1" 2 2 "$alone" $own $run
+		view_check "wrapper as PID 1" 0 2 "$alone" $own sh forks $run
+		view_check "own status unreadable" 2 2 "" $own sh blind
+		if unshare -m sh remount ptraceable true 2>/dev/null; then
+			# hidepid=invisible and noaccess spare group 0 of the initial user namespace.
+			spared=
+			if unshare -Ur true 2>/dev/null; then
+				view_check "hidepid=ptraceable" 0 2 "$hidden" unshare -m sh remount ptraceable unshare -Ur $run
+				! unshare -m sh remount invisible unshare -Ur test -e /proc/1 ||
+					spared="the group of the test user is exempt"
+			else
+				spared="a nested user namespace is refused"
+				echo "SKIP: hidden PID 1 with hidepid=ptraceable ($spared)"
+			fi
+			if [ -z "$spared" ]; then
+				view_check "hidepid=invisible" 0 2 "$hidden" unshare -m sh remount invisible unshare -Ur $run
+			else
+				echo "SKIP: hidden PID 1 with hidepid=invisible ($spared)"
+			fi
+			if setpriv --bounding-set -sys_ptrace --inh-caps -sys_ptrace true 2>/dev/null; then
+				for mode in invisible ptraceable; do
+					view_check "PID 1 without CAP_SYS_PTRACE, hidepid=$mode" 0 2 \
+						"/proc has hidepid=$mode and this run lacks CAP_SYS_PTRACE" $own sh uncapped $mode sh beside $run
+				done
+				if [ -z "$spared" ]; then
+					# The PID of the denied process follows the few that made the view.
+					view_check "run as PID 1 beside a denied process" 0 2 "/proc/[2-9]*" $own sh uncapped noaccess $run
+				else
+					echo "SKIP: denied process beside PID 1 with hidepid=noaccess ($spared)"
+				fi
+			else
+				echo "SKIP: process views without CAP_SYS_PTRACE (setpriv cannot drop it)"
+			fi
+			for mode in invisible ptraceable; do
+				view_check "all capabilities, hidepid=$mode" 1 1 "" unshare -m sh remount $mode $run
+			done
+		else
+			echo "SKIP: hidepid= process views (/proc cannot be mounted with hidepid=ptraceable)"
+		fi
+		view_check "unrelated process" 1 1 "" $run
+		view_check "PID namespace on the outer /proc" 1 1 "" unshare -pf $run
+		$own $run --check-config > out 2>&1 ||
+			{ echo "FAIL: --check-config must succeed as PID 1"; sed "s/^/  /" out; bad=1; }
+		view_run "run as PID 1" 1 kept 1 "" $own $run
+		view_run "wrapper as PID 1" 1 kept 1 1 $own sh forks $run
+		[ -e /tmp/view/held ] || { echo "FAIL: a refused process view must keep the held file"; bad=1; }
+		view_run "unrelated process" 0 gone 0 1 $run
+		[ -e /tmp/view/held ] || { echo "FAIL: cleanup must keep the file of an unrelated visible process"; bad=1; }
+		touch -d "2 days ago" /tmp/view/old
+		view_run "wrapper as PID 1" 0 gone 1 "" $own sh forks $run
+		exit "$bad"
+	' sh "$here/tmpcleaner" "$(shimless_path)" || status=$?
+	if [ "$status" -ne 0 ]; then
+		echo "FAIL: hidden process view fixture (exit $status)"
+		fail=1
+	fi
+else
+	echo 'SKIP: hidden process views (unshare -rmpf with a /tmp and /proc of its own is not permitted or unavailable)'
+fi
 # Partial protection walks are tolerated unless complete scans are required.
 fresh=$(mktemp -d "$dir/complete-scan.XXXXXX")
 scan_kept=$dir/complete-scan-kept

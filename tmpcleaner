@@ -1979,6 +1979,14 @@ in_use() {
 		id != "" && $1 == id && split($3, dev, ":") == 2 { printf "%02x:%02x", dev[1], dev[2]; exit }
 	' /proc/self/mountinfo < /tmp) || return 1
 	sbhex=${sbhex:-$devhex}
+	# Keep a hidepid= mode that leaves processes out of /proc without a diagnostic.
+	hidepid=$(LC_ALL=C gawk '
+		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
+		id != "" && $1 == id {
+			if (match($NF, /(^|,)(hidepid=(invisible|ptraceable|2|4))(,|$)/, mode)) print mode[2]
+			exit
+		}
+	' /proc/self/mountinfo < /proc) || return 1
 	# Walk only groups, their tasks and each task's fd directory. A shell glob
 	# silently skips a directory it cannot list. Keep find's diagnostics with
 	# those from reading the links, and batch even the largest fd tables.
@@ -2004,7 +2012,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" "$path_helpers_awk"'
+		ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v hidepid="$hidepid" -v run="$$" "$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -2091,7 +2099,25 @@ in_use() {
 			RS = "\0"
 			return close(file) == 0 && got == 0 && denied
 		}
-		function check_visibility(file, line, got, task, gone) {
+		function report_partial(reason) {
+			print 1 > ENVIRON["PARTIAL_WALK"]
+			print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" reason ")" > "/dev/stderr"
+			if (ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1
+		}
+		# True when PID 1 was scanned and every scanned process is this run, its
+		# ancestor or its descendant.
+		function alone(pid, up, kin, steps) {
+			if (!(1 in parent)) return 0
+			for (up = run; up in parent && !(up in kin); up = parent[up]) kin[up] = 1
+			for (pid in parent) {
+				if (pid in kin) continue
+				# The records are not one snapshot: a reused PID could close a circle.
+				steps = length(parent)
+				for (up = pid; up != run; up = parent[up]) if (!(up in parent) || !steps--) return 0
+			}
+			return 1
+		}
+		function check_visibility(file, line, got, task, gone, self) {
 			# These batches take only numeric proc paths and fixed field names.
 			# A closed fd or exited task yields ENOENT or ESRCH in the C locale.
 			file = ENVIRON["PROC_ERRORS"]
@@ -2105,6 +2131,29 @@ in_use() {
 			if (got < 0) failed = 1
 			close(file)
 			RS = "\0"
+			# A hidden process leaves no diagnostic, so look for signs of a reduced view.
+			if ((getline self < "/proc/self/status") <= 0) failed = 1
+			# With more than one NSpid, /proc belongs to an outer PID namespace,
+			# where the PID of this run means nothing.
+			if (self ~ /\nNSpid:[ \t]+[0-9]+\n/ && alone()) {
+				report_partial("only this run and its parents are visible")
+				# As PID 1 the run has a PID namespace of its own and can protect nothing.
+				if (run == 1) failed = 1
+				return
+			}
+			# Everyone may read the status of PID 1, which always exists. A hidden
+			# one can fail as missing or as denied, so any failure counts.
+			file = "/proc/1/status"
+			if ((getline line < file) <= 0) {
+				report_partial("/proc/1 cannot be read, as with hidepid=")
+				return
+			}
+			close(file)
+			# Bit 19 of the effective capabilities is CAP_SYS_PTRACE.
+			if (hidepid != "" && self !~ /\nCapEff:[ \t]+[0-9a-f]*[89a-f][0-9a-f]{4}\n/) {
+				report_partial("/proc has " hidepid " and this run lacks CAP_SYS_PTRACE")
+				return
+			}
 			for (task in unreadable) {
 				file = task "/status"
 				got = (getline line < file)
@@ -2114,9 +2163,7 @@ in_use() {
 					(task ~ /\/task\// || line ~ /\nThreads:[ \t]+1\n/)) gone = 1
 				close(file)
 				if (gone) continue
-				print 1 > ENVIRON["PARTIAL_WALK"]
-				print ENVIRON["WARN_TAG"] "tmpcleaner: incomplete visibility into live processes (" task ")" > "/dev/stderr"
-				if (ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1") failed = 1
+				report_partial(task)
 				break
 			}
 		}
@@ -2481,7 +2528,13 @@ in_use() {
 			# have supplied a stat record for its root, on any filesystem.
 			pid = group_pid($0)
 			got = (getline info < $0)
-			if (read_error(got)) unreadable["/proc/" pid] = 1
+			if (read_error(got)) {
+				unreadable["/proc/" pid] = 1
+				# Visible but denied: it still counts as another process.
+				parent[pid] = 0
+			}
+			# After a failed read, info still holds the previous record.
+			if (got > 0 && match(info, /\nPPid:[ \t]+([0-9]+)\n/, ppid)) parent[pid] = ppid[1]
 			if (got > 0 && info ~ /\nState:[ \t]+[ZX] / &&
 				(!match(info, /\nThreads:[ \t]+([0-9]+)\n/, threads) || threads[1] > workers[pid] + 1)) {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot inspect all workers of PID " pid " after leader exit" > "/dev/stderr"
