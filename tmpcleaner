@@ -77,7 +77,7 @@ write_status_json() {
 		[ ! -f "$scratch/status-records" ] || status_records=$scratch/status-records
 		[ ! -f "$scratch/status-diagnostics" ] || status_diagnostics=$scratch/status-diagnostics
 	fi
-	STATUS_EXIT=$exit_status LC_ALL=C gawk "$status_warning_awk"'
+	STATUS_EXIT=$exit_status STATUS_RELEASE=$VERSION LC_ALL=C gawk "$status_warning_awk"'
 		BEGIN {
 			for (i = 0; i < 32; i++) escapes[sprintf("%c", i)] = sprintf("\\u%04x", i)
 			escapes["\177"] = "\\u007f"
@@ -152,6 +152,7 @@ write_status_json() {
 					string(records["last_state", 1]), string(records["last_result", 1]), number(records["last_exit", 1]),
 					number(records["last_signal", 1]), boolean(records["last_core", 1]), string(records["last_timestamp", 1]))
 			printf "{\"tmpcleaner\":\"status\",\"exit_status\":%d", ENVIRON["STATUS_EXIT"]
+			printf ",\"tmpcleaner_version\":%s", string(ENVIRON["STATUS_RELEASE"])
 			printf ",\"backend\":{\"version\":%s,\"cleanup\":%s,\"preview\":%s,\"with_sources\":%s}",
 				number(version), boolean(version == "" ? "" : (version >= 249)),
 				boolean(version == "" ? "" : (version >= 256)), boolean(version == "" ? "" : (version >= 255))
@@ -4072,6 +4073,7 @@ EOF
 		status_exit=1
 	fi
 
+	status_line 'tmpcleaner version' "$VERSION"
 	if [ "$tmpfiles_version" -ge 256 ]; then
 		status_line backend "systemd-tmpfiles $tmpfiles_version (cleanup, previews, checks, --check-config and --with-sources)"
 	elif [ "$tmpfiles_version" -eq 255 ]; then

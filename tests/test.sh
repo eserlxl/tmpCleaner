@@ -13536,9 +13536,12 @@ st_has() {
 }
 st_env='' st_env2='' st_stdout='' st_caller_env=1 st_unit_dirs='' st_script=''
 st_units "$cfg/st-bin/tmpcleaner"
+# The value comes from the program, so a release that changes it needs no edit here.
+st_version=$(sed -n 's/^VERSION=//p' "$here/tmpcleaner")
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	[ "$st_show_count" -ne 3 ] ||
+	[ "$(sed -n 1p "$cfg/st.out")" != "tmpcleaner version: $st_version" ] ||
 	! grep -Eq '^show --property=.*FragmentPath.* tmpcleaner\.timer$' "$cfg/st.log" ||
 	! grep -Eq '^show --property=.*PrivateTmp.* tmpcleaner\.service$' "$cfg/st.log" ||
 	! st_has 'backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)' \
@@ -13560,7 +13563,7 @@ fi
 cp "$cfg/st.out" "$cfg/st.prose"
 st_run --json
 cat > "$cfg/st.expected" <<EOF
-{"tmpcleaner":"status","exit_status":0,"backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"$st_version","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"$cfg/st.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"disabled","active_state":"inactive","sub_state":"dead","last_trigger":null,"next_run":null,"hint":"start it with: systemctl enable --now tmpcleaner.timer"},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"$cfg/st-units/tmpcleaner.service","drop_in_paths":null,"commands":["$cfg/st-bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
 EOF
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
@@ -13936,7 +13939,7 @@ if [ "$st_status" -ne 2 ] || [ -s "$cfg/st.out" ] || [ "$st_show_count" -ne 0 ] 
 fi
 st_run --json --max-run-age=0
 if [ "$st_status" -ne 2 ] || [ "$st_show_count" -ne 0 ] ||
-	! grep -Fq '"exit_status":2,' "$cfg/st.out" ||
+	! grep -Fq "\"exit_status\":2,\"tmpcleaner_version\":\"$st_version\"," "$cfg/st.out" ||
 	! grep -Fq '"systemd_available":null' "$cfg/st.out" ||
 	! grep -Fq -- 'invalid --max-run-age: 0' "$cfg/st.err"; then
 	echo 'FAIL: --status --json must reject a zero --max-run-age with exit 2 before probing'
@@ -15601,7 +15604,7 @@ for st_ver in 248 249 254 255 256 unknown; do
 	st_run --json
 	st_env=''
 	if [ "$st_status" -ne 0 ] || ! st_untouched ||
-		! grep -Fq "{\"tmpcleaner\":\"status\",\"exit_status\":0,\"backend\":$st_backend,\"config\":{\"path\":\"$cfg/st.conf\",\"verdict\":\"$st_verdict\"," "$cfg/st.out"; then
+		! grep -Fq "{\"tmpcleaner\":\"status\",\"exit_status\":0,\"tmpcleaner_version\":\"$st_version\",\"backend\":$st_backend,\"config\":{\"path\":\"$cfg/st.conf\",\"verdict\":\"$st_verdict\"," "$cfg/st.out"; then
 		echo "FAIL: --status --json must report the backend capabilities of systemd-tmpfiles $st_ver"
 		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 		fail=1
