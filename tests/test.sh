@@ -18779,6 +18779,7 @@ cat > bin/find <<'FIND'
 case "$*" in
 	"/tmp "*"-printf %D:%i %y %p"*) walk=inode ;;
 	"/tmp "*"-maxdepth 6 "*"-name .tmpcleaner-keep"*) walk=marker ;;
+	"/tmp "*"-type l -print0") walk=links ;;
 	*) walk= ;;
 esac
 if [ "$walk" = "$moved_walk" ]; then
@@ -18796,13 +18797,20 @@ cat > move <<'MOVE'
 [ ! -e /tmp/a ] || mv /tmp/a "$(mktemp -d)" || exit
 mkdir -p /tmp/a/1/2/3/4 && : > "/tmp/a/1/2/3/4/$last"
 MOVE
-mkdir /tmp/job
+mkdir /tmp/job /tmp/layer merged
 : > /tmp/job/.tmpcleaner-keep
+ln -s layer /tmp/link
+overlay=1
+mount -t overlay overlay -o userxattr,lowerdir=/tmp/link:/tmp/job merged 2>/dev/null || overlay=
 bad=0
 while read -r moved_walk moves want_rc want_walks; do
+	if [ "$moved_walk$overlay" = links ]; then
+		echo "SKIP: a walk for the links to overlay layers cut short, $moves moves (an overlay mount in a user namespace is refused)"
+		continue
+	fi
 	export moved_walk moves
 	rm -f walks run.prom
-	touch -d '2 days ago' /tmp/held /tmp/job/old /tmp/old
+	touch -d '2 days ago' /tmp/held /tmp/job/old /tmp/old /tmp/layer/old
 	exec 9< /tmp/held
 	sh move || exit 1
 	rc=0
@@ -18810,7 +18818,7 @@ while read -r moved_walk moves want_rc want_walks; do
 	left=gone
 	[ ! -e /tmp/old ] || left=kept
 	if [ "$rc" != "$want_rc" ] || [ "$(grep -c '' walks)" != "$want_walks" ] || [ ! -e /tmp/held ] || [ ! -e /tmp/job/old ] ||
-		! grep -Fxq "tmpcleaner_partial_protection_walk $rc" run.prom; then
+		{ [ -n "$overlay" ] && [ ! -e /tmp/layer/old ]; } || ! grep -Fxq "tmpcleaner_partial_protection_walk $rc" run.prom; then
 		echo "FAIL: a walk that a moved directory cut short must be repeated or stop the run ($moved_walk, $moves moves: exit $rc)"
 		bad=1
 	fi
@@ -18819,6 +18827,9 @@ while read -r moved_walk moves want_rc want_walks; do
 		*inode)
 			[ "$left" = kept ] && grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' err &&
 				grep -Fxq 'tmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile; the last one near /tmp/a/1/2/3/4/last?' err ;;
+		*links)
+			[ "$left" = kept ] && grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' err &&
+				grep -Fxq 'tmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile' err ;;
 		*marker)
 			[ "$left" = kept ] && grep -Fxq 'tmpcleaner: cannot apply path protections; nothing was removed' err &&
 				grep -Fxq 'tmpcleaner: five walks of /tmp for .tmpcleaner-keep markers ended early, as when a directory is moved meanwhile' err ;;
@@ -18832,6 +18843,8 @@ inode 1 0 2
 inode 9 1 5
 marker 1 0 2
 marker 9 1 5
+links 1 0 2
+links 9 1 5
 CASES
 exit "$bad"
 MOVED
@@ -22855,7 +22868,8 @@ done
 [ -z "$(cat "/proc/$jailed/mountinfo")" ] || { echo "FAIL: the process in the chroot must have an empty mount table ($layout)"; bad=1; }
 run() {
 	rc=0
-	sh tmpcleaner "$@" > out 2> err || rc=$?
+	timeout 60 sh tmpcleaner "$@" > out 2> err || rc=$?
+	[ "$rc" != 124 ] || { echo "FAIL: a run must end with /tmp as a $layout"; exit 1; }
 }
 run --check /tmp/dir
 if [ "$rc" != 1 ] || [ "$(cat out)" != 'kept: /tmp/dir' ] ||
@@ -22950,6 +22964,127 @@ if mount -t overlay overlay -o 'userxattr,lowerdir+=/tmp/one\layer,datadir+=/tmp
 	umount at/merged
 else
 	echo "SKIP: single overlay layers with /tmp as a $layout (lowerdir+= or datadir+= is refused)"
+fi
+# Container engines name the layers through links. A run must keep these as well, or
+# the next run cannot find the layers. Names that lead nowhere must not stop a run.
+# The stand-in reports a link that is read on a nested mount, which can wait for ever.
+# It also removes one link before it is read, cannot read another one, and fails on
+# request.
+mv bin/find bin/proc-find
+cat > bin/find <<'FIND'
+#!/bin/sh
+case "$* " in
+	*' -type l -print0 ')
+		: > /work/listed
+		[ ! -e /work/no-list ] || exit 3
+		[ ! -e /work/denied ] || { /work/bin/proc-find "$@"; exit 1; }
+		;;
+	/tmp/*' -type l -printf '*)
+		[ ! -e /work/no-read ] || exit 3
+		case "$* " in */tmp/graph/disk/*) : > /work/asked ;; esac
+		rm -f /tmp/brief
+		for path do
+			shift
+			if [ "$path" = /tmp/unread ]; then printf '%s\0\0' "$path"; else set -- "$@" "$path"; fi
+		done
+		;;
+esac
+exec /work/bin/proc-find "$@"
+FIND
+chmod +x bin/find
+odd_layer=$(printf '/tmp/graph/c/it'\''s "$*"\n?')
+layers /tmp/graph/a/one /tmp/graph/b/two "$odd_layer" /tmp/graph/up /tmp/graph/work /tmp/graph/l /tmp/graph/gone /tmp/graph/disk /tmp/loop /tmp/brief /tmp/unread /tmp/none
+ln -s ../a/one /tmp/graph/l/A
+ln -s B2 /tmp/graph/l/B
+ln -s /tmp/graph/b/two /tmp/graph/l/B2
+ln -s "../c/${odd_layer##*/}" /tmp/graph/l/C
+ln -s graph /tmp/here
+mount -t tmpfs tmpfs /tmp/graph/disk
+mkdir /tmp/graph/disk/three
+ln -s three /tmp/graph/disk/link
+lower=/./tmp//graph/l/A/:/tmp/graph/gone/../l/./B:/tmp/graph/l/C:/tmp/graph/disk/link:/tmp/loop:/tmp/brief:/tmp/unread:/tmp/none
+# The new system calls that mount(8) prefers take at most 256 bytes for an option.
+export LIBMOUNT_FORCE_MOUNT2=always
+if mount -t overlay overlay -o "userxattr,lowerdir=$lower,upperdir=/tmp/here/up,workdir=/work/../tmp/graph/work" at/merged 2>/dev/null; then
+	rm -r /tmp/loop /tmp/brief /tmp/unread /tmp/none
+	ln -s loop /tmp/loop
+	ln -s nowhere /tmp/brief
+	ln -s nowhere /tmp/unread
+	ls at/merged > want
+	for turn in first second; do
+		mkdir -p /tmp/neighbor
+		touch /tmp/neighbor/old /tmp/graph/a/old
+		find /tmp -mindepth 1 -exec touch -h -d '2 days ago' {} +
+		run
+		neighbor_gone "overlay layers behind links in the $turn run"
+		[ ! -e /tmp/graph/a/old ] || { echo "FAIL: cleanup must remove a file beside an overlay layer behind a link ($layout, $turn run)"; bad=1; }
+		for path in /tmp/graph/a/one /tmp/graph/b/two "$odd_layer" /tmp/graph/up /tmp/graph/work; do
+			[ -e "$path/in ${path##*/}" ] || { printf '%s\n' "FAIL: cleanup must keep an overlay layer behind a link ($layout, $turn run: $path)"; bad=1; }
+		done
+		ls at/merged > out
+		cmp -s want out || { echo "FAIL: an overlay with layers behind links must be complete after cleanup ($layout, $turn run)"; bad=1; }
+		for path in /tmp/graph/l/A /tmp/graph/l/B /tmp/graph/l/B2 /tmp/graph/l/C /tmp/here; do
+			[ -L "$path" ] || { echo "FAIL: cleanup must keep the links to overlay layers ($layout, $turn run: $path)"; bad=1; }
+		done
+		[ "$turn" = second ] || umount /tmp/graph/disk
+	done
+	[ ! -e asked ] || { echo "FAIL: the lookup of overlay layers must not read a link on a nested mount ($layout)"; bad=1; }
+	# Reading a link renews its access time, which can keep an unused one for ever.
+	ln -s nowhere /tmp/graph/l/unused
+	touch -h -d '2 days ago' /tmp/graph/l/unused
+	run --print-in-use0
+	[ -n "$(find /tmp/graph/l/unused -atime +0)" ] || { echo "FAIL: the lookup of overlay layers must not read a link that leads to none of them ($layout)"; bad=1; }
+	for failure in no-list no-read; do
+		touch -d '2 days ago' /tmp/graph/a/old
+		: > "$failure"
+		run
+		rm "$failure"
+		[ "$rc" = 1 ] && [ -e /tmp/graph/a/old ] || { echo "FAIL: cleanup must remove nothing if the lookup of overlay layers fails ($layout, $failure, exit $rc)"; bad=1; }
+	done
+	: > denied
+	run
+	rm denied
+	[ "$rc" = 0 ] && [ ! -e /tmp/graph/a/old ] && [ -e '/tmp/graph/a/one/in one' ] ||
+		{ echo "FAIL: an unreadable directory must not stop the lookup of overlay layers ($layout, exit $rc)"; bad=1; }
+	umount at/merged
+	rm listed
+	mkdir -p tmp/one tmp/two
+	mount -t overlay overlay -o userxattr,lowerdir=/work/tmp/one:/work/tmp/two at/merged
+	run --print-in-use0
+	umount at/merged
+	[ "$rc" = 0 ] && [ ! -e listed ] || { echo "FAIL: a run must not list the links in /tmp for overlay layers elsewhere ($layout)"; bad=1; }
+	run
+	for path in /tmp/graph/a/one /tmp/graph/b/two "$odd_layer" /tmp/graph/up /tmp/graph/l/A; do
+		[ "$rc" = 0 ] && [ ! -e "$path/in ${path##*/}" ] && [ ! -L "$path" ] ||
+			{ printf '%s\n' "FAIL: cleanup must remove a layer behind a link after the unmount ($layout: $path)"; bad=1; }
+	done
+else
+	echo "SKIP: overlay layers behind links with /tmp as a $layout (an overlay mount in a user namespace is refused)"
+	umount /tmp/graph/disk
+fi
+mv bin/proc-find bin/find
+# A long name must not end the lookup above the layer. The kernel follows 40 links.
+deep=/tmp/deep
+for i in $(seq 240); do
+	deep=$deep/d
+	[ "$i" != 230 ] || beside=$deep/old
+done
+layers "$deep" /tmp/flat /tmp/chain/0
+for i in $(seq 40); do ln -s $((i - 1)) /tmp/chain/$i; done
+touch -d '2 days ago' "$beside" /tmp/chain/old
+if mount -t overlay overlay -o "userxattr,lowerdir=$deep:/tmp$(printf '%0300d' 0 | tr 0 /)flat:/tmp/chain/40" at/merged 2>/dev/null; then
+	run
+	neighbor_gone 'overlay layers with long names'
+	for path in "$beside" /tmp/chain/old; do
+		top=${path#/tmp/}
+		[ ! -e "$path" ] || { echo "FAIL: cleanup must remove a file beside an overlay layer with a long name ($layout: ${top%%/*})"; bad=1; }
+	done
+	for path in "$deep/in d" '/tmp/flat/in flat' '/tmp/chain/0/in 0'; do
+		[ -e "$path" ] || { echo "FAIL: cleanup must keep an overlay layer with a long name ($layout: ${path##*/})"; bad=1; }
+	done
+	umount at/merged
+else
+	echo "SKIP: overlay layers with long names with /tmp as a $layout (an overlay mount in a user namespace is refused)"
 fi
 # The mount table shows the removed source of a mount as /gone//deleted.
 layers /tmp/gone

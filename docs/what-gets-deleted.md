@@ -153,16 +153,20 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   source stays while a process of that namespace lives. A directory below `/tmp`
   that another namespace uses as its whole `/tmp`, such as the one of a running
   service with `PrivateTmp=` or of a login session, is kept entirely.
-- Overlay layers and loop device files are matched by the path that the kernel
-  shows. Layers are read from the same mount tables as the source of a mount and
-  are missed in the same cases, and also after a lazy unmount (`umount -l`) while
-  a process still uses the overlay. The scan also misses a layer that was mounted
-  with a relative path, with a `.` or `..` component or through a symbolic link,
-  as some container engines do for image layers, and a layer or loop file that
-  was used through another path of its directory, such as a bind mount that is
-  gone. Protect these with a `.tmpcleaner-keep` marker or an exclusion.
+- Overlay layers and loop device files are found by the path that the kernel
+  shows. The path of a layer can lead through symbolic links, as container
+  engines name image layers. The links in `/tmp` on the way are kept too. Layers
+  are read from the same mount tables as the source of a mount and are missed in
+  the same cases, and also after a lazy unmount (`umount -l`) while a process
+  still uses the overlay. The scan also misses a layer that was mounted with a
+  relative path, as container engines do when the options would be too long, by a
+  file descriptor (`/proc/self/fd/N`), as bubblewrap does, or with a path through
+  a symbolic link that is outside the filesystem of `/tmp` or below a mount point
+  in `/tmp`, and a layer or loop file that was used through another path of its
+  directory, such as a bind mount that is gone. Protect these with a
+  `.tmpcleaner-keep` marker or an exclusion.
 - A process can have another directory as its `/tmp`. If an overlay there names
-  a layer `/tmp/data`, the entry of that name in the real `/tmp` is kept too
+  a layer `/tmp/data`, whatever that path leads to in the real `/tmp` is kept too
   while the process lives. Any local user can cause this in a private namespace;
   it only keeps entries, as holding them open does.
 - Socket protection can miss a socket whose own name forges a line of

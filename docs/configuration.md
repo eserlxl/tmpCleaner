@@ -603,7 +603,8 @@ walk is four or more levels below it. tmpcleaner then repeats the walk, five
 walks at most. If none of them is complete, every run refuses, with this setting
 or without it, and reports that five walks of `/tmp` ended early. The message
 usually names the place where the last one ended: a program or user there keeps
-moving directories.
+moving directories. It can name none if an overlay has a layer in `/tmp`, or if
+only the search for markers is cut short.
 
 Unset or empty tolerates partial results. A partial process scan warns
 `incomplete visibility into live processes` and names an affected `/proc`

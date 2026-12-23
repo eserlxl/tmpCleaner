@@ -2032,7 +2032,7 @@ in_use() {
 		# A group can still be listed when its exited leader hides the task directory.
 		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
-	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
+	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks LAYER_LINKS=$scratch/layer-links WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
 		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk"'
 		BEGIN {
@@ -2248,15 +2248,15 @@ in_use() {
 		}
 		# Keep a path that a mount uses. The kernel prints some of its bytes as octal
 		# escapes.
-		function keep_mounted(path, name) {
+		function keep_mounted(path, layer, name) {
 			while (match(path, /\\[0-7]{3}/)) {
 				name = name substr(path, 1, RSTART - 1) sprintf("%c", strtonum("0" substr(path, RSTART + 1, 3)))
 				path = substr(path, RSTART + RLENGTH)
 			}
 			name = name path
 			gsub(/\/+/, "/", name)
-			sub(/\/$/, "", name)
-			if (index(name, "/tmp/") == 1) mounted[name] = 1
+			if (!layer) mounted[name] = 1
+			else if (name ~ /^\/tmp\/|\/\.\.?\//) layer_names[name] = name
 		}
 		# Keep the layers of an overlay, which are only in the options of its mount.
 		# lowerdir= separates its layers at colons, and there and in upperdir= and
@@ -2267,7 +2267,7 @@ in_use() {
 			if (layers_read[options]++) return
 			for (i = split(options, parts, ","); i; i--) {
 				if (!sub(/^(lowerdir\+?|datadir\+|upperdir|workdir)=/, "", parts[i])) continue
-				keep_mounted(parts[i])
+				keep_mounted(parts[i], 1)
 				# The kernel prints no plain comma in a name, so one can stand for an escaped backslash.
 				gsub(/\\134\\134/, ",", parts[i])
 				gsub(/\\134:/, "\\072", parts[i])
@@ -2275,7 +2275,7 @@ in_use() {
 				j = split(parts[i], layers, ":")
 				for (layers[0] = parts[i]; j >= 0; j--) {
 					gsub(/,/, "\\134", layers[j])
-					keep_mounted(layers[j])
+					keep_mounted(layers[j], 1)
 				}
 			}
 		}
@@ -2303,6 +2303,88 @@ in_use() {
 			close(file)
 			RS = saved
 			return readable && got == 0
+		}
+		# Walk the filesystem of /tmp without the mounts below it. A directory that is
+		# moved while find is deep in it makes find give up all of /tmp that it has not
+		# seen yet, with the same status as an unreadable directory. It then skips its
+		# second starting point too, so that one proves a full walk.
+		function walk_tmp(actions) {
+			return (ENVIRON["ATIME_WALK"] != "" ? "sh \"$ATIME_WALK\" " : "") "find /tmp /proc/self -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o " actions
+		}
+		function report_cuts(place) {
+			printf "%stmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile%s\n", ENVIRON["ERR_TAG"], place > "/dev/stderr"
+		}
+		# The directory above a path. A regular expression takes far longer for a long one.
+		function parent_dir(path, parts, n) {
+			n = split(path, parts, "/")
+			return substr(path, 1, length(path) - length(parts[n]) - 1)
+		}
+		# Container engines name a layer through links, such as l/ID -> ../LAYER/diff.
+		# Follow each name as the kernel does, and keep the links on the way and the
+		# directory at the end. The links come from a walk of this filesystem, because
+		# a lookup on another one can wait for ever. Reading a link renews its access
+		# time, so read only those on the way.
+		function follow_layers(cmd, list, link, name, path, rest, body, i, part, at, steps, hops, asked, status, cut) {
+			cmd = walk_tmp("-type l -print0 2>/dev/null")
+			do {
+				# find cannot look up a longer path.
+				while ((cmd | getline path) > 0) if (length(path) < 4096) link[path] = ""
+				status = close(cmd)
+			} while (!("/proc/self" in link) && status == 1 && ++cut < 5)
+			if (cut == 5) {
+				print 1 > ENVIRON["PARTIAL_WALK"]
+				report_cuts()
+			}
+			if (!("/proc/self" in link) || status < 0 || status > 1) failed = 1
+			delete link["/proc/self"]
+			cmd = "xargs -0 sh -c \047find \"$@\" -maxdepth 0 -type l -printf \"%p\\0%l\\0\" 2>/dev/null; [ $? -le 1 ]\047 sh < \"$LAYER_LINKS\""
+			list = ENVIRON["LAYER_LINKS"]
+			while (!failed) {
+				delete asked
+				for (name in layer_names) {
+					path = at[name]
+					rest = layer_names[name]
+					while (1) {
+						if (path in link) {
+							body = link[path]
+							if (body == "") break
+							hops[name]++
+							rest = body "/" rest
+							path = substr(body, 1, 1) == "/" ? "" : parent_dir(path)
+						}
+						# The kernel follows at most 40 links, and systemd-tmpfiles cleans no
+						# deeper than 256 levels. A longer name keeps the directory that it has
+						# reached, so names that lead in circles cost little.
+						if (rest == "" || ++steps[name] > 256 || hops[name] > 40 || length(rest) > 4096) {
+							mounted[path]++
+							delete layer_names[name]
+							break
+						}
+						i = index(rest "/", "/")
+						part = substr(rest, 1, i - 1)
+						rest = substr(rest, i + 1)
+						if (part == "..") path = parent_dir(path)
+						else if (part != "" && part != ".") path = path "/" part
+					}
+					if (name in layer_names) {
+						layer_names[name] = rest
+						at[name] = path
+						asked[path] = 1
+					}
+				}
+				if (!length(asked)) return
+				# A link that is gone by now, or cannot be read, stays forgotten.
+				for (path in asked) {
+					printf "%s%c", path, 0 > list
+					delete link[path]
+				}
+				if (close(list)) failed = 1
+				while ((cmd | getline path) > 0 && (cmd | getline body) > 0) {
+					mounted[path] = body
+					if (body != "") link[path] = body
+				}
+				if (close(cmd)) failed = 1
+			}
 		}
 		function verify_tmpdirs(batch, batch_task, queued, args, outcome, matched, i) {
 			if (!verify(batch, queued, args, "directory", outcome, matched)) return
@@ -2702,6 +2784,7 @@ in_use() {
 			for (task in mounts_error) if (!have_mounts[mounts_error[task]]) unreadable[task] = 1
 			if (expect || expect_ns || !batches || !("/proc/self" in namespace)) failed = 1
 			if (!failed) {
+				if (length(layer_names)) follow_layers()
 				if (ENVIRON["TMPCLEANER_PROTECT_TMPDIR"] == "1") tmpdirs()
 				# Try the next member if a socket table cannot be read through the first.
 				for (ns in netns) {
@@ -2732,11 +2815,7 @@ in_use() {
 			close(cmd)
 			if (!nwanted && !keep_sockets && !length(ambiguous_basename) && !length(mounted)) exit
 			holders_file = ENVIRON["HOLDERS"]
-			# A directory that is moved while find is deep in it makes find give up all of
-			# /tmp that it has not seen yet, with the same status as an unreadable directory.
-			# It then skips its second starting point too, so that one proves a full walk.
-			cmd = "find /tmp /proc/self -ignore_readdir_race -xdev -regextype posix-extended -regex \"$MOUNT_PATTERN\" -prune -o -printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\""
-			if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" " cmd
+			cmd = walk_tmp("-printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\"")
 			do {
 				while ((cmd | getline line) > 0) {
 					n = index(line, " ")
@@ -2755,8 +2834,7 @@ in_use() {
 				}
 				status = close(cmd)
 			} while (!complete && status == 1 && ++cut < 5)
-			if (cut == 5)
-				printf "%stmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile; the last one near %s\n", ENVIRON["ERR_TAG"], masked(path) > "/dev/stderr"
+			if (cut == 5) report_cuts("; the last one near " masked(path))
 			# /tmp terminates the list only when any gaps in coverage are known.
 			if (walked && (!status || (status == 1 && link_walk_denials(ENVIRON["WALK_ERRORS"]))))
 				printf "/tmp%c", 0 > link_file
