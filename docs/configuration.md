@@ -630,7 +630,7 @@ for the setting.
 | `ProtectProc=` other than `default` | Harmless alone. With a setting from the three rows above it hides other processes, and the run warns. | Silent |
 | `ProcSubset=pid` | Hides the boot ID and the uptime. A run refuses with `cannot resolve %b` if a rule contains `%b`, as rules in systemd's own `systemd-tmp.conf` do. With [`TMPCLEANER_MAX_SCAN_AGE`](#refuse-cleanup-with-a-stale-in-use-snapshot), every real run refuses. Other runs keep stale sockets. | Silent |
 | `PrivateTmp=` other than `no` | The run cleans a private `/tmp` and leaves the real one alone. | Warns |
-| `ReadOnlyPaths=` or `InaccessiblePaths=` for `/tmp`, or no `ReadWritePaths=` for `/tmp` | The run refuses because `/tmp` is read-only, or cannot reach the real `/tmp`. | Warns, but not for `InaccessiblePaths=`, nor for `ReadOnlyPaths=` while `ReadWritePaths=/tmp` is set |
+| `ReadOnlyPaths=` or `InaccessiblePaths=` for `/tmp`, or no `ReadWritePaths=` for `/tmp` | The run refuses because `/tmp` is read-only, or cannot reach the real `/tmp`. | Warns, but not for `InaccessiblePaths=` |
 | `RestrictNamespaces=` that denies `mnt`, `SystemCallFilter=` without `@mount`, `CapabilityBoundingSet=` without `CAP_SYS_ADMIN` | A run whose rules [need a private mount](#age-directories-by-access-time) refuses with `cannot preserve directory access time`. `PrivateUsers=`, `User=` and `DynamicUser=` have this effect too. | Silent |
 
 No smaller `CapabilityBoundingSet=` has been tested with the service, so leave

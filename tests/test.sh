@@ -14933,7 +14933,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 fi
 # ProtectSystem=strict or ReadOnlyPaths= covering /tmp without a covering ReadWritePaths= warns.
 st_env='TMPCLEANER_METRICS='
-for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub'; do
+for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub' '/'; do
 	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_miss")"
 	st_run
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -14945,7 +14945,7 @@ for st_rw_miss in '' '/var/lib/foo' '/tmpfoo' '/tmp/sub'; do
 	fi
 done
 st_env=''
-for st_rw_hit in '/tmp' '/tmp/' '-/tmp' '+/tmp' ':/tmp' '-+:/tmp' '"/tmp"' '/'; do
+for st_rw_hit in '/tmp' '/tmp/' '-/tmp' '+/tmp' ':/tmp' '-+:/tmp' '"/tmp"'; do
 	st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s' "$st_rw_hit")"
 	st_run
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -14993,6 +14993,37 @@ for st_ro_safe in 'ReadOnlyPaths=/tmpfoo' 'ReadOnlyPaths=/tmp/sub' "$(printf 'Re
 		fail=1
 	fi
 done
+# systemd keeps the more restrictive setting when two settings name the same path,
+# so ReadWritePaths=/tmp does not lift ReadOnlyPaths=/tmp; a longer path does.
+st_same_unit=$(printf 'ProtectSystem=strict\nRuntimeDirectory=tmpcleaner\nProtectHome=read-only')
+st_env='TMPCLEANER_METRICS='
+for st_same_case in '/tmp|/tmp' '/tmp|-/tmp' '+/tmp|/tmp' '/tmp /|/tmp' '/|/' '/tmp|/tmp|yes'; do
+	st_same_rw=${st_same_case%%|*}
+	st_same_ro=${st_same_case#*|}
+	st_same_private=no
+	case $st_same_ro in *'|'*) st_same_private=${st_same_ro#*|} st_same_ro=${st_same_ro%%|*} ;; esac
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf '%s\nReadWritePaths=%s\nReadOnlyPaths=%s\nPrivateTmp=%s' \
+		"$st_same_unit" "$st_same_rw" "$st_same_ro" "$st_same_private")" "$st_live_timer" tmpcleaner.service
+	st_run --require-ready
+	if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has 'warning: tmpcleaner.service ReadOnlyPaths= covers /tmp without ReadWritePaths= covering /tmp; cleanup cannot remove entries'; then
+		echo "FAIL: --status --require-ready must let ReadOnlyPaths= win over ReadWritePaths= for the same path ($st_same_case)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+for st_same_ro in '' '/' '/var /tmp/sub'; do
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf '%s\nReadWritePaths=/tmp\nReadOnlyPaths=%s' "$st_same_unit" "$st_same_ro")" \
+		"$st_live_timer" tmpcleaner.service
+	st_run --require-ready
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'warning: ' "$cfg/st.out"; then
+		echo "FAIL: --status --require-ready must accept the shipped sandbox with ReadOnlyPaths=$st_same_ro"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+st_env=''
 # Effective valid TMPCLEANER_METRICS collector directory blocked by ProtectSystem=,
 # ReadOnlyPaths=, or ProtectHome= warns with exit 0; ReadWritePaths= (with modifiers
 # and C-quoting), *Directory= paths, and API filesystems satisfy coverage.
@@ -15379,6 +15410,26 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# ProtectSystem=strict leaves /home, /root and /run/user to ProtectHome=.
+for st_sh_home in no read-only; do
+	for st_sh_rw in /tmp '/ /tmp'; do
+		st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ProtectSystem=strict\nReadWritePaths=%s\nProtectHome=%s' "$st_sh_rw" "$st_sh_home")"
+		for st_sh_dir in /home/alice/metrics /root/metrics /run/user/1000/metrics; do
+			st_env="TMPCLEANER_METRICS=$st_sh_dir/m.prom"
+			st_run
+			st_env=''
+			st_sh_want=0
+			[ "$st_sh_home" = no ] || st_sh_want=1
+			if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+				grep -Fq 'ProtectSystem=strict blocks' "$cfg/st.out" ||
+				[ "$(grep -Fc "ProtectHome=$st_sh_home blocks writes to metrics directory $st_sh_dir; " "$cfg/st.out")" -ne "$st_sh_want" ]; then
+				echo "FAIL: --status must leave metrics directory $st_sh_dir to ProtectHome=$st_sh_home under ProtectSystem=strict"
+				sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+				fail=1
+			fi
+		done
+	done
+done
 st_units "$cfg/st-bin/tmpcleaner" 'ProtectSystem=full'
 st_env='TMPCLEANER_METRICS=/etc/metrics/m.prom'
 st_run
@@ -15419,6 +15470,85 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# A read-only setting for the same path beats every writable entry for the metrics
+# directory. Fields: read-only setting, writable setting, metrics directory.
+for st_same_case in \
+	'ReadOnlyPaths=/var/lib/node_exporter|ReadWritePaths=/var/lib/node_exporter|/var/lib/node_exporter' \
+	'ReadOnlyPaths=/|ReadWritePaths=/|/var/lib/node_exporter' \
+	'ReadOnlyPaths=/var/lib|ReadWritePaths=/var|/var/lib/node_exporter' \
+	'ReadOnlyPaths=/run/tmpcleaner|RuntimeDirectory=tmpcleaner|/run/tmpcleaner' \
+	'ReadOnlyPaths=/var/lib/m|StateDirectory=m|/var/lib/m' \
+	'ReadOnlyPaths=/tmp|PrivateTmp=yes|/tmp/m' \
+	'ProtectSystem=strict|ReadWritePaths=/|/var/lib/node_exporter' \
+	'ProtectSystem=full|ReadWritePaths=/etc|/etc/metrics' \
+	'ProtectSystem=full|ReadWritePaths=/usr|/usr/local/metrics' \
+	'ProtectSystem=yes|ReadWritePaths=/usr|/usr/local/metrics' \
+	'ProtectSystem=yes|ReadWritePaths=/boot|/boot/metrics' \
+	'ProtectSystem=yes|ReadWritePaths=/efi|/efi/metrics' \
+	'ProtectHome=read-only|ReadWritePaths=/home|/home/alice/metrics' \
+	'ProtectHome=read-only|ReadWritePaths=/root|/root/metrics' \
+	'ProtectHome=read-only|ReadWritePaths=/run/user|/run/user/1000/metrics'; do
+	st_same_ro=${st_same_case%%|*}
+	st_same_rw=${st_same_case#*|}
+	st_same_dir=${st_same_rw#*|}
+	st_same_rw=${st_same_rw%%|*}
+	case $st_same_ro in
+		ReadOnlyPaths=*) st_same_name='ReadOnlyPaths=' ;;
+		*) st_same_name=$st_same_ro ;;
+	esac
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf '%s\n%s' "$st_same_ro" "$st_same_rw")"
+	st_env="TMPCLEANER_METRICS=$st_same_dir/m.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! grep -Fq "warning: tmpcleaner.service $st_same_name blocks writes to metrics directory $st_same_dir; " "$cfg/st.out"; then
+		echo "FAIL: --status must let $st_same_ro win over $st_same_rw for the metrics directory"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# A longer writable path wins, and so does a writable path that no setting names read-only.
+for st_same_case in \
+	'ReadOnlyPaths=/var|ReadWritePaths=/var/lib|/var/lib/node_exporter' \
+	'ReadOnlyPaths=/run|RuntimeDirectory=tmpcleaner|/run/tmpcleaner' \
+	'ProtectSystem=strict|ReadWritePaths=/ /var|/var/lib/node_exporter' \
+	'ProtectSystem=full|ReadWritePaths=/etc /etc/metrics|/etc/metrics' \
+	'ProtectSystem=strict|ReadWritePaths=/etc|/etc/metrics' \
+	'ProtectSystem=strict|ReadWritePaths=/usr|/usr/local/metrics' \
+	'ProtectSystem=strict|ReadWritePaths=/home|/home/alice/metrics' \
+	'ProtectSystem=yes|ReadWritePaths=/usr/local|/usr/local/metrics' \
+	'ProtectHome=read-only|ReadWritePaths=/home/alice|/home/alice/metrics' \
+	'ProtectHome=read-only|ReadWritePaths=/|/var/lib/node_exporter'; do
+	st_same_ro=${st_same_case%%|*}
+	st_same_rw=${st_same_case#*|}
+	st_same_dir=${st_same_rw#*|}
+	st_same_rw=${st_same_rw%%|*}
+	st_units "$cfg/st-bin/tmpcleaner" "$(printf '%s\n%s' "$st_same_ro" "$st_same_rw")"
+	st_env="TMPCLEANER_METRICS=$st_same_dir/m.prom"
+	st_run
+	st_env=''
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+		echo "FAIL: --status must let $st_same_rw lift $st_same_ro for metrics directory $st_same_dir"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
+# An equally long entry for another path is no tie: a symlink in the read-only
+# directory leads to the writable metrics directory beside it.
+mkdir -p "$cfg/st-same-a" "$cfg/st-same-b"
+ln -s ../st-same-b "$cfg/st-same-a/m"
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ReadOnlyPaths=%s\nReadWritePaths=%s' "$cfg/st-same-a" "$cfg/st-same-b")"
+st_env="TMPCLEANER_METRICS=$cfg/st-same-a/m/m.prom"
+st_run
+st_env=''
+if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+	grep -Fq 'blocks writes to metrics directory' "$cfg/st.out"; then
+	echo 'FAIL: --status must not take equally long entries for different paths as the same path'
+	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+	fail=1
+fi
+rm -rf "$cfg/st-same-a" "$cfg/st-same-b"
 for st_ph in yes read-only tmpfs; do
 	st_units "$cfg/st-bin/tmpcleaner" "ProtectHome=$st_ph"
 	for st_ph_dir in /home/alice/metrics /root/metrics /run/user/1000/metrics; do

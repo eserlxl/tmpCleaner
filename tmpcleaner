@@ -3988,12 +3988,24 @@ EOF
 					}
 					return count
 				}
+				# When two settings name the same path, systemd keeps the more restrictive
+				# one, so a writable entry that is also in read_only does not count.
+				function drop_read_only(    i) {
+					for (i = 1; i <= rw_n; i++)
+						if (rw_paths[i] in read_only) rw_paths[i] = ""
+				}
 				BEGIN {
 					ps = ENVIRON["UNIT_PROTECT_SYSTEM"]
 					ph = ENVIRON["UNIT_PROTECT_HOME"]
 					mdir_raw = ENVIRON["STATUS_MDIR"]
 					rw_n = add_abs_paths(ENVIRON["UNIT_RW_PATHS"], rw_paths)
 					ro_n = add_abs_paths(ENVIRON["UNIT_RO_PATHS"], ro_paths)
+					for (i = 1; i <= ro_n; i++) read_only[ro_paths[i]] = 1
+					if (ps == "strict") read_only["/"] = 1
+					if (ps == "full") read_only["/etc"] = 1
+					if (ps == "full" || ps == "yes") read_only["/usr"] = read_only["/boot"] = read_only["/efi"] = 1
+					if (ph == "read-only") read_only["/home"] = read_only["/root"] = read_only["/run/user"] = 1
+					drop_read_only()
 
 					tmp_rw = max_cover(rw_paths, rw_n, "/tmp")
 					tmp_ro = max_cover(ro_paths, ro_n, "/tmp")
@@ -4020,11 +4032,14 @@ EOF
 							rw_paths[++rw_n] = "/var/tmp"
 						}
 
+						drop_read_only()  # the entries added since
 						mdir_rw = mdir_cover(rw_paths, rw_n)
 						mdir_ro = mdir_cover(ro_paths, ro_n)
 						ps_ro = 0
 						if (ps == "strict") {
+							# strict leaves /home, /root and /run/user to ProtectHome=, checked below.
 							if (!path_covers("/dev", mdir) &&
+								!path_covers("/home", mdir) && !path_covers("/root", mdir) && !path_covers("/run/user", mdir) &&
 								!path_covers("/proc", mdir) && !path_covers("/sys", mdir))
 								ps_ro = 1
 						} else if (ps == "full") {
