@@ -11,6 +11,9 @@
 # enumerate matched /tmp directories). --status adds the backend, /tmp usage,
 # the distribution's /tmp age limit and the timer and service state to that check.
 set -eu
+# +dev means development after that release, not the release itself.
+# tests/check-package.sh is to compare this with CHANGELOG.md once that file exists.
+VERSION=1.4.0+dev
 failure=config
 
 has_dry_run=
@@ -37,7 +40,7 @@ done
 # --dry-run; every other mode only reports and never removes anything.
 cleanup_run=1
 case "${1:-}" in
-	-h|--help|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
+	-h|--help|-V|--version|--print-rules|--print-in-use0|--print-holders0|--print-markers0|--print-expired-markers0|--print-removable0|--suggest-exclusions|--check|--check0|--check-config|--status) cleanup_run=0 ;;
 	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;
 esac
 status_json=
@@ -276,6 +279,7 @@ in use by running processes.
 
 Options:
   -h, --help       Show this help message and exit
+  -V, --version    Print the version of this copy and exit
   --print-rules    Print generated tmpfiles rules and exit
                    Accepts trailing --exclude-prefix=PATH and
                    --exclude-from0=FILE filters
@@ -453,6 +457,10 @@ Environment variables:
   TMPCLEANER_METRICS        Absolute path of a *.prom file for the
                             node_exporter textfile collector (real runs only)
 EOF
+		exit 0
+		;;
+	-V|--version)
+		echo "tmpcleaner $VERSION"
 		exit 0
 		;;
 esac

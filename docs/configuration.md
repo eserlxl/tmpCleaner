@@ -712,8 +712,9 @@ decision as `"pressure_active":true` or `false`.
 
 If `df` fails or its output cannot be parsed in pressure mode, tmpcleaner aborts: it prints `tmpcleaner: cannot read /tmp usage` and exits 1 (2 with `--check` or `--check0`) in every
 mode that uses `/tmp` usage for pressure-age selection, and nothing is removed.
-`-h`/`--help`, `--check-config` and `--print-missing-exclusions=new|pacnew` skip
-`df`. Both `--check-config` and `--print-missing-exclusions=new|pacnew` validate
+`-h`/`--help`, `-V`/`--version`, `--check-config` and
+`--print-missing-exclusions=new|pacnew` skip `df`.
+Both `--check-config` and `--print-missing-exclusions=new|pacnew` validate
 the pressure variables. `--status` reads `/tmp` usage with `df` to report `/tmp usage: ...`,
 prints `/tmp usage: unavailable` without aborting if `df` fails or its output
 cannot be parsed, and validates both pressure variables via `--check-config`.

@@ -98,6 +98,9 @@ review-defaults-live-dash-shown	shown = masked(live)	shown = masked(live ~ /^\//
 review-defaults-live-absolute	live_file = live ~ /^\// ? live : "./" live	live_file = "./" live	FAIL: --review-defaults=new must match decoded unaged x declarations without a live drop-in directory
 export-exclusions-live-dash	live_file = live ~ /^\// ? live : "./" live	live_file = (ENVIRON["EXPORT_LIVE"] != "" || live ~ /^\//) ? live : "./" live	FAIL: --print-missing-exclusions=new must read a live file named - literally
 review-defaults-live-controls	if (line ~ /[\000\013\014\015]/) {	if (export_live != "" && line ~ /[\000\013\014\015]/) {	FAIL: --review-defaults must reject raw controls in the live file
+version-read-only	-h|--help|-V|--version|--print-rules|	-h|--help|--print-rules|	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
+version-printed	echo "tmpcleaner $VERSION"	echo "tmpcleaner"	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
+version-on-stdout	echo "tmpcleaner $VERSION"	echo "tmpcleaner $VERSION" >&2	FAIL: tmpcleaner -V must print only its name and version on stdout and exit 0
 export-exclusions-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions) cleanup_run=0 ;;	FAIL: --print-missing-exclusions=pacnew must export unique verbatim unaged x declarations without cleanup or scans
 export-exclusions-bare-read-only	--print-missing-exclusions|--print-missing-exclusions=*) cleanup_run=0 ;;	--print-missing-exclusions=*) cleanup_run=0 ;;	FAIL: --print-missing-exclusions must reject invalid selectors ()
 export-exclusions-selector	--print-missing-exclusions=new|--print-missing-exclusions=pacnew)	--print-missing-exclusions=*)	FAIL: --print-missing-exclusions must reject invalid selectors

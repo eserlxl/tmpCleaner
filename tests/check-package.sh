@@ -96,6 +96,20 @@ if [ "${1-}" = help ]; then
 	[ "$fail" -eq 0 ] && echo PASS
 	exit "$fail"
 fi
+# Both spellings print the version line and nothing else; the dot keeps a missing or extra newline visible.
+# run merges the streams, so a second start without stderr proves that the line is on stdout.
+version=$(sed -n 's/^VERSION=//p' "$here/tmpcleaner")
+[ -n "$version" ] || { echo "FAIL: tmpcleaner has no VERSION= line with a value" >&2; fail=1; }
+for want_arg in -V --version; do
+	run TMPCLEANER_SUMMARY=json TMPCLEANER_CONF="$home/missing.conf"
+	rc=$?
+	if [ "$rc" -ne 0 ] || [ "$(cat -- "$home/out" && echo .)" != "$(printf 'tmpcleaner %s\n.' "$version")" ] ||
+		[ "$(env -i PATH="${PATH:-/usr/bin:/bin}" sh "$here/tmpcleaner" "$want_arg" 2>/dev/null)" != "tmpcleaner $version" ]; then
+		echo "FAIL: tmpcleaner $want_arg must print only its name and version on stdout and exit 0 (rc $rc)" >&2
+		sed 's/^/  /' "$home/out" >&2
+		fail=1
+	fi
+done
 expect 2 'unsupported argument: --bogus' --bogus
 expect 2 'tmpcleaner: --summary-only requires --dry-run' --summary-only
 extra_arg=--summary-only
@@ -106,7 +120,7 @@ expect 2 'tmpcleaner: --summary-only requires --dry-run' --help
 extra_arg=
 expect 2 'tmpcleaner: --json requires --status' --json
 extra_arg=--json
-for mode in -h --help --dry-run --print-rules --print-in-use0 --print-holders0 \
+for mode in -h --help -V --version --dry-run --print-rules --print-in-use0 --print-holders0 \
 	--print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions \
 	--check --check0 --check-config; do
 	expect 2 'tmpcleaner: --json requires --status' "$mode"
@@ -114,7 +128,7 @@ done
 extra_arg=
 expect 2 'tmpcleaner: --require-ready requires --status' --require-ready
 extra_arg=--require-ready
-for mode in -h --help --dry-run --print-rules --print-in-use0 --print-holders0 \
+for mode in -h --help -V --version --dry-run --print-rules --print-in-use0 --print-holders0 \
 	--print-markers0 --print-expired-markers0 --print-removable0 --suggest-exclusions \
 	--check --check0 --check-config; do
 	expect 2 'tmpcleaner: --require-ready requires --status' "$mode"
