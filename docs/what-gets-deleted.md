@@ -211,7 +211,8 @@ limit of a socket name, and the table does not tell which directory that was.
   has unmounted, so both stay while a process of that namespace lives. A
   directory below `/tmp` that another namespace uses as its whole `/tmp`, such
   as the one of a running service with `PrivateTmp=` or of a login session, is
-  kept entirely.
+  kept entirely. If a second mount of the same directory covers `/tmp`, as after
+  `mount --bind /tmp /tmp`, every entry with a mount below the covered one stays.
 - Overlay layers and mounted image files are found by the path that the kernel
   shows. The path of a layer can lead through symbolic links, as container
   engines name image layers. The links in `/tmp` on the way are kept too. Layers

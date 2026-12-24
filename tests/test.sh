@@ -2505,6 +2505,7 @@ cat > "$cfg/atime-bin/unshare" <<'SHIM'
 exit 1
 SHIM
 chmod +x "$cfg/atime-bin/unshare"
+# The mount that holds /tmp. A mount line that a test adds below /tmp names it as its parent.
 atime_mnt_id=$(LC_ALL=C gawk '$1 == "mnt_id:" { print $2; exit }' /proc/self/fdinfo/0 < /tmp)
 if [ -z "$atime_mnt_id" ]; then
 	echo 'FAIL: cannot read /tmp mount ID from /proc/self/fdinfo/0'
@@ -8212,7 +8213,7 @@ touch -h -d '13 hours ago' "$check_root/job-link" "$check_root/job-dangling" "$c
 		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
 		$1 == id { print; exit }
 	' /proc/self/mountinfo < /tmp
-	printf '999999 1 0:1 /source %s/mnt rw - tmpfs tmpfs rw\n' "$check_root"
+	printf '999999 %s 0:1 /source %s/mnt rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$check_root"
 } > "$cfg/check-roots.mounts"
 check_boot_id=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
 printf 'X /tmp/systemd-private-%%b-*/tmp\n' > "$cfg/check-roots.cat"
@@ -9083,7 +9084,7 @@ exec sleep infinity < "$dir/reasons-hold/held" & reasons_pid=$!
 pids="$pids $reasons_pid"
 wait_until 'timed out waiting for the reasons-hold fd holder' [ "/proc/$reasons_pid/fd/0" -ef "$dir/reasons-hold/held" ]
 cat /proc/self/mountinfo > "$cfg/reasons.mountinfo"
-printf '999998 1 0:998 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/reasons-mount-parent/sub" >> "$cfg/reasons.mountinfo"
+printf '999998 %s 0:998 / %s rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" "$dir/reasons-mount-parent/sub" >> "$cfg/reasons.mountinfo"
 printf '%s\0%s\0%s\0' "$dir/reasons-from0.txt" "$dir/reasons-both.txt" "$dir/reasons-both-ancestor/f" > "$cfg/reasons.from0"
 set -- "--exclude-prefix=$dir/reasons-prefix.txt" "--exclude-prefix=$dir/reasons-both.txt" \
 	"--exclude-prefix=$dir/reasons-both-ancestor" "--exclude-from0=$cfg/reasons.from0"
@@ -9340,12 +9341,12 @@ done
 rm -f "$cfg/early.d/early.conf" "$cfg/early.out" "$cfg/early.err"
 rmdir "$cfg/early.d"
 cat /proc/self/mountinfo > "$cfg/check-mountinfo"
-printf '999999 1 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/fake-mnt" >> "$cfg/check-mountinfo"
+printf '999999 %s 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" "$dir/fake-mnt" >> "$cfg/check-mountinfo"
 mkdir "$dir/check-desc-dir"
 touch "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir/zzz_fresh"
 old "$dir/check-desc-dir/aaa_old" "$dir/check-desc-dir"
 cat /proc/self/mountinfo > "$cfg/check-mountinfo-sub"
-printf '999999 1 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$dir/check-desc-dir/zzz_fresh" >> "$cfg/check-mountinfo-sub"
+printf '999999 %s 0:999 / %s rw,relatime - tmpfs tmpfs rw\n' "$atime_mnt_id" "$dir/check-desc-dir/zzz_fresh" >> "$cfg/check-mountinfo-sub"
 printf '%s' "$dir/fake-mnt" > "$cfg/check-mounts-trunc"
 printf '%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 > "$cfg/check-entries-trunc"
 printf '%s\0%s\0%s\0%s\0%s\0%s' "$dir/old.txt" "$dir/old.txt" 0 "$dir/new.txt" "$dir/new.txt" 0 > "$cfg/check0-entries-trunc"
@@ -18601,10 +18602,10 @@ old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_si
 chmod 111 "$nested_sim/submount/priv"
 chmod 000 "$nested_sim/submount/locked"
 printf 'd %s - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
-gawk -v p="$nested_sim/submount" 'NR == 1 { print; print "998 1 0:98 / " p " rw - tmpfs tmpfs rw"; print "997 998 0:97 / " p "/priv/deep rw - tmpfs tmpfs rw"; next } { print }' \
+gawk -v p="$nested_sim/submount" -v tmp="$atime_mnt_id" 'NR == 1 { print; print "998 " tmp " 0:98 / " p " rw - tmpfs tmpfs rw"; print "997 998 0:97 / " p "/priv/deep rw - tmpfs tmpfs rw"; next } { print }' \
 	/proc/self/mountinfo > "$cfg/mount.nested"
 touch "$nested_tree/.tmpcleaner-keep"
-printf '999 1 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$nested_tree" >> "$cfg/mount.nested"
+printf '999 %s 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$nested_tree" >> "$cfg/mount.nested"
 status=0
 check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/nested-check.conf \
 	sh "$here/tmpcleaner" --check "$nested_sim/plain" 2> "$cfg/nested.err") || status=$?
@@ -18791,7 +18792,7 @@ if ! MOUNTINFO_SHIM_FILE=$cfg/mount.rawout TMPCLEANER_CONF=$cfg/mount.raw.conf \
 	fail=1
 fi
 cp -- "$cfg/mount.rawout" "$cfg/mount.rawnest"
-printf '995 1 0:95 / %s rw - tmpfs raw\001tmpfs rw\n' "$raw_mnt" >> "$cfg/mount.rawnest"
+printf '995 %s 0:95 / %s rw - tmpfs raw\001tmpfs rw\n' "$atime_mnt_id" "$raw_mnt" >> "$cfg/mount.rawnest"
 status=0
 check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.rawnest TMPCLEANER_CONF=$cfg/mount.raw.conf \
 	sh "$here/tmpcleaner" --check "$raw_mnt/file" 2> "$cfg/mount.err") || status=$?
@@ -24236,11 +24237,47 @@ export PATH=/work/bin:$2 TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_REQU
 cd /work
 printf 'd /tmp - - - mM:12h\n' > conf
 bad=0
+if [ "$layout" = covered ]; then
+	# The mount table keeps the mount points below a /tmp that another mount covers. In the
+	# visible /tmp these names are ordinary directories, also on the same filesystem.
+	mount -t tmpfs tmpfs /tmp && mkdir /tmp/bind /tmp/disk && mount --bind /tmp/bind /tmp/bind && mount -t tmpfs tmpfs /tmp/disk || exit 1
+	for cover in bind tmpfs; do
+		idle='idle bind/old disk/old'
+		case "$cover" in
+			# The covered mounts sit on entries of this /tmp too, so these stay whole.
+			bind) mount --bind /tmp /tmp && idle=idle ;;
+			tmpfs) mount -t tmpfs tmpfs /tmp && mkdir /tmp/bind /tmp/disk ;;
+		esac || exit 1
+		mkdir /tmp/bind/marked /tmp/disk/marked
+		for name in bind disk; do
+			echo x | tee /tmp/idle "/tmp/$name/held" "/tmp/$name/old" "/tmp/$name/marked/old" "/tmp/$name/marked/.tmpcleaner-keep" > /dev/null
+		done
+		find /tmp -mindepth 1 ! -name .tmpcleaner-keep -exec touch -d '2 days ago' {} +
+		sleep infinity < /tmp/bind/held 3< /tmp/disk/held & holder=$!
+		tries=0
+		until [ "/proc/$holder/fd/3" -ef /tmp/disk/held ]; do
+			tries=$((tries + 1))
+			[ "$tries" -lt 1000 ] || { echo 'FAIL: timed out waiting for the holder of files in a covering /tmp'; exit 1; }
+			sleep 0.01
+		done
+		rc=0
+		timeout 60 sh tmpcleaner > out 2> err || rc=$?
+		kill "$holder"
+		[ "$rc" = 0 ] || { echo "FAIL: cleanup must succeed in a /tmp that covers another one ($cover, exit $rc)"; sed 's/^/  /' err; bad=1; }
+		for path in bind/held disk/held bind/marked/old disk/marked/old; do
+			[ -e "/tmp/$path" ] || { echo "FAIL: a mount point of a covered /tmp must not cost the visible one its protection ($cover: $path)"; bad=1; }
+		done
+		for path in $idle; do
+			[ ! -e "/tmp/$path" ] || { echo "FAIL: cleanup must remove an idle file in a /tmp that covers another one ($cover: $path)"; bad=1; }
+		done
+	done
+	exit "$bad"
+fi
 mkdir other && mount -t tmpfs tmpfs other && mount -t tmpfs tmpfs /tmp || exit 1
 odd=$(printf '/tmp/odd [a]*\nname')
 long=/tmp/user
 for i in $(seq 15); do long=$long/$(printf '%0240d' 0); done
-mkdir -p /tmp/source /tmp/alias /tmp/disk "$odd" /tmp/marked /tmp/near /tmp/stale /tmp/a/b/c /tmp/a/b/d "$long" other/moved
+mkdir -p /tmp/source /tmp/alias /tmp/twice /tmp/disk "$odd" /tmp/marked /tmp/near /tmp/stale /tmp/a/b/c /tmp/a/b/d "$long" other/moved
 echo x | tee other/file other/active other/expired /tmp/file /tmp/near/.tmpcleaner-keep /tmp/stale/.tmpcleaner-keep \
 	/tmp/a/b/c/.tmpcleaner-keep /tmp/a/b/d/.tmpcleaner-keep /tmp/marked/.tmpcleaner-keep /tmp/marked/old /tmp/near/old /tmp/a/b/c/old \
 	/tmp/held /tmp/idle /tmp/source/held /tmp/source/old > /dev/null
@@ -24250,6 +24287,8 @@ touch other/active /tmp/marked/.tmpcleaner-keep
 mount --bind /tmp/source other/moved
 mount -t tmpfs tmpfs /tmp/alias
 mount --move other/moved /tmp/alias
+mount -t tmpfs tmpfs /tmp/twice
+mount --bind /tmp/source /tmp/twice
 mount --bind other/file /tmp/file
 mount --bind other/active /tmp/near/.tmpcleaner-keep
 mount --bind other/active /tmp/a/b/c/.tmpcleaner-keep
@@ -24302,9 +24341,9 @@ done
 exit "$bad"
 MANY_MOUNTS
 mkdir "$cfg/mount-sources"
-for layout in mount directory overlay chroot tmpfs subvolume many; do
+for layout in mount directory overlay chroot tmpfs subvolume many covered; do
 	cases=$cfg/other-devices.sh
-	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; many) cases=$cfg/many-mounts.sh ;; esac
+	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; many|covered) cases=$cfg/many-mounts.sh ;; esac
 	status=0
 	unshare -rm true 2>/dev/null || status=77
 	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
@@ -25048,7 +25087,7 @@ rm -rf "$expiry_root/crossing" "$cfg/marker-walks.log" "$cfg/marker-crossing.pro
 mkdir "$expiry_root/mounted"
 touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
 cat /proc/self/mountinfo > "$cfg/mount.expiry"
-printf '999 1 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry"
+printf '999 %s 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$expiry_root" >> "$cfg/mount.expiry"
 status=0
 env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
@@ -25063,7 +25102,7 @@ touch -m -d '2 hours ago' "$expiry_root/mounted-dir/.tmpcleaner-keep"
 cp "$cfg/mount.expiry" "$cfg/mount.expiry.export"
 tmp_device=$(gawk 'BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 } $1 == id { print $3 }' \
 	/proc/self/mountinfo < /tmp) # find -xdev enters the directory, which is no real mount, if the line names another device
-printf '998 1 %s /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "${tmp_device:-0:97}" "$expiry_root" >> "$cfg/mount.expiry.export"
+printf '998 %s %s /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "${tmp_device:-0:97}" "$expiry_root" >> "$cfg/mount.expiry.export"
 status=0
 env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?

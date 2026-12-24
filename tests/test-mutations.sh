@@ -74,10 +74,13 @@ mount-point-chroot-listed	 && !(fields[2] in seen)) shown	) shown	FAIL: a mount 
 mount-point-chroot-escape	gsub(/\\/, "\\134", path)	0	FAIL: a mount that only a process in a chroot sees must outlive cleanup (mount, exit 0: /tmp/a\040jail, in)
 mount-image-file	if (index(fields[n - 1], "/tmp/") == 1) keep	if (0) keep	FAIL: cleanup must keep a mounted image file (mount)
 mount-image-line-precheck	 && !index(line, " /tmp/")	 && 1	FAIL: cleanup must keep a mounted image file (mount)
-walk-pattern-other-filesystems	if (device == "" || index(devices[point], " " device " ")) printf	if (1) printf	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (many mounts
-walk-pattern-tmp-filesystem	device == "" || index(devices[point], " " device " ")	device == ""	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
-walk-pattern-without-mount-line	device == "" || index(devices[point]	index(devices[point]	FAIL: the inode walk must prune a same-device mount and retain its literal sibling
-walk-pattern-covered-mount	devices[point] = devices[point] " " mount[3]	devices[point] = " " mount[3]	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
+walk-pattern-other-filesystems	device[below[i]] == device[id]	1	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (many mounts
+walk-pattern-tmp-filesystem	device[below[i]] == device[id]	0	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
+walk-pattern-without-mount-line	(!(id in parent) || device	(device	FAIL: the inode walk must prune a same-device mount and retain its literal sibling
+walk-pattern-covered-mount	 && !named[point]++)	 && listed[point] == 1)	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
+covered-tmp-mounts	if ((id in parent) && m != id) continue	if (0) continue	FAIL: a mount point of a covered /tmp must not cost the visible one its protection (bind: bind/held)
+covered-tmp-without-mount-line	if ((id in parent) && m != id) continue	if (m != id) continue	FAIL: the inode walk must prune a same-device mount and retain its literal sibling
+covered-tmp-parents	(m in parent) && parent[m] != m) m = parent[m]	0) m = parent[m]	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
 walk-pattern-in-use	MOUNT_PATTERN=$walk_re	MOUNT_PATTERN=$mount_re	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (many mounts
 walk-pattern-markers	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$walk_re"	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re"	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (many mounts
 walk-pattern-deep-markers	-maxdepth "$warn_depth" -regextype posix-extended -regex "$walk_re"	-maxdepth "$warn_depth" -regextype posix-extended -regex "$mount_re"	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (many mounts

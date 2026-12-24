@@ -1859,9 +1859,10 @@ fi
 [ "${1:-}" = --status ] || [ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
 
 # List the mount points below /tmp in nested-mounts, and those of them that show the
-# filesystem of /tmp in tmp-mounts. Compare devices only within the mount table: on
-# Btrfs and overlay stat reports other numbers. Without a line for the mount that
-# holds /tmp, as in a chroot, tmp-mounts gets every mount point.
+# filesystem of /tmp in tmp-mounts. A mount over /tmp hides the mount points below the
+# covered one: the same names are ordinary directories in the visible /tmp. Compare devices
+# only within the mount table: on Btrfs and overlay stat reports other numbers. Without a
+# line for the mount that holds /tmp, as in a chroot, both lists get every mount point.
 read_mounts() {
 	TMP_MOUNTS=$scratch/tmp-mounts ERR_TAG=$err_tag LC_ALL=C gawk '
 		function refuse(reason) {
@@ -1888,17 +1889,19 @@ read_mounts() {
 				if (index(encoded, "\\")) refuse("invalid mountinfo path")
 				gsub(/\\040/, " ", point); gsub(/\\011/, "\t", point); gsub(/\\012/, "\n", point)
 				gsub(/\\134/, "\\", point)
-				if (mount[1] == id) device = mount[3]
-				if (index(point, "/tmp/") == 1) {
-					if (!(point in devices)) printf "%s%c", point, 0
-					devices[point] = devices[point] " " mount[3] " "
-				}
+				parent[mount[1]] = mount[2]; device[mount[1]] = mount[3]
+				if (index(point, "/tmp/") == 1) { below[++n] = mount[1]; points[n] = point }
 				records++
 			}
 			tmp_mounts = ENVIRON["TMP_MOUNTS"]
 			printf "" > tmp_mounts
-			for (point in devices)
-				if (device == "" || index(devices[point], " " device " ")) printf "%s%c", point, 0 > tmp_mounts
+			for (i = 1; i <= n; i++) {
+				m = below[i]; point = points[i]
+				while (m != id && (m in parent) && parent[m] != m) m = parent[m]
+				if ((id in parent) && m != id) continue
+				if (!listed[point]++) printf "%s%c", point, 0
+				if ((!(id in parent) || device[below[i]] == device[id]) && !named[point]++) printf "%s%c", point, 0 > tmp_mounts
+			}
 			if (fflush() != 0) exit 1  # The close() below would drop a write error.
 			if (got < 0 || !records || close("/proc/self/mountinfo") != 0) refuse("cannot read mountinfo")
 		}' > "$scratch/nested-mounts"
