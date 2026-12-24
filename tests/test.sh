@@ -7981,19 +7981,26 @@ fi
 rm -f "$private_tmp_top" "$check_root/svc-1/tmp"
 private_tmp_top=
 # The shipped rules keep the files in the private /tmp of a service without a
-# process. Without them the X rule of systemd ages that directory. Both runs clean
-# all of /tmp, so they need one of their own.
+# process. Without them the X rule of systemd ages that directory. They also keep
+# the link beside the socket of a Chromium-based program. Both runs clean all of
+# /tmp, so they need one of their own.
 status=0
 unshare -rm sh -c '
 	exec 3< "$1" 4< "$2" && mount -t tmpfs -o mode=1777 tmpfs /tmp 2>/dev/null && mkdir /tmp/work || exit 97
 	cat <&3 > /tmp/work/program && cat <&4 > /tmp/work/shipped && : > /tmp/work/.tmpcleaner-keep || exit 1
-	grep -v "^x /tmp/systemd-private-[*]/tmp/" /tmp/work/shipped > /tmp/work/bare
+	grep -v -e "^x /tmp/systemd-private-[*]/tmp/" -e "/SingletonCookie$" /tmp/work/shipped > /tmp/work/bare
 	dir=/tmp/systemd-private-$(tr -d - < /proc/sys/kernel/random/boot_id)-job.service-AbCdEf/tmp
 	export TMPDIR=/tmp/work TMPCLEANER_AGE=0
 	mkdir -p "$dir" || exit 1
 	for conf in bare shipped; do
+		mkdir /tmp/org.chromium.Chromium.AbCdEf /tmp/.org.chromium.Chromium.AbCdEf || exit 1
+		ln -s 1234 /tmp/org.chromium.Chromium.AbCdEf/SingletonCookie
+		ln -s 1234 /tmp/.org.chromium.Chromium.AbCdEf/SingletonCookie
 		touch "$dir/state" "$dir/.state" /tmp/old
 		TMPCLEANER_CONF=/tmp/work/$conf sh /tmp/work/program && [ ! -e /tmp/old ] || exit 1
+		links=$(find /tmp -name SingletonCookie | wc -l)
+		echo "$conf: $links links"
+		case "$conf $links" in "bare 0"|"shipped 2") ;; *) exit 3 ;; esac
 		left=$(LC_ALL=C ls -A "$dir" | tr "\n" " ")
 		echo "$conf: $left"
 		case "$conf $left" in
@@ -8008,6 +8015,10 @@ case "$status" in
 	0) ;;
 	97) echo 'SKIP: old files in the private /tmp of a service (unshare -rm or a tmpfs in it is refused)' ;;
 	98) echo 'SKIP: old files in the private /tmp of a service (the rules of this host do not age them)' ;;
+	3)
+		cat "$cfg/private-tmp.out"
+		echo 'FAIL: the shipped configuration must keep the link beside the socket of a Chromium-based program'
+		fail=1 ;;
 	*)
 		cat "$cfg/private-tmp.out"
 		echo "FAIL: the shipped configuration must keep old files in the private /tmp of a service (exit $status)"
