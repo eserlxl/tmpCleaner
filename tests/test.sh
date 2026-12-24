@@ -11786,22 +11786,26 @@ fi
 # The literal prefix selects a final glob and a glob that needs narrowing.
 # Both walks need their generated child exclusions and every configured x,
 # selected or not: x "$job/old" lies outside the prefix yet still keeps old.
+# So does the d rule for own, but not the boot-only one.
 prefix_root=$(mktemp -d "$dir/prefix-glob.XXXXXX")
 mkdir "$prefix_root/other"
 for suffix in '' /cache; do
 	job=$prefix_root/job-one$suffix
-	mkdir -p "$job"
-	old "$job/held" "$job/keep" "$job/configured" "$job/old" "$job/aged" "$job/stale" "$prefix_root/other/old"
+	mkdir -p "$job/own" "$job/boot"
+	old "$job/held" "$job/keep" "$job/configured" "$job/old" "$job/aged" "$job/stale" \
+		"$job/own/old" "$job/boot/old" "$prefix_root/other/old"
 	{
 		printf 'X "%s/job-*%s" - - - mM:1h\n' "$prefix_root" "$suffix"
 		printf 'x "%s/j\\x6fb-*%s/configured"\nx "%s/old"\n' "$prefix_root" "$suffix" "$job"
 		printf 'x "%s/aged" - - - mM:10d\n' "$job"
+		printf 'd "%s/own" - - - mM:10d\nd! "%s/boot" - - - mM:10d\n' "$job" "$job"
 		printf 'd "%s/other" - - - mM:1h\n' "$prefix_root"
 	} > "$cfg/prefix-glob.conf"
 	if ! TMPCLEANER_CONF=$cfg/prefix-glob.conf sh "$here/tmpcleaner" \
 		"--prefix=$prefix_root/job-*" "--exclude-prefix=$job/keep" 3< "$job/held" ||
 		[ ! -f "$job/held" ] || [ ! -f "$job/keep" ] || [ ! -f "$job/configured" ] ||
-		[ ! -f "$job/old" ] || [ ! -f "$job/aged" ] || [ -e "$job/stale" ] || [ ! -f "$prefix_root/other/old" ]; then
+		[ ! -f "$job/old" ] || [ ! -f "$job/aged" ] || [ ! -f "$job/own/old" ] ||
+		[ -e "$job/stale" ] || [ -e "$job/boot/old" ] || [ ! -f "$prefix_root/other/old" ]; then
 		echo "FAIL: --prefix selecting X job-*$suffix must keep its protected children and clean only the eligible sibling"
 		fail=1
 	fi

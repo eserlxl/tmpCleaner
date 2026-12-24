@@ -169,6 +169,8 @@ marker-depth-warn-walk	warn_depth=$((marker_depth + 2))	warn_depth=6	FAIL: TMPCL
 age-overflow-refusal	exit !finite_timespan(span)	exit (!finite_timespan(span) && (span !~ /us$/ || span + 0 != 9e18))	FAIL: overflowing duration TMPCLEANER_AGE=9000000000000000000us should be rejected
 prefix-unselected-x-glob	if (!selected) { emit(type " " raw_field); next }	if (!selected) next	FAIL: --prefix selecting a deeper cleanup rule must keep configured x exclusions in real mode
 prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0) emit(type " " raw_field)	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
+prefix-unselected-own-rule	else if (action !~ /!/) emit("x "	else if (0) emit("x "	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
+prefix-unselected-boot-only	else if (action !~ /!/) emit("x "	else emit("x "	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
 tmpfiles-version-255	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 255 ]; then	if [ -n "$with_sources" ] && [ "$tmpfiles_version" -lt 254 ]; then	FAIL: with-sources-254 on systemd 254 must name the version it needs before the in-use scan
 check-config-every-rule	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/config-probe"	cat -- "$scratch/excl" > "$scratch/config-probe"	FAIL: --check-config must reject an invalid rule and name it

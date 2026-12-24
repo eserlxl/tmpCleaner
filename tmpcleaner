@@ -3655,6 +3655,8 @@ filter_rules() {
 			if (!selected) {
 				# Keep an unselected exclusion without its age, so it starts no cleanup walk.
 				if (type ~ /^[xX]$/) emit(type " " raw_field)
+				# A wildcard prefix can select the X rule above a path that has a rule of its own (see below).
+				else if (action !~ /!/) emit("x " quoted_target(lexical, "cleanup rule path"))
 				next
 			}
 			# First d/D/v/q/Q wins per path: 2 = aged, 1 = quoted/escaped non-dash, 0 = unaged
