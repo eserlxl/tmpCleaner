@@ -6,7 +6,7 @@ What `tests/qualify-container.sh` proves, how to run and read it, its cost, and 
 
 The mandatory unit suite (`tests/test.sh`) runs `tmpcleaner` directly under `PATH` shims with a retargeted scratch directory. Most cases strip birth and status-change letters so the fixtures can be backdated. The extracted-entry case strips only directory birth time (`B`) to test whether ctime keeps an empty directory whose mtime was backdated.
 
-`tests/qualify-container.sh` boots a disposable Arch Linux container with `/usr/lib/systemd/systemd` as PID 1 and verifies five checks end to end:
+`tests/qualify-container.sh` boots a disposable Arch Linux container with `/usr/lib/systemd/systemd` as PID 1, then a Debian one with an older systemd, older tools and `dash` as `sh`. In each it verifies five checks end to end:
 
 1. **`make install`**: Installs `/usr/local/bin/tmpcleaner`, `/etc/systemd/system/tmpcleaner.service`, `/etc/systemd/system/tmpcleaner.timer`, `/etc/tmpcleaner/tmpcleaner.conf`, `/etc/tmpcleaner/tmpcleaner.conf.default`, `/etc/tmpcleaner/tmpcleaner.conf.d`, `/usr/local/share/man/man8/tmpcleaner.8` and the user guides in `/usr/local/share/doc/tmpcleaner` with default Makefile variables, reloads `systemd`, and leaves `tmpcleaner.timer` disabled and inactive. It then runs `/usr/local/bin/tmpcleaner --status` against live `systemd` and verifies exit `0` (with no `warning:`, `systemd:`, or `tmpcleaner:` diagnostics), `config: /etc/tmpcleaner/tmpcleaner.conf: valid`, `timer: tmpcleaner.timer disabled, inactive (dead); start it with: systemctl enable --now tmpcleaner.timer`, `timer last trigger: never`, `timer next run: not scheduled`, `service: tmpcleaner.service from /etc/systemd/system/tmpcleaner.service`, `service command: /usr/local/bin/tmpcleaner`, `rehearsal: off`, and `last run: none recorded`. With the timer disabled, `/usr/local/bin/tmpcleaner --status --require-ready` exits `1`.
 2. **`tmpcleaner --dry-run`**: Runs the installed `/usr/local/bin/tmpcleaner --dry-run` against `/tmp` and exits `0`.
@@ -23,12 +23,14 @@ The mandatory unit suite (`tests/test.sh`) runs `tmpcleaner` directly under `PAT
 From the repository root on a host with Docker access:
 
 ```sh
-sh tests/qualify-container.sh
+sh tests/qualify-container.sh          # both containers
+sh tests/qualify-container.sh debian   # one of them: arch or debian
 ```
 
-The script prints one `PASS <check>` or `FAIL <check>: <detail>` line per check and exits `0` only when all five checks pass:
+Under the name of the container the script prints one `PASS <check>` or `FAIL <check>: <detail>` line per check. It exits `0` only when all five checks pass in both; Debian does not run after a failure on Arch Linux:
 
 ```text
+== arch
 PASS make install
 PASS tmpcleaner --dry-run
 PASS tmpcleaner.service run
@@ -42,12 +44,13 @@ The checkout is bind-mounted read-only at `/src` and copied to `/build` inside t
 
 ## Cost and gate policy
 
-- **First run**: Builds `tmpcleaner-qualify:latest` from `archlinux:latest` (installing `make` via `docker build --network host` with a Dockerfile on stdin) if the image is not already cached. The build needs network access. The checks then take as long as in a cached run.
-- **Cached runs**: Reuses `tmpcleaner-qualify:latest` and runs offline (`--network none`) in roughly 30 seconds plus the container boot. Check 3 alone waits 23 seconds: 3 seconds to age the fixtures and 20 seconds for the sleeping service run. To refresh the base image after an Arch update, remove it with `docker rmi tmpcleaner-qualify:latest` and re-run the script.
+- **First run**: Builds `tmpcleaner-qualify:latest` from `archlinux:latest` and `tmpcleaner-qualify-debian:latest` from `debian:stable` (`docker build --network host` with a Dockerfile on stdin) if the images are not already cached. The build needs network access. The checks then take as long as in a cached run.
+- **Cached runs**: Reuses the images and runs offline (`--network none`) in roughly 30 seconds plus the container boot for each. Check 3 alone waits 23 seconds: 3 seconds to age the fixtures and 20 seconds for the sleeping service run. To refresh a base image after an update of its distribution, remove it with `docker rmi tmpcleaner-qualify:latest` (or `tmpcleaner-qualify-debian:latest`) and re-run the script.
 - **Optional**: Container qualification is optional and outside the mandatory gate before every push or release (`sh tests/test.sh && make lint`) and the packaging checks before a release only (`aurgen test` and `aurgen --build-only local`). Run container qualification when changing `tmpcleaner.service`, `tmpcleaner.timer`, `Makefile` install/uninstall rules, or journal/metrics integration.
 
 ## Container limits
 
+- **Access times on Debian**: Its `/tmp` is mounted `nodiratime`. Before systemd 262 a run otherwise needs a mount namespace of its own to keep directory access times (see [Age directories by access time](configuration.md#age-directories-by-access-time)), and Docker's default rights refuse one. That namespace is therefore not covered here.
 - **Shared host kernel and clock**: The container shares the host kernel, `/proc` uptime, and system clock; kernel-specific behavior and real 12-hour wall-clock elapse are not isolated from the host.
 - **No network (`--network none`)**: The running container has no network interfaces; image builds use `docker build --network host` so qualification does not depend on Docker bridge networking.
 - **Degraded `systemd` state (`systemd-resolved` failing is expected)**: In an unprivileged `--network none` container (`/usr/lib/systemd/systemd` with `--cgroupns=private --security-opt writable-cgroups=true`), `systemd-resolved.service` fails during boot and `systemctl is-system-running` reports `degraded`. The qualification script accepts `running` or `degraded` once boot settles.

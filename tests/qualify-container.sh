@@ -1,11 +1,31 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Qualify the installed tmpCleaner service, timer, --status output, journal output,
-# metrics and source install/uninstall/reinstall lifecycle in a disposable systemd container.
+# metrics and source install/uninstall/reinstall lifecycle in disposable systemd containers:
+# Arch Linux, then Debian with an older systemd and dash as sh. An argument selects one of them.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-image=tmpcleaner-qualify:latest
+case ${1-} in
+'')
+	sh "$0" arch && sh "$0" debian
+	exit
+	;;
+arch)
+	image=tmpcleaner-qualify:latest
+	tmp_options=mode=1777
+	;;
+debian)
+	image=tmpcleaner-qualify-debian:latest
+	# Before systemd 262 a run needs a mount namespace to keep directory access times, which
+	# Docker's default rights refuse. It needs none on a /tmp that does not update them.
+	tmp_options=mode=1777,nodiratime
+	;;
+*)
+	echo "usage: $0 [arch|debian]" >&2
+	exit 2
+	;;
+esac
 cid=
 
 cleanup() {
@@ -22,13 +42,25 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
-	docker build --network host -t "$image" - <<'EOF'
+	case $1 in
+	arch)
+		docker build --network host -t "$image" - <<'EOF'
 FROM archlinux:latest
 RUN pacman -Syu --noconfirm --needed make
 EOF
+		;;
+	debian)
+		docker build --network host -t "$image" - <<'EOF'
+FROM debian:stable
+RUN apt-get update && apt-get install -y --no-install-recommends gawk make mount systemd
+EOF
+		;;
+	esac
 fi
+echo "== $1"
 
-# ramfs lets the installed selector run on a filesystem without birth time.
+# ramfs lets the installed selector run on a filesystem without birth time. The inner quotes keep
+# a comma inside one volume option.
 cid=$(docker run -d \
 	--network none \
 	--cgroupns=private \
@@ -36,7 +68,7 @@ cid=$(docker run -d \
 	-e container=docker \
 	--tmpfs /run \
 	--tmpfs /run/lock \
-	--mount type=volume,dst=/tmp,volume-driver=local,volume-opt=type=ramfs,volume-opt=device=ramfs,volume-opt=o=mode=1777,volume-nocopy \
+	--mount "type=volume,dst=/tmp,volume-driver=local,volume-opt=type=ramfs,volume-opt=device=ramfs,\"volume-opt=o=$tmp_options\",volume-nocopy" \
 	-v "$here:/src:ro" \
 	"$image" /usr/lib/systemd/systemd)
 
