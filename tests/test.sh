@@ -1990,6 +1990,8 @@ for tmpdir_value in "$tmpdir_root/job" "$tmpdir_root/job/." "$tmpdir_root/job/..
 	fi
 done
 # Lexical scope must reject /tmp root and /tmp escape paths before stat() or symlink resolution.
+# The scan can look up sockets of unrelated processes through this holder too, so the check names each path
+# that the candidate could turn into: as written, without its dots, and with the symlink followed.
 mkdir -p "$tmpdir_root/job/sub"
 tmpdir_link=$dir-tmpdir-link
 ln -s "$tmpdir_root/job/sub" "$tmpdir_link"
@@ -1999,6 +2001,7 @@ for tmpdir_value in /tmp/. "$tmpdir_link/.." /tmp/../etc/sub; do
 	(cd / && TMPDIR=$tmpdir_value exec sleep infinity) </dev/null >/dev/null 2>&1 &
 	tmpdir_pid=$!
 	pids="$pids $tmpdir_pid"
+	tmpdir_view=/proc/$tmpdir_pid/task/$tmpdir_pid/root
 	wait_until 'timed out waiting for lexical-scope TMPDIR holder' env TMPDIR_TEST_VALUE="$tmpdir_value" LC_ALL=C gawk '
 		BEGIN { RS = "\0" }
 		$0 == "TMPDIR=" ENVIRON["TMPDIR_TEST_VALUE"] { found = 1 }
@@ -2010,7 +2013,8 @@ for tmpdir_value in /tmp/. "$tmpdir_link/.." /tmp/../etc/sub; do
 		LC_ALL=C grep -Fzxq -e /tmp -e "$tmpdir_root/job" "$cfg/tmpdir.inuse-protected" ||
 		! TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_CONF=$cfg/tmpdir.conf sh "$here/tmpcleaner" ||
 		[ -e "$tmpdir_root/job/f" ] ||
-		{ [ -s "$cfg/tmpdir.stat" ] && LC_ALL=C grep -Fzq "/proc/$tmpdir_pid/" "$cfg/tmpdir.stat"; }; then
+		{ [ -s "$cfg/tmpdir.stat" ] && LC_ALL=C grep -Fzxq -e "$tmpdir_view$tmpdir_value" -e "$tmpdir_view/tmp" \
+			-e "$tmpdir_view/etc/sub" -e "$tmpdir_view$tmpdir_root/job" "$cfg/tmpdir.stat"; }; then
 		echo 'FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates'
 		fail=1
 	fi
