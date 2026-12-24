@@ -503,6 +503,8 @@ stat-error-ctrl-escapes	} else if ((idx = index("abfnrtv\\\"\047", esc))) {	} el
 stat-error-quote-escapes	} else if ((idx = index("abfnrtv\\\"\047", esc))) {	} else if ((idx = index("abfnrtv", esc))) {	FAIL: strict cleanup must parse ANSI-C literals, quote/backslash escapes, and prefixed stat diagnostics
 stat-error-colon-space	if (path == "" || substr(line, i, 2) != ": ") return 0	if (path == "" || substr(line, i, 1) != ":") return 0	FAIL: malformed or unexpected verify() diagnostic must fail closed (no-colon-space)
 stat-error-empty-reason	return out["reason"] != ""	return 1	FAIL: malformed or unexpected verify() diagnostic must fail closed (empty-reason)
+stat-error-truncated	if (RT != "\n" || !parse_stat_error(line, parsed)) {	if (!parse_stat_error(line, parsed)) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (truncated)
+stat-error-unexpected	if (!(path in expected) || seen[path] + err_seen[path] >= expected[path]) {	if (0) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (unexpected)
 link-walk-denial-literal-tmp	line !~ /^\/tmp(\/[^\\\047[:cntrl:]]+)?$/) break	0) break	FAIL: quoted-esc WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
 link-walk-denial-record	printf "!%s%c", line, 0 > link_file	printf "" > link_file	FAIL: denied-parent WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
 link-walk-denial-eof	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && denied	FAIL: unexpected WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in

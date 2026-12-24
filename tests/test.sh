@@ -229,6 +229,8 @@ exit "${DF_SHIM_STATUS:-0}"
 SHIM
 cat > "$shimdir/stat" <<SHIM
 #!/bin/sh
+# A verify() batch without the path under test, such as one of host sockets, is not the one to fail.
+case "\$*" in *"\${STAT_SHIM_VERIFY_TARGET:-}"*) ;; *"%d %i %F"*) STAT_SHIM_FAIL= ;; esac
 case "\${STAT_SHIM_FAIL:-}:\$*" in
 	tmp:"-c %d /tmp"|cached:*--cached=always*) exit 1 ;;
 	# Only the socket/TMPDIR check in verify(): the in-use batch prints %n before %F.
