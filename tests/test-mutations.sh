@@ -1043,6 +1043,11 @@ workdir=$(mktemp -d)
 set_traps 'end_jobs; rm -rf "$workdir"'
 
 cases > "$workdir/cases"
+# read takes two tabs in a row for one, so an empty field would move those after it.
+if LC_ALL=C grep -avE "^([^$tab]+(${tab}[^$tab]+){3})?\$" "$workdir/cases" >&2; then
+	echo 'test-mutations.sh: a row needs four fields that are not empty' >&2
+	exit 2
+fi
 
 total=0
 killed=0

@@ -10509,6 +10509,18 @@ if [ "$status" -ne 1 ] || [ -s "$cfg/gawk-explicit.err" ] || [ -e "$gawk_mut/sui
 	echo 'FAIL: tests/test-mutations.sh must report a row without an anchor and run no control suite for it'
 	fail=1
 fi
+# A row with an empty field would lose its expected text, and any failure would kill it.
+gawk 'BEGIN { FS = OFS = "\t" } $1 == "escape-fail-closed" { $3 = "" } { print }' \
+	"$here/tests/test-mutations.sh" > "$gawk_mut/tests/empty-field.sh"
+status=0
+PATH="$gawk_tools:$PATH" TMPDIR=$gawk_mut MUT_MARKS=$gawk_mut sh "$gawk_mut/tests/empty-field.sh" escape-fail-closed \
+	> "$cfg/gawk-explicit.out" 2> "$cfg/gawk-explicit.err" || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/gawk-explicit.out" ] || [ -e "$gawk_mut/suites" ] ||
+	[ "$(grep -c '^escape-fail-closed' "$cfg/gawk-explicit.err")" -ne 1 ] ||
+	! grep -Fxq 'test-mutations.sh: a row needs four fields that are not empty' "$cfg/gawk-explicit.err"; then
+	echo 'FAIL: tests/test-mutations.sh must refuse a row with an empty field before any suite'
+	fail=1
+fi
 # A job that dies takes its verdict with it, which must not look like success.
 : > "$gawk_mut/kill-quick"
 status=0
