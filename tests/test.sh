@@ -23711,7 +23711,7 @@ if [ "$bind_running" = 1 ]; then
 		wait_until "timed out waiting for $mode bind-mounted process" alias_fd_ready
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" 2> "$cfg/alias.err"
 		kept held/f
-		if [ "$mode" = direct ]; then kept big; else gone big/f; fi
+		if [ "$mode" = direct ]; then kept big/f; else gone big/f; fi
 		mkdir -p "$dir/big"
 		touch "$dir/big/f"
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/bind.holders" || fail=1
@@ -24283,7 +24283,8 @@ layout=$1
 export PATH=/work/bin:$2 TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_MARKER_AGE=1d FIND_SHIM_TEST_PID=$$
 cd /work
 printf 'd /tmp - - - mM:12h\n' > conf
-bad=0
+bad=0 holder=''
+trap 'kill $holder 2>/dev/null' EXIT
 if [ "$layout" = covered ]; then
 	# The mount table keeps the mount points below a /tmp that another mount covers. In the
 	# visible /tmp these names are ordinary directories, also on the same filesystem.
@@ -24345,7 +24346,6 @@ mount -t tmpfs tmpfs /tmp/disk
 echo x > /tmp/disk/held
 touch -d '2 days ago' /tmp/disk/held
 sleep infinity < /tmp/held 3< /tmp/alias/held 4< /tmp/file 5< /tmp/disk/held & holder=$!
-trap 'kill "$holder" 2>/dev/null' EXIT
 tries=0
 until [ "/proc/$holder/fd/5" -ef /tmp/disk/held ]; do
 	tries=$((tries + 1))
