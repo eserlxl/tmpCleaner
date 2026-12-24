@@ -9,7 +9,7 @@ Run `tmpcleaner --status` for a one-shot readiness check. It needs no root. Add
 installation with an enabled timer prints a report like this one:
 
 ```text
-tmpcleaner version: 1.5.0
+tmpcleaner version: 2.0.0
 backend: systemd-tmpfiles 257 (cleanup, previews, checks, --check-config and --with-sources)
 config: /etc/tmpcleaner/tmpcleaner.conf: valid
 /tmp usage: 12% (blocks 12%, inodes 3%)
@@ -314,7 +314,7 @@ An existing nonzero exit status takes precedence.
 uses prose unless `--json` is passed.
 
 ```json
-{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"1.5.0","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"2.0.0","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
 ```
 
 Every top-level key and every key within an object is present. Unavailable
