@@ -2608,8 +2608,8 @@ in_use() {
 		# a socket bound in another one is reached through /tmp all the same.
 		# Names are printed raw, so a line that starts no record continues the
 		# name before it. Resolve absolute names as each holder sees them
-		# (one view per mount namespace and root). A forged record can only
-		# keep a real socket on /tmp.
+		# (one view per mount namespace and root). A forged record can keep a
+		# socket on /tmp, or make one look listed whose namespace has ended.
 		# The table keeps the name given to bind(). After a rename, or a link
 		# and unlink, no view has that name and nothing tells the new one, so
 		# keep every socket. Skip names that cannot have led into /tmp, and

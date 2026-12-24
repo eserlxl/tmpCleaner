@@ -255,6 +255,10 @@ passed to another one.
   `/proc/`, only a socket that has got another filename since is missed. A socket
   whose own name forges a line of `/proc/net/unix` counts by the part of its name
   before that line, so it can be missed in the same two cases.
+- Any local user can forge such a line about the socket of another server. This
+  changes nothing while a table lists that socket. If the server still holds it
+  after the last process has left its network namespace, tmpcleaner takes it for
+  a listed one and does not keep it.
 
 ## Scope
 
