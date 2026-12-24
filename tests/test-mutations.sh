@@ -303,6 +303,10 @@ mountinfo-tab-refusal	if (index(line, "\t") || mount[1] !~ /^[0-9]+$/	if (0 || m
 mountinfo-escape-refusal	if (index(encoded, "\\")) refuse("invalid mountinfo path")	if (0) refuse("invalid mountinfo path")	FAIL: mountinfo failure must stop real before cleanup
 dir-atime-selector	if (!match(age, /^([^:]*):/, selector) || selector[1] ~ /[A\\]/ || selector[1] !~ /[BCM]/) {	if (0) {	FAIL: directory-atime selector 12h must refuse before walking (real)
 dir-atime-inherit-262	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 262 ]; then	if [ "$dir_atime" = inherit ] && [ "$tmpfiles_version" -ge 261 ]; then	FAIL: unaged X under abcmBCM:12h must refuse before walking on systemd 261 (real)
+config-check-atime-walk	prepare_walk "$scratch/rules-raw" 2>/dev/null || atime_walk=''	:	FAIL: --check-config must protect directory access times before it lists a wildcard
+config-check-atime-fallback	2>/dev/null || atime_walk=''	2>/dev/null || config_check_failed	FAIL: --check-config must stay valid and silent where it cannot protect directory access times
+closed-working-directory	[ -x . ] || case $conf in /*) case $conf_d in /*) cd / ;; esac ;; esac	:	FAIL: --print-rules must work from a working directory that the caller may not enter
+closed-directory-relative-name	conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}	[ -x . ] || cd /; conf=${TMPCLEANER_CONF:-/etc/tmpcleaner/tmpcleaner.conf}	FAIL: TMPCLEANER_CONF must not be looked up below / from a closed working directory
 atime-ready-marker	[ -s "$ready" ] || exit 125	:	FAIL: genuine atime-walk failure (unshare-noop) must abort before protection walks
 atime-ready-per-invocation	ready=${0%/*}/atime-ready.$$	ready=${0%/*}/atime-ready	FAIL: recursive multi-level X glob under A:1h must succeed for --print-rules
 suggest-info-refused-gate	if (priority[1] % 8 != 6) {	if (!($0 in forged)) record_refused($0); if (priority[1] % 8 != 6) {	FAIL: info-priority preview lines must never suppress direct r/R warnings

@@ -2435,6 +2435,20 @@ if unshare -rm true 2>/dev/null; then
 		chmod +x "$work/bin/unshare"
 		touch -a -d "13 hours ago" "$idle"
 		before=$(stat -c %x "$idle")
+		# Checking the configuration lists the directory for a wildcard rule. --print-rules
+		# tells whether a private mount is possible here.
+		rc=0
+		printf "d \"%s\" - - - 12h\nX \"%s/[!a]\" - - - 12h\n" "$root" "$idle" > "$work/conf.d/age.conf"
+		sh /proc/self/fd/3 --print-rules > /dev/null 2> "$work/err" || rc=$?
+		if [ "$rc" = 0 ]; then
+			sh /proc/self/fd/3 --check-config > /dev/null 2> "$work/err" || rc=$?
+			[ "$rc" = 0 ] && [ "$(stat -c %x "$idle")" = "$before" ] ||
+				step_failed "--check-config with an X wildcard exited $rc; expected 0 and an unchanged access time"
+		elif grep -Fq "cannot preserve directory access time" "$work/err"; then
+			echo "SKIP: access time under --check-config (no private mount is possible here)"
+		else
+			step_failed "--print-rules with an X wildcard exited $rc without an access-time refusal"
+		fi
 		for age in 12h m:12h A:12h; do
 			printf "d \"%s\" - - - %s\n" "$root" "$age" > "$work/conf.d/age.conf"
 			rc=0
@@ -2587,6 +2601,22 @@ for atime_age in 12h m:12h A:12h AM:12h 'M\x41:12h'; do
 		fi
 	done
 done
+# --check-config protects the directories that it lists for a wildcard, and answers where it cannot.
+printf 'd %s - - - 12h\nX %s/* - - - 12h\n' "$atime_root" "$atime_root" > "$cfg/atime.conf"
+rm -f "$cfg/atime.unshare"
+status=0
+PATH="$cfg/atime-bin:$PATH" UNSHARE_SHIM_LOG=$cfg/atime.unshare \
+	MOUNTINFO_SHIM_FILE=$cfg/atime.relatime TMPFILES_SHIM_VERSION='systemd 262' \
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/atime.conf \
+	sh "$here/tmpcleaner" --check-config > "$cfg/atime.out" 2> "$cfg/atime.err" || status=$?
+if [ ! -s "$cfg/atime.unshare" ]; then
+	echo 'FAIL: --check-config must protect directory access times before it lists a wildcard'
+	fail=1
+fi
+if [ "$status" -ne 0 ] || [ -s "$cfg/atime.out" ] || [ -s "$cfg/atime.err" ]; then
+	echo 'FAIL: --check-config must stay valid and silent where it cannot protect directory access times'
+	fail=1
+fi
 # A nodiratime mount satisfies an explicit directory-atime selector without unshare.
 printf 'd %s - - - A:12h\n' "$atime_root" > "$cfg/atime.conf"
 rm -f "$cfg/atime.unshare" "$cfg/atime.out" "$cfg/atime.err"
@@ -11879,6 +11909,40 @@ if [ "$dac_enforced" = 1 ]; then
 		fail=1
 	fi
 	chmod 700 "$filter_root/priv'dir"
+	# GNU find fails after a complete listing when it may not return to its working directory.
+	printf 'd "%s/keep" - - - mM:12h\nX "%s/inside/*" - - - mM:1h\n' "$filter_root" "$filter_root" > "$cfg/root-filter.conf"
+	mkdir "$cfg/closed-cwd"
+	for mode in --print-rules --print-in-use0 --dry-run; do
+		status=0
+		(
+			cd "$cfg/closed-cwd" && chmod 000 . &&
+				dac_run env CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/root-filter.conf \
+					sh "$here/tmpcleaner" "$mode"
+		) > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		chmod 700 "$cfg/closed-cwd"
+		if [ "$status" -ne 0 ] || grep -Fq 'cannot' "$cfg/filter.err"; then
+			echo "FAIL: $mode must work from a working directory that the caller may not enter (exit $status)"
+			fail=1
+		fi
+	done
+	# A relative name belongs to that directory; the same name below / is another file.
+	mkdir "$cfg/closed.d"
+	for setting in "TMPCLEANER_CONF=${cfg#/}/root-filter.conf" "TMPCLEANER_CONF_D=${cfg#/}/closed.d"; do
+		status=0
+		(
+			cd "$cfg/closed-cwd" && chmod 000 . &&
+				dac_run env CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF="$cfg/root-filter.conf" "$setting" \
+					sh "$here/tmpcleaner" --check-config
+		) > "$cfg/filter.out" 2> "$cfg/filter.err" || status=$?
+		chmod 700 "$cfg/closed-cwd"
+		if [ "$status" -ne 1 ] || ! grep -Fxq "tmpcleaner: cannot read ${setting#*=}" "$cfg/filter.err"; then
+			echo "FAIL: ${setting%%=*} must not be looked up below / from a closed working directory (exit $status)"
+			fail=1
+		fi
+	done
+	rmdir "$cfg/closed-cwd" "$cfg/closed.d"
+else
+	echo 'SKIP: unreadable directories (the permission checks cannot be enforced for this user)'
 fi
 # Unexpected, empty, or quoted WALK_ERRORS lines, as well as parent/child denials,
 # must prevent x_targets from trusting an incomplete /tmp walk and catch an outside symlink.

@@ -492,6 +492,8 @@ mount namespace. If it cannot establish that view, it reports
 `cannot preserve directory access time` before the protection walk and exits
 with status 1 (2 for `--check` and `--check0`). A run reports this refusal
 under the `protection` [failure category](status-and-logs.md#failure-categories).
+`--check-config`, which `--status` also runs, preserves the access time where it
+can and otherwise goes on without refusing.
 
 This refusal affects previews without root and every run in a container that may
 not create a mount namespace. To avoid it, mount `/tmp` with `noatime` or

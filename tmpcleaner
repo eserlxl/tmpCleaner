@@ -1779,6 +1779,10 @@ if [ "${1:-}" != --status ]; then
 	fi
 	{ [ -f "$conf" ] && [ -r "$conf" ]; } || { printf '%s\n' "${err_tag}tmpcleaner: cannot read $(mask_controls "$conf")" >&2; exit "$errstatus"; }
 	dropins
+	# GNU find lists everything and then fails if it may not return to its working directory, as
+	# for root in a home directory on NFS with root_squash. A relative configuration name still
+	# belongs to that directory: the same name below / is another file.
+	[ -x . ] || case $conf in /*) case $conf_d in /*) cd / ;; esac ;; esac
 fi
 env_choice TMPCLEANER_LIST 'expected 1, top, nul or empty' "${TMPCLEANER_LIST:-}" '' 1 top nul
 env_choice TMPCLEANER_TOP 'expected entries, bytes or empty' "${TMPCLEANER_TOP:-}" '' entries bytes
@@ -5186,6 +5190,9 @@ if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; t
 	configured_rules > "$scratch/rules-raw" || config_check_failed
 	{ : > "$scratch/inuse" && : > "$scratch/markers" && : > "$scratch/symlinks"; } || config_check_failed
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || config_check_failed
+	# Listing the matches of a wildcard must not renew an access time that a rule ages by. Where
+	# no private mount is possible, go on without one: this mode works without root.
+	prepare_walk "$scratch/rules-raw" 2>/dev/null || atime_walk=''
 	filter_rules "$scratch/sorted" "$scratch/excl" "$scratch/rules" || config_check_failed
 	# Parse every rule, not only the exclusions: --create --dry-run validates types,
 	# paths, modes, users, groups and ages without creating or adjusting anything.

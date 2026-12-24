@@ -2,6 +2,10 @@
 
 Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
 
+Started in a directory that the caller may not enter, such as somebody's home
+directory on NFS with `root_squash`, tmpcleaner works from `/`. It refuses a
+relative `TMPCLEANER_CONF` or `TMPCLEANER_CONF_D` there.
+
 ## Options
 
 - `-h`, `--help`: Show help and exit (exits 0 even when configuration is missing).
