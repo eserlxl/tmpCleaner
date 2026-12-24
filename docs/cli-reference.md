@@ -128,9 +128,11 @@ Paths on a nested `/tmp` mount and directories containing one are kept even when
 the backend returns `73`. For every other requested path, both check modes accept
 `73` only when the backend reports directory permission denials confined to
 unrelated trees. A denial at the path, at an ancestor, or below a checked directory
-blocks its verdict. If any verdict is blocked or depends on a preview that reports
+blocks its verdict. A report that the preview
+[reached its depth limit](what-gets-deleted.md#limits) blocks none, because a
+cleanup stops there too. If any verdict is blocked or depends on a preview that reports
 an unsafe path transition or an unexplained failure, the checker exits 2, prints
-the backend diagnostic on stderr, and withholds the entire batch. The same rule
+the backend's warnings and errors on stderr, and withholds the entire batch. The same rule
 applies when `--check` previews again without an exclusion to explain a kept path.
 
 Exit 1 always means "kept". The checker reads the preview's text, which a

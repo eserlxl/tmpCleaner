@@ -7202,7 +7202,7 @@ printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.moun
 # Some shells print this line of their own when a child dies from a signal.
 shell_signal_line='^(Segmentation fault|Killed)( \(core dumped\))?$'
 for mode in --check --check0; do
-	for check_case in exact ancestor descendant alias unsafe unexplained unrelated \
+	for check_case in exact ancestor descendant alias unsafe unexplained unrelated max-depth \
 		mounted mount-parent mount-sibling missing mount-unrelated \
 		noncanon-dotdot noncanon-dot noncanon-slash noncanon-trailing \
 		prefixed-info prefixed-unsafe restore-time empty-fail empty-73 \
@@ -7224,8 +7224,17 @@ for mode in --check --check0; do
 				diagnostic="$diagnostic
 Detected unsafe path transition during canonicalization of $target."
 				;;
-			unexplained) target=$readable/old; diagnostic= ;;
+			unexplained)
+				target=$readable/old
+				diagnostic=
+				expected_err='tmpcleaner: systemd-tmpfiles preview exited with status 73'
+				;;
 			unrelated) target=$readable/fresh; expected_status=1 ;;
+			max-depth)
+				target=$readable/fresh
+				diagnostic="$diagnostic${nl}Reached max depth on \"$readable/d/d\"."
+				expected_status=1
+				;;
 			mounted) mount_info=$cfg/check-denied.mounts; target=$blocked/file; expected_status=1 ;;
 			mount-parent) mount_info=$cfg/check-denied.mounts; target=$check_tree/job; expected_status=1 ;;
 			mount-sibling)
@@ -7276,7 +7285,7 @@ Failed to open directory $readable: Permission denied"
 				target=$readable/fresh
 				preview_stdout="<30>Would remove file \"$readable/old\"."
 				diagnostic="$diagnostic${nl}<28>Detected unsafe path transition during canonicalization of $target."
-				expected_err="Would remove file \"$readable/old\".${nl}Opening directory \"$blocked\" failed, ignoring: Permission denied${nl}Detected unsafe path transition during canonicalization of $target."
+				expected_err="Opening directory \"$blocked\" failed, ignoring: Permission denied${nl}Detected unsafe path transition during canonicalization of $target."
 				;;
 			restore-time)
 				target=$readable/fresh
@@ -7317,7 +7326,7 @@ Failed to open directory $readable: Permission denied"
 				diagnostic=
 				preview_status=
 				preview_signal=SEGV
-				expected_err="Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11"
+				expected_err='tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11'
 				;;
 		esac
 		set -- "$mode"
@@ -7362,7 +7371,7 @@ Failed to open directory $readable: Permission denied"
 		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 		> "$cfg/check-denied.out" 2>> "$cfg/check-denied.err" || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
-		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11" ]; then
+		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != '<3>tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 11' ]; then
 		echo "FAIL: JOURNAL_STREAM matching stderr must prefix $mode signal diagnostic with <3>"
 		fail=1
 	fi
@@ -7372,7 +7381,7 @@ Failed to open directory $readable: Permission denied"
 		sh "$here/tmpcleaner" "$@" < "$cfg/check-denied.paths" \
 		> "$cfg/check-denied.out" 2> "$cfg/check-denied.err" || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check-denied.out" ] ||
-		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != "Would remove file \"$readable/old\".${nl}tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 9" ]; then
+		[ "$(grep -Ev "$shell_signal_line" "$cfg/check-denied.err")" != 'tmpcleaner: systemd-tmpfiles --clean --dry-run terminated by signal 9' ]; then
 		echo "FAIL: JOURNAL_STREAM naming another file must not tag $mode signal diagnostic"
 		fail=1
 	fi

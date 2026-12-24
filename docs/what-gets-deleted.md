@@ -135,6 +135,9 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   or limit how long cleanup itself takes (use opt-in
   [`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
   to bound `systemd-tmpfiles --clean` runtime).
+- `systemd-tmpfiles` cleans 256 levels of directories below a configured root such
+  as `/tmp` and leaves everything deeper. A run then prints
+  `Reached max depth on "DIRECTORY".` and still exits 0.
 - Memory-mapped files are matched by the `/tmp` device that `stat` reports or
   the one its mount lists. On filesystems where `/proc/PID/maps` shows a
   backing file's device instead, such as older overlayfs, a file that is only

@@ -553,7 +553,7 @@ backend-signal-probe-dryrun	report_backend_signal "$probe_status" "systemd-tmpfi
 backend-signal-check-gate	report_backend_signal "$check_status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: --check must judge only paths unaffected by a partial preview (signal-empty)
 backend-signal-check-threshold	if [ "$check_status" -gt 128 ]; then	if [ "$check_status" -ge 128 ]; then	FAIL: --check must judge only paths unaffected by a partial preview (empty-128)
 backend-signal-check-partial	if [ "$check_status" -gt 128 ]; then	if [ -z "$preview" ] && [ "$check_status" -gt 128 ]; then	FAIL: --check must judge only paths unaffected by a partial preview (signal-partial)
-backend-signal-check-empty-precedence	elif [ -z "$preview" ]; then	fi; if [ -z "$preview" ]; then	FAIL: --check must judge only paths unaffected by a partial preview (signal-empty)
+backend-signal-check-empty-precedence	elif [ -z "$reason" ]; then	fi; if [ -z "$reason" ]; then	FAIL: --check must judge only paths unaffected by a partial preview (signal-empty)
 status-load-exec-main-code	ExecMainCode=*) unit_code=$unit_value ;;	ExecMainCode=*) ;;	FAIL: --status must report ExecMainCode=2 as signal instead of exit status
 status-exec-main-code-killed	2) status_term="signal ${unit_status:-unknown}" ;;	2) status_term='' ;;	FAIL: --status must report ExecMainCode=2 as signal instead of exit status
 status-exec-main-code-dumped	3) status_term="signal ${unit_status:-unknown}, core dumped" ;;	3) status_term="signal ${unit_status:-unknown}" ;;	FAIL: --status must report ExecMainCode=3 as signal with core dumped
@@ -678,6 +678,8 @@ config-before-check	if [ "$previewing" = 0 ] && ! config_before=$(config_checksu
 config-before-preview-skip	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if ! config_before=$(config_checksum); then	FAIL: read-only mode must ignore cksum failures during preparation
 check-denials-nested-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "contains-mount") next	FAIL: --check must judge only paths unaffected by a partial preview (mounted)
 check-denials-contains-mount-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "nested") next	FAIL: --check must judge only paths unaffected by a partial preview (mount-parent)
+check-denials-max-depth	if ($0 ~ /^Reached max depth on "\/tmp\/.*"\.$/) next	if (0) next	FAIL: --check must judge only paths unaffected by a partial preview (max-depth)
+check-refusal-info-lines	reason=$(preview_diagnostics "$scratch/preview") || reason=$preview	reason=$preview	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-unsafe)
 check-denials-sev6-filter	if (priority[1] % 8 == 6) next	if (priority[1] == 6) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-info)
 check-denials-sev6-warn-skip	if (priority[1] % 8 == 6) next	if (priority[1] % 8 > 3) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-unsafe)
 check-denials-noncanon-dotdot	path ~ /\/\.\.?($|\/)|\/\/|\/$/	path ~ /\/\.($|\/)|\/\/|\/$/	FAIL: --check must judge only paths unaffected by a partial preview (noncanon-dotdot)
