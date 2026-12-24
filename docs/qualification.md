@@ -44,7 +44,7 @@ The checkout is bind-mounted read-only at `/src` and copied to `/build` inside t
 
 - **First run**: Builds `tmpcleaner-qualify:latest` from `archlinux:latest` (installing `make` via `docker build --network host` with a Dockerfile on stdin) if the image is not already cached. The build needs network access. The checks then take as long as in a cached run.
 - **Cached runs**: Reuses `tmpcleaner-qualify:latest` and runs offline (`--network none`) in roughly 30 seconds plus the container boot. Check 3 alone waits 23 seconds: 3 seconds to age the fixtures and 20 seconds for the sleeping service run. To refresh the base image after an Arch update, remove it with `docker rmi tmpcleaner-qualify:latest` and re-run the script.
-- **Optional**: Container qualification is optional and outside the mandatory gate before every push or release (`sh tests/test.sh && make lint`) and the packaging check before a release only (`aurgen test`). Run container qualification when changing `tmpcleaner.service`, `tmpcleaner.timer`, `Makefile` install/uninstall rules, or journal/metrics integration.
+- **Optional**: Container qualification is optional and outside the mandatory gate before every push or release (`sh tests/test.sh && make lint`) and the packaging checks before a release only (`aurgen test` and `aurgen --build-only local`). Run container qualification when changing `tmpcleaner.service`, `tmpcleaner.timer`, `Makefile` install/uninstall rules, or journal/metrics integration.
 
 ## Container limits
 

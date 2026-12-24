@@ -202,10 +202,11 @@ The local gate is mandatory before every push or release:
 sh tests/test.sh && make lint
 ```
 
-Before a release only, also run the packaging check:
+Before a release only, also run the packaging checks:
 
 ```sh
-aurgen test          # dry-runs every AURGen mode
+aurgen test                # dry-runs every AURGen mode
+aurgen --build-only local  # builds the package, installs nothing
 ```
 
 What each check covers, the optional mutation run and the publishing steps are in

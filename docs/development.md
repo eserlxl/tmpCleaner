@@ -72,7 +72,7 @@ A pass with one of them does not prove the other.
 A full suite run takes about 11 minutes on a quiet host; a killed case ends sooner, shortly after its expected `FAIL:` line.
 It is optional before a release.
 The mandatory gate before every push or release is `sh tests/test.sh && make lint`.
-The packaging check, `aurgen test`, runs before a release only.
+Two packaging checks run before a release only: `aurgen test` checks the recipe but does not build the package, and `aurgen --build-only local` builds it and installs nothing.
 
 `make mutate JOBS=N`, or `sh tests/test-mutations.sh -j N [NAME...]`, runs N cases at once, each in its own copy of the tree. `N` is a whole number from 1 to 9999; `-j` must be the first argument.
 The default is one job: a job keeps about one processor busy, the host may be shared, and full suites that run side by side on one `/tmp` have not been compared with a serial run yet.
@@ -107,8 +107,8 @@ To release a version and publish the AUR package:
 1. Edit `aur/aurgen.install.yaml` if the recipe changes.
 2. Set `VERSION` in `tmpcleaner` to the plain new number, without `+dev`.
 3. In `CHANGELOG.md`, rename `[Unreleased]` to `[NUMBER] - YYYY-MM-DD` and add a new, empty `## [Unreleased]` above it.
-4. Run the gate, `sh tests/test.sh && make lint`, and commit.
+4. Run the gate, `sh tests/test.sh && make lint`, build the package with `aurgen --build-only local`, and commit.
 5. Tag the commit `vNUMBER`.
 6. Compare the tag with the program: `sh tmpcleaner --version` must print the number of the tag. No test compares them, because the source archive has no git data.
-7. Run `aurgen aur`, then the packaging check `aurgen test`. Optionally test the package with `aurgen local`.
+7. Run `aurgen aur`, then `aurgen test`. Optionally install the package with `aurgen local`.
 8. Publish with `aurgen aur-deploy`.

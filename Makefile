@@ -55,6 +55,10 @@ endef
 # A file operand must name the exact destination rather than copying into a directory.
 install_file = install -DT
 
+# aurgen reads this line without running make. It would take a line of a define block above for the
+# first rule, and the package would run a bare make, which installs, in its build step.
+.DEFAULT_GOAL := install
+
 # The wrapper reads /etc/tmpcleaner by default, so the unit names any other CONFDIR.
 install:
 	$(call check_install_paths,$(program_paths) $(local_config_paths))

@@ -29003,6 +29003,11 @@ EOF_KEEP
 		fail=1
 	}
 done
+# aurgen does not run make to find the default goal, and a wrong one breaks the package build.
+if ! grep -Fxq '.DEFAULT_GOAL := install' "$here/Makefile"; then
+	echo 'FAIL: the Makefile must name its default goal for aurgen'
+	fail=1
+fi
 
 timer_triggers=$(gawk '
 	/^\[Timer\]$/ { timer = 1; next }
