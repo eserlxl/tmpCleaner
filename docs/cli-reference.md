@@ -191,14 +191,18 @@ reliable preview matching.
 Checks also exit 2 for any retained cleanup root that uses:
 
 - duplicate or trailing slashes, including in retained `X` and aged `x` globs;
-- a symlink alias, including in retained `X` and aged `x` globs;
+- a symlink alias, including in retained `X` and aged `x` globs, unless the
+  link is, or lies behind, a match of a wildcard;
 - a symlinked parent;
 - an outside-`/tmp` or nested-mount target, even for a final symlink.
 
 Checks still accept:
 
-- in-`/tmp` final symlinks under canonical parents that are matched by `x`/`X`
-  globs or named by literal `X` or aged `x` rules, once scope and mount checks
+- symlinks that a wildcard in an `X` or aged `x` rule matches, or that lie
+  behind such a match, wherever they lead, because the rule cleans nothing
+  behind them;
+- in-`/tmp` final symlinks under canonical parents that `X` or aged `x` rules
+  name without a wildcard in the last component, once scope and mount checks
   pass: `systemd-tmpfiles` never walks them, and the symlink itself stays
   protected from parent cleanup;
 - in-`/tmp` final symlinks under canonical parents named by `r`/`R` rules, which act on
@@ -232,12 +236,12 @@ filename bytes in the C locale. `?` matches one byte, so `job-??` matches
 
 A final-component glob can stay in the printed rules when its matches are clear
 of protection and mount boundaries. When a wildcard selects parent directories
-or could select a protected root, or when the scan of `/tmp` was incomplete,
-such as beside a FUSE mount whose daemon has died, `--print-rules` shows an
-unaged `x` for the pattern and, for each eligible target, a line of the
-original type: an `X` for an `X` pattern, or an aged `x` with the same age for
-an aged `x` pattern. The unaged `x` keeps newly appearing matches until the
-next scan. For example, `'--prefix=/tmp/job-*'` selects the configured
+or could select a protected root or a nested mount, or when `/tmp` could not be
+listed completely, such as beside a FUSE mount whose daemon has died,
+`--print-rules` shows an unaged `x` for the pattern and, for each eligible
+target, a line of the original type: an `X` for an `X` pattern, or an aged `x`
+with the same age for an aged `x` pattern. The unaged `x` keeps newly appearing
+matches until the next scan. For example, `'--prefix=/tmp/job-*'` selects the configured
 `X /tmp/job-*` pattern before expansion. In-use paths, marker directories and
 explicit exclusions keep their protection inside each matching job, including
 when the rule is narrowed to individual directories. If narrowing an `X` would
@@ -259,11 +263,16 @@ Every cleanup root must normalize under `/tmp` and resolve inside `/tmp`'s
 canonical tree. Outside roots and lexical or symlink escapes stop all modes
 before cleanup, including with `--prefix` (exit 1, or 2 with `--check`/`--check0`).
 `/tmp` itself must not be a symlink.
+A match of a wildcard in an `X` or aged `x` rule is skipped instead if it, or a
+later component without a wildcard, is a symlink, wherever it leads, or lies on
+a nested mount. The rule cleans nothing behind such a match. A wildcard directly
+behind the name of a symlink, as in `X /tmp/link/*`, matches nothing: like
+`systemd-tmpfiles`, tmpcleaner does not list a directory through a link.
 The config is a cleanup policy: this path scope covers every rule except unaged
 lowercase `x` and boot-only (`!`) `x`/`X` exclusions, including types that
 `--clean` ignores, such as `f`, `L` and `w`. A line like `L /etc/foo - - - - /tmp`
 stops every mode with `cleanup root is outside /tmp`.
-Roots at or below nested `/tmp` mountpoints are refused too, including
+Other roots at or below nested `/tmp` mountpoints are refused too, including
 bind mounts and missing descendants. A parent root such as `/tmp` remains valid,
 including when `/tmp` itself is a mount. Unreadable or malformed mount information
 stops every mode before cleanup.

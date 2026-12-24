@@ -149,6 +149,17 @@ normalized path and its resolved target must stay under `/tmp`. Outside roots,
 Separately configured roots at or below nested `/tmp` mounts are also refused,
 including bind mounts and missing descendants. Keep cleanup on the parent
 tree, whose traversal skips nested mounts; a mount at `/tmp` itself is supported.
+Where a match of a wildcard in an `x` or `X` rule leads does not stop the run by
+itself, because any user can make a link or directory with a matching name. A
+match that is a symlink is skipped, wherever it leads, and so is a match on a
+nested mount: the rule cleans nothing behind it, only its other matches. The
+same holds for a match below which a later name in the pattern is a symlink or
+lies on a nested mount.
+A wildcard `X` can still stop the run beside a directory rule for one of its
+matches, such as `d /tmp/job-1 - - - 1h` beside `X /tmp/job-*`: it does if a
+match is a mount point or is itself protected, such as the working directory of
+a process. If the wildcard is not in the last component, as in
+`X /tmp/job-*/tmp`, that directory rule alone is enough.
 Unreadable or malformed mount information stops the run before cleaning.
 Raw control bytes that the kernel leaves unescaped in mount points, sources or
 types are accepted, so such a mount elsewhere on the host does not stop cleanup.

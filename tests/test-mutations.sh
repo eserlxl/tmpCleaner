@@ -132,7 +132,7 @@ dot-root-refusal	canonical = normalize(path, "-mz")	canonical = normalize(path, 
 root-suppression	if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0	if (0) return 0	FAIL: explicit exclusion must protect exact/deeper roots and keep siblings eligible
 strict-marker-walk	walk_incomplete=1; return 1;	:;	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 exclusion-parse-refusal	if ! probe_rules "$scratch/keep-probe" 'exclusion rule' "$keep_allow_73" "$@"; then	if false; then	FAIL: --print-rules must reject malformed imported /tmp exclusion
-nested-mount-refusal	if (under(lexical, mount) || under(canonical, mount)) refuse("cleanup root crosses a nested /tmp mount")	if (0) refuse("cleanup root crosses a nested /tmp mount")	FAIL: nested mount root must fail before cleanup
+nested-mount-refusal	if (under(lexical, mount) || under(canonical, mount)) {	if (0) {	FAIL: nested mount root must fail before cleanup
 mount-parent	-regex "$mount_re" -prune -printf M	-false -prune -printf M	FAIL: checking the mount parent must keep it without reading foreign entries
 snapshot-mount	-regex "$snapshot_re" -prune	-false -prune	FAIL: a disappearance behind a mount must not enter either snapshot removal list
 after-walk-failure	elif [ "$walk_state" = partial ]; then	elif false; then	FAIL: incomplete snapshots must withhold removal records (after:0, list=nul)
@@ -148,10 +148,9 @@ marker-age-format	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(sp
 marker-age-positive	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span)) exit 1	FAIL: --check-config age validation for TMPCLEANER_MARKER_AGE=0h
 marker-age-day	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /d$/ ? 24 * 6e7 : 6e7)	FAIL: --check must keep a 23-hour-old marker under a 1d expiry
 marker-age-week	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /w$/ ? 7 * 6e7 : 6e7)	FAIL: --check must keep a 6-day-old marker under a 1w expiry
-outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")	if (0) refuse("cleanup root is outside /tmp")	FAIL: drop-in d rule outside /tmp must be refused
+outside-root-refusal	if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse(	if (0) refuse(	FAIL: drop-in d rule outside /tmp must be refused
 raw-control-refusal	if ($0 ~ /[\013\014\015]/) refuse("raw CR, FF or VT in rule")	if (0) refuse("raw CR, FF or VT in rule")	FAIL: --cat-config import must not double-strip an embedded CR before CRLF
 from0-unterminated	print ENVIRON["ERR_TAG"] "tmpcleaner: --exclude-from0 file ends with an unterminated record: " file > "/dev/stderr"	print; next	must reject an unterminated final path directly before cleanup
-symlink-terminator	if (walked && (!status || (status == 1 && link_walk_denials(ENVIRON["WALK_ERRORS"]))))	if (walked)	FAIL: empty WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
 snapshot-parent-change	if (p1 != p2 || s1 == "outside"	if (0 || s1 == "outside"	FAIL: redirecting a parent symlink
 check-newline-names	\( -name "*$nl*" -o -name "*$cr*" \) -printf '!' -quit	-false -printf '!' -quit	FAIL: --check must reject directories holding control newline/CR filenames
 inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1 { printf	FAIL: raw inventory must be unique sorted NUL records with exact held paths and no synthetic exclusions
@@ -159,9 +158,19 @@ tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp m
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
 held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals or metrics, and print one preview record matching the summary
 x-glob-lookup-refusal	system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0	0	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
-x-glob-unlisted-accepted	system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0	1	FAIL: unreadable X glob parent must force re-enumeration and stop
+x-glob-unlisted-accepted	system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0	1	FAIL: an X glob in an unreadable directory must stop
 x-glob-listing-atime	system(walk "LC_ALL=C ls	system("LC_ALL=C ls	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
 x-glob-lookup-literal	> /dev/null 2>&1") == 0)) literal_targets = 1	> /dev/null 2>&1") == 0)) base_kind = ""	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
+x-glob-on-mount	if (globbed) return 0	if (0) return 0	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-root-on-mount	if (globbed) return 0	return 0	FAIL: nested mount root must fail before cleanup
+x-glob-reset	globbed = ""	0	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-glob-link-behind	if (globbed && canonical != globbed_real	if (0 && canonical != globbed_real	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-glob-link-behind-alias	if (globbed && canonical != globbed_real	if (globbed == globbed_real && canonical != globbed_real	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-glob-link-before	canonical != globbed_real substr(lexical, length(globbed) + 1)	canonical != lexical	FAIL: single-alias X glob rule must emit lexical exclusion paths in --suggest-exclusions
+x-glob-link-match	if (kind == "l") continue	if (0) continue	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-glob-link-directory	LC_ALL=C find -P " quote(base)	LC_ALL=C find -H " quote(base)	glob directory during enumeration must not be followed
+x-glob-looped-link	|Too many levels of symbolic links|	|	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
+x-glob-overlong-link	|File name too long)$/	)$/	FAIL: a wildcard match that is a link or a mount must stay whole and not stop the run
 x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
 check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (an unaged X and the d rule it inherits from)
 top-group-unknown-owner	key = (path in owners) ? "o" owners[path] : "u"	key = (path in owners) ? "o" owners[path] : "o"	FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner
@@ -610,10 +619,6 @@ stat-error-colon-space	if (path == "" || substr(line, i, 2) != ": ") return 0	if
 stat-error-empty-reason	return out["reason"] != ""	return 1	FAIL: malformed or unexpected verify() diagnostic must fail closed (empty-reason)
 stat-error-truncated	if (RT != "\n" || !parse_stat_error(line, parsed)) {	if (!parse_stat_error(line, parsed)) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (truncated)
 stat-error-unexpected	if (!(path in expected) || seen[path] + err_seen[path] >= expected[path]) {	if (0) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (unexpected)
-link-walk-denial-literal-tmp	line !~ /^\/tmp(\/[^\\\047[:cntrl:]]+)?$/) break	0) break	FAIL: quoted-esc WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
-link-walk-denial-record	printf "!%s%c", line, 0 > link_file	printf "" > link_file	FAIL: denied-parent WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
-link-walk-denial-eof	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && denied	FAIL: unexpected WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
-link-walk-denial-nonempty	return close(file) == 0 && got == 0 && denied	return close(file) == 0 && got == 0	FAIL: empty WALK_ERRORS must force x_targets to re-enumerate and refuse outside symlink in
 status-exec-wrapper-match	case "$exec_word" in /*) exec_files=$exec_files$exec_word$nl ;; *) continue ;; esac	case "$exec_word" in /*) ;; *) continue ;; esac	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (wrapper)
 status-exec-any-command	exec_files=$exec_files$exec_path$nl	exec_files=$exec_path$nl	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (second-command)
 status-exec-installed-copy	if [ -f "$status_copy" ] && ! service_runs "$status_copy" &&	if [ -f "$status_copy" ] &&	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (other-copy)

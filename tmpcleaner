@@ -3401,7 +3401,7 @@ rules() {
 
 filter_rules() {
 	# An x rule cannot protect a root that another rule cleans directly.
-	CHECKING=$check$check0 KEEP_INDEX=${check_one:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts SYMLINKS=$scratch/symlinks WALK_ROOTS=${4:-} \
+	CHECKING=$check$check0 KEEP_INDEX=${check_one:+"$3.keep-index"} PROTECTED=$1 MOUNTS=$scratch/nested-mounts WALK_ROOTS=${4:-} \
 	INCLUDE_PREFIXES=$include_prefixes ATIME_WALK=$atime_walk ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk "$path_helpers_awk$possible_component_awk$tmp_specifiers_awk$tmpfiles_fields_awk$x_escape_awk$nul_set_awk"'
 		function normalize(path, flags, cmd, saved, result, got, status) {
 			cmd = "realpath " flags " -- " quote(path) " 2>/dev/null"
@@ -3414,12 +3414,6 @@ filter_rules() {
 			if (index(path, base "/") != 1) return 0
 			name = substr(path, length(base) + 2)
 			return !index(name, "/") && possible_component(name, part)
-		}
-		function possible_symlink(base, part, name, denied) {
-			if (!links_scanned) return 1
-			for (denied in unscanned) if (under(base, denied) || possible_child(denied, base, part)) return 1
-			for (name in links[base]) if (possible_component(name, part)) return 1
-			return 0
 		}
 		function quoted_target(path, label) {
 			# tmpfiles decodes field escapes and %% before comparing owner paths.
@@ -3464,8 +3458,8 @@ filter_rules() {
 			printf "%s%c%s%c", root, 0, rule, 0 > walk_roots
 		}
 		# Classify a path with stat so EACCES is not mistaken for absence.
-		function path_kind(path, follow, cmd, saved, got, line, out, lines, status) {
-			cmd = "LC_ALL=C stat " (follow ? "-L " : "") "-c %F -- " quote(path) " 2>&1"
+		function path_kind(path, cmd, saved, got, line, out, lines, status) {
+			cmd = "LC_ALL=C stat -c %F -- " quote(path) " 2>&1"
 			saved = RS; RS = "\n"
 			lines = 0; out = ""
 			while ((got = (cmd | getline line)) > 0) {
@@ -3477,8 +3471,9 @@ filter_rules() {
 				if (out == "symbolic link") return "symlink"
 				return "other"
 			}
+			# Any user can make a link that leads back to itself or to a name that is too long.
 			if (status == 1 && got == 0 && lines == 1 &&
-				(out ~ /: No such file or directory$/ || out ~ /: Not a directory$/))
+				out ~ /: (No such file or directory|Not a directory|Too many levels of symbolic links|File name too long)$/)
 				return "missing"
 			return "error"
 		}
@@ -3487,21 +3482,28 @@ filter_rules() {
 			# Only skip confirmed missing, non-directory, or final-symlink targets;
 			# indeterminate lookups must still reach snapshot() for completeness checks.
 			if (kind == "") {
-				state = path_kind(root, 0)
+				state = path_kind(root)
 				if (state == "other" || state == "symlink" || state == "missing") return
 			} else if (kind != "d") return
 			if (has_age) record_root(root, $0)
 			else inherited[pattern][root] = 1
 		}
+		# Any user can make a name that a wildcard matches, so such a match must not stop the run. If it lies on
+		# a mount, or if the path goes on from it through a link, it counts as protected: the pattern goes out
+		# as an unaged x, and only the other matches are cleaned.
 		function allowed_root(path, retain, known_canonical, must_exist, leaf_mode, i, prefix, mount, alias, parent, canonical_parent, resolved_leaf, state, pending_rules, pending_warns, formatted, warn_paths, rule, n) {
 			if (known_canonical) lexical = canonical = path
 			else {
 				lexical = normalize(path, "-msz"); canonical = normalize(path, "-mz")
 				if (failed) refuse()
 			}
+			if (globbed && canonical != globbed_real substr(lexical, length(globbed) + 1)) return 0
 			if (!under(lexical, "/tmp") || !under(canonical, canonical_tmp)) refuse("cleanup root is outside /tmp")
 			for (mount in mounts)
-				if (under(lexical, mount) || under(canonical, mount)) refuse("cleanup root crosses a nested /tmp mount")
+				if (under(lexical, mount) || under(canonical, mount)) {
+					if (globbed) return 0
+					refuse("cleanup root crosses a nested /tmp mount")
+				}
 			parent = canonical_parent = resolved_leaf = ""
 			if (!known_canonical && lexical != canonical) {
 				parent = lexical
@@ -3517,16 +3519,15 @@ filter_rules() {
 			for (prefix in prefixes)
 				if (under(lexical, prefix) || under(canonical, prefix) || (resolved_leaf != "" && under(resolved_leaf, prefix))) return 0
 			state = ""
-			if (leaf_mode == "x-link") state = "symlink"
-			else if (must_exist || (leaf_mode == "x-final" && lexical != canonical)) state = path_kind(path, 0)
+			if (must_exist || (leaf_mode == "x-final" && lexical != canonical)) state = path_kind(path)
 			if (ENVIRON["CHECKING"] != "") {
-				if (leaf_mode == "leaf" || ((leaf_mode == "x-final" || leaf_mode == "x-link") && state == "symlink")) {
+				if (leaf_mode == "leaf" || (leaf_mode == "x-final" && state == "symlink")) {
 					if (path != lexical || canonical_parent != parent) refuse("noncanonical cleanup root in --check")
 				} else if (path != canonical) refuse("noncanonical cleanup root in --check")
 			}
 			if (must_exist && state == "missing") return 0
 			# tmpfiles never walks final symlinks for x/X; skip confirmed ones once scope checks pass.
-			if ((leaf_mode == "x-link" || leaf_mode == "x-final") && state == "symlink") return -1
+			if (leaf_mode == "x-final" && state == "symlink") return -1
 			# tmpfiles matches exclusions against the spelling used for this walk.
 			# r/R on a canonical parent operates only on the leaf itself and never descends through a final symlink.
 			if (retain && lexical != canonical && (leaf_mode != "leaf" || canonical_parent != parent)) {
@@ -3551,32 +3552,37 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, kind, slash, part, walk, cmd, saved, got, status, entry, child, prefix, mount, canonical_base, literal_suffix, base_kind, rc) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, walk, cmd, saved, got, status, entry, child, prefix, mount, canonical_base, literal_suffix, base_kind, real, rc) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
 				tail = slash ? substr(tail, slash + 1) : ""
 				if (part !~ /[[*?]/) { base = base "/" part; literal_suffix = 1; known_canonical = 0; continue }
 				if (!allowed_root(base ? base : "/", 0, known_canonical)) { literal_targets = 1; return }
+				real = canonical
 				# A final-component glob can stay verbatim if it cannot reach a
 				# protected root, even one that does not exist until cleanup.
 				canonical_base = lexical == canonical
 				if (tail != "" || !canonical_base) literal_targets = 1
 				for (prefix in prefixes) if (possible_child(prefix, base, part)) literal_targets = 1
 				for (mount in mounts) if (possible_child(mount, base, part)) literal_targets = 1
-				base_kind = path_kind(base, 1)
-				if (base_kind == "missing" || base_kind == "other") { literal_targets = 1; return }
-				if (base_kind != "dir") refuse("cannot enumerate " type " glob")
-				# Validation alone can reuse the inode walk. Accounting needs the matching names.
-				if (!collect_x && !literal_targets && !possible_symlink(base, part)) return
+				# tmpfiles does not list a directory through a link in its last component.
+				base_kind = path_kind(base)
+				if (base_kind == "error") refuse("cannot enumerate " type " glob")
+				if (base_kind != "dir") { literal_targets = 1; return }
 				walk = ENVIRON["ATIME_WALK"] != "" ? "sh \"$ATIME_WALK\" env " : ""
-				cmd = walk "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
+				cmd = walk "LC_ALL=C find -P " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
 				if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")
 				cmd = cmd " -printf " quote("%y%p\\0") " 2>/dev/null"
 				saved = RS; RS = "\0"
 				while ((got = (cmd | getline entry)) > 0) {
 					child = substr(entry, 2)
 					kind = substr(entry, 1, 1)
+					# Any user can make a link with a matching name. tmpfiles never walks one that ends
+					# a path, and nothing is cleaned behind one that does not.
+					if (kind == "l") continue
+					globbed = child
+					globbed_real = real substr(child, length(base) + 1)
 					known_canonical = canonical_base && kind ~ /^[dfbcps]$/
 					if (tail != "" && !allowed_root(child, 0, known_canonical)) continue
 					x_targets(child, tail, known_canonical, kind)
@@ -3586,12 +3592,12 @@ filter_rules() {
 				# -ignore_readdir_race covers children. The starting directory can vanish too.
 				# find also exits 1 for a child it may not look at, such as the root of a FUSE mount of another user.
 				# If the listing itself works (ls -f looks up no child), a match that find missed stays whole.
-				if (status == 1 && got == 0 && ((base_kind = path_kind(base, 1)) == "missing" || base_kind == "other" ||
+				if (status == 1 && got == 0 && (path_kind(base) !~ /^(dir|error)$/ ||
 					system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0)) literal_targets = 1
 				else if (status != 0 || got < 0) refuse("cannot enumerate " type " glob")
 				return
 			}
-			rc = allowed_root(base, selected, known_canonical, literal_suffix, literal_suffix ? "x-final" : (kind == "l" ? "x-link" : ""))
+			rc = allowed_root(base, selected, known_canonical, literal_suffix, literal_suffix ? "x-final" : "")
 			if (!rc) { literal_targets = 1; return }
 			if (rc < 0) return
 			targets[++ntargets] = base
@@ -3618,15 +3624,6 @@ filter_rules() {
 			# Mount points are distinct and never empty, so a set loses nothing.
 			if (!load_nul_set(ENVIRON["MOUNTS"], mounts)) setup_failed("cannot read nested mounts")
 			RS = "\0"
-			link_file = ENVIRON["SYMLINKS"]
-			while ((got = (getline point < link_file)) > 0) {
-				if (RT != "\0") setup_failed("cannot read symlink paths")
-				if (point == "/tmp") { links_scanned = 1; continue }
-				if (sub(/^!/, "", point)) { unscanned[point] = 1; continue }
-				parent = parent_dir(point)
-				links[parent][substr(point, length(parent) + 2)] = 1
-			}
-			if (got < 0 || close(link_file) != 0) setup_failed("cannot read symlink paths")
 			include_file = ENVIRON["INCLUDE_PREFIXES"]
 			if (include_file != "") {
 				while ((got = (getline p < include_file)) > 0) {
@@ -3703,6 +3700,7 @@ filter_rules() {
 				literal_targets = ntargets = 0
 				delete targets
 				x_targets("", substr(path, 2))
+				globbed = ""
 				# An unselected rule still keeps its matches, without its age.
 				if (!selected) { emit(type " " raw_field); next }
 				if (ENVIRON["CHECKING"] != "" && noncanonical_slash && (!literal_targets || ntargets > 0))
