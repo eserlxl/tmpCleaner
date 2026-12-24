@@ -134,6 +134,8 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 ### Fixed
 
 - A preview stops when its scratch directory is full, instead of listing too few files.
+- `--dry-run` and `--suggest-exclusions` stop when a signal ends their walk of `/tmp`, for example because memory ran out. 1.4.0 went on and exited 0: `--dry-run` could print a total that was too small, and `--suggest-exclusions` could suggest a directory that a run keeps.
+- A run now reports what it removed beside a mount in `/tmp` that only its owner may look at, as a running AppImage makes it, and `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` no longer refuses there. 1.4.0 had no certain counts and stopped with that setting for as long as the program ran. The same holds for a FUSE mount whose server has died, and for a bind mount that shows `/tmp` below itself. See [the exceptions](docs/configuration.md#require-complete-protection-walks).
 - `TMPCLEANER_FULL_PERCENT` no longer stops the run when `df` prints `-` as the block usage, as it does for a `/tmp` without a size limit.
 - `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
 - `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.

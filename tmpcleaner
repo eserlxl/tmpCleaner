@@ -1489,6 +1489,48 @@ function load_nul_set(file, set, saved, got, record, ok) {
 	return ok
 }'
 
+# Judge by the messages in file what a walk of /tmp missed that find ended with status 1.
+# Nothing is unseen at a mount point in nested, because cleaning does not enter it: find
+# reports one that only its owner may look at, one whose server has died, and a loop.
+# hidden[] gets those paths. Return 0 if there is nothing else, 2 if the walk ran out of
+# descriptors or memory, and 1 for any other message or none. Only trust literal C-locale
+# lines about a path without quoting.
+walk_errors_awk='
+# Without descriptors or memory a scan has failed, whatever it was looking at.
+function exhausted(reason) {
+	return reason ~ /(^|: )(Too many open files( in system)?|Cannot allocate memory)$/
+}
+function walk_gaps(file, nested, hidden, saved, line, got, m, lines, gaps) {
+	saved = RS; RS = "\n"
+	while ((got = (getline line < file)) > 0) {
+		# The loader names a missing preload library before find starts.
+		if (index(line, "ERROR: ld.so: ") == 1) continue
+		lines++
+		if (RT != "" &&
+			(match(line, /^([^:]+\/)?find: \047([^\\\047[:cntrl:]]+)\047: .+$/, m) ||
+			match(line, /^([^:]+\/)?find: File system loop detected; [^\047]*\047([^\\\047[:cntrl:]]+)\047$/, m)) &&
+			m[2] in nested) hidden[m[2]] = 1
+		# A path that find had to quote can be a mount point, whose server chooses the reason.
+		else if (exhausted(line) && !index(line, "\\")) gaps = 2
+		else if (!gaps) gaps = 1
+	}
+	RS = saved
+	close(file)
+	return (got || !lines) && !gaps ? 1 : gaps + 0
+}'
+
+# Judge a walk of /tmp that find ended with status 1 and the messages in $1 as walk_gaps()
+# does. With a $2, print it and the path for each mount point that find did not list.
+walk_missed_nothing() {
+	WALK_ERRORS=$1 PREFIX=${2:-} MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$nul_set_awk$walk_errors_awk"'
+		BEGIN {
+			load_nul_set(ENVIRON["MOUNTS"], nested)
+			gaps = walk_gaps(ENVIRON["WALK_ERRORS"], nested, hidden)
+			if (ENVIRON["PREFIX"] != "") for (path in hidden) printf "%s%s%c", ENVIRON["PREFIX"], path, 0
+			exit gaps
+		}'
+}
+
 # Decode tmpfiles action words and locate fields while keeping quoted or escaped blanks intact.
 tmpfiles_fields_awk='
 	function split_rule_fields(line, f) {
@@ -2074,13 +2116,11 @@ in_use() {
 		# A group can still be listed when its exited leader hides the task directory.
 		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
-	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks LAYER_LINKS=$scratch/layer-links WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
+	} | HOLDERS=$holders_file LAYER_LINKS=$scratch/layer-links WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$walk_re MOUNTS=$scratch/nested-mounts ATIME_WALK=$atime_walk \
-		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v overlay="$overlay" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk$nul_set_awk"'
+		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v overlay="$overlay" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk$nul_set_awk$walk_errors_awk"'
 		BEGIN {
 			RS = "\0"
-			link_file = ENVIRON["SYMLINKS"]
-			printf "" > link_file
 			load_nul_set(ENVIRON["MOUNTS"], nested)
 		}
 		function group_pid(path, parts) {
@@ -2148,26 +2188,9 @@ in_use() {
 			out["reason"] = substr(line, i + 2)
 			return out["reason"] != ""
 		}
-		# Without descriptors or memory the scan itself fails, whatever it was looking at.
-		function exhausted(reason) {
-			return reason ~ /(^|: )(Too many open files( in system)?|Cannot allocate memory)$/
-		}
 		function read_error(result) {
 			if (result < 0 && exhausted(ERRNO)) failed = 1
 			return result < 0 && !vanished(ERRNO)
-		}
-		# A denial in one subtree leaves sibling directory listings usable. Only
-		# trust literal C-locale diagnostics. Any other failure needs a fresh lookup.
-		function link_walk_denials(file, line, got, denied) {
-			RS = "\n"
-			while ((got = (getline line < file)) > 0) {
-				if (!sub(/^([^:]+\/)?find: \047/, "", line) || !sub(/\047: Permission denied$/, "", line) ||
-					line !~ /^\/tmp(\/[^\\\047[:cntrl:]]+)?$/) break
-				printf "!%s%c", line, 0 > link_file
-				denied = 1
-			}
-			RS = "\0"
-			return close(file) == 0 && got == 0 && denied
 		}
 		function report_partial(reason) {
 			print 1 > ENVIRON["PARTIAL_WALK"]
@@ -2933,7 +2956,6 @@ in_use() {
 					if (path == "/tmp") walked = 1
 					if (path == "/proc/self") { complete = 1; continue }
 					if (path in nested) continue
-					if (kind == "l") printf "%s%c", path, 0 > link_file
 					# The inode of a file on any layer, as want() keeps it for a mapped file. A
 					# directory is never mapped, and an overlay can number it like a file.
 					layered = overlay && kind != "d" ? substr(key, index(key, ":")) : ""
@@ -2953,13 +2975,11 @@ in_use() {
 				status = close(cmd)
 			} while (!complete && status == 1 && ++cut < 5)
 			if (cut == 5) report_cuts("; the last one near " masked(path))
-			# /tmp terminates the list only when any gaps in coverage are known.
-			if (walked && (!status || (status == 1 && link_walk_denials(ENVIRON["WALK_ERRORS"]))))
-				printf "/tmp%c", 0 > link_file
+			gaps = status == 1 ? walk_gaps(ENVIRON["WALK_ERRORS"], nested, hidden) : status
 			# Preserve partial-walk evidence across the pipeline and strict exits.
-			if (walked && status == 1) print 1 > ENVIRON["PARTIAL_WALK"]
-			if (!walked || !complete || status < 0 || status > 1 ||
-				(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1
+			if (walked && status == 1 && gaps) print 1 > ENVIRON["PARTIAL_WALK"]
+			if (!walked || !complete || status < 0 || status > 1 || gaps == 2 ||
+				(gaps && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1
 		}'
 }
 
@@ -3348,7 +3368,7 @@ rules() {
 		capture "$scratch/marker-walk" out walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$walk_re" -prune -o \
 			-path /proc/self -print0 -o \
 			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -printf 'expired %p\0' \) \
-			2>/dev/null &&
+			2> "$scratch/marker-errors" &&
 			EXPIRED=$expired_markers MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$nul_set_awk"'
 				BEGIN {
 					RS = ORS = "\0"; expired = ENVIRON["EXPIRED"]; printf "" > expired
@@ -3362,6 +3382,11 @@ rules() {
 			' "$scratch/marker-walk" > "$scratch/markers" || walk_ended=
 		[ "$capture_status" -le 1 ] && [ -z "$walk_ended" ] || break
 	done
+	if [ "$capture_status" -eq 1 ]; then
+		# 0: find missed only mount points. 2: without descriptors or memory the walk has failed.
+		capture_status=0
+		walk_missed_nothing "$scratch/marker-errors" || capture_status=$?
+	fi
 	if [ "$capture_status" -ne 0 ] || [ -z "$walk_ended" ]; then
 		[ "$capture_status" -le 1 ] || return 1
 		metric_partial_protection_walk=1
@@ -5204,7 +5229,7 @@ if [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; t
 	read_mounts || config_check_failed
 	keep_sources='' clean_sources=''
 	configured_rules > "$scratch/rules-raw" || config_check_failed
-	{ : > "$scratch/inuse" && : > "$scratch/markers" && : > "$scratch/symlinks"; } || config_check_failed
+	{ : > "$scratch/inuse" && : > "$scratch/markers"; } || config_check_failed
 	build_excl "$scratch/excludes" "$scratch/sorted" "$scratch/excl" || config_check_failed
 	# Listing the matches of a wildcard must not renew an access time that a rule ages by. Where
 	# no private mount is possible, go on without one: this mode works without root.
@@ -6519,7 +6544,7 @@ parent_mappings_unchanged() {
 }
 snapshot() {
 	snapshot_out=$1 snapshot_sizes=${2:-} snapshot_paths=${3:-} snapshot_map=${4:-} snapshot_owners=${5:-}
-	snapshot_format='%y %p\0' snapshot_key=1
+	snapshot_format='%y %p\0' snapshot_key=1 snapshot_mount=
 	if [ -n "$snapshot_paths" ]; then
 		# Keep one before record per pathname, in the same order as comm.
 		snapshot_key=2
@@ -6601,9 +6626,12 @@ snapshot() {
 				set -- "$@" -fprintf "$scratch/root-owners" '%u\0%p\0'
 			fi
 			# Only a preview needs a record for the mount that blocks its parents.
-			[ "$previewing" = 0 ] || set -- -printf 'm %p\0' "$@"
-			walk_command env LC_ALL=C find "$walk_root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>/dev/null || {
-				snapshot_root_missing "$walk_root" || walk_state=partial
+			[ "$previewing" = 0 ] || { snapshot_mount='m ' && set -- -printf 'm %p\0' "$@"; }
+			: > "$scratch/snapshot-errors" || exit 1
+			walk_command env LC_ALL=C find "$walk_root" -ignore_readdir_race -xdev -regextype posix-extended -regex "$snapshot_re" -prune "$@" 2>> "$scratch/snapshot-errors" || {
+				# Only status 1 is a walk that went on after an error.
+				[ "$?" -eq 1 ] || exit 1
+				walk_missed_nothing "$scratch/snapshot-errors" "$snapshot_mount" || snapshot_root_missing "$walk_root" || walk_state=partial
 			}
 			if [ -n "$snapshot_sizes" ]; then
 				cat "$scratch/root-sizes" >> "$snapshot_sizes" || exit 1

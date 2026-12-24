@@ -609,8 +609,9 @@ Environment=TMPCLEANER_PROTECT_TMPDIR=1
 Set `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1` to refuse cleanup if tmpcleaner
 cannot enumerate a visible process's workers or inspect a live worker's
 references. For example, a worker can have its own file descriptors even
-when its leader is readable. The setting also rejects find status 1 from
-the `/tmp` inode walk or the `.tmpcleaner-keep` marker walk.
+when its leader is readable. The setting also refuses if the `/tmp` inode walk
+or the `.tmpcleaner-keep` marker walk missed something, such as a directory
+that it may not read.
 
 A partial process or inode scan reports
 `cannot scan processes in use; nothing was removed`. A partial marker walk
@@ -621,13 +622,17 @@ descriptor closing or a directory entry disappearing during the walk is routine.
 A process that uses a file, a working directory or a program on another user's
 FUSE mount, such as one of `sshfs` or `rclone`, does not make the scan partial.
 Only the owner may look at such a mount, but what lies there is not on the
-filesystem of `/tmp`. If the mount point itself is in `/tmp`, as for a running
-AppImage, the walk of `/tmp` cannot look at it, and this setting refuses.
-`--print-removable0` then exits 1 without this setting too, because its snapshot
-of `/tmp` is incomplete.
+filesystem of `/tmp`. The same holds for the walks if the mount point itself is
+in `/tmp`, as for a running AppImage, if the server of such a mount has died, or
+if a bind mount shows `/tmp` below itself. Cleaning never enters a mount below
+`/tmp`, so nothing is missed there. A mount point still makes the walk partial
+if its path contains a single quote, a backslash, a control character or a
+character outside ASCII, if it was mounted after the run read the list of mounts,
+or if it shows `/tmp` below itself and `find` words its message about the loop
+differently, as older versions may.
 
-If the scan of the processes runs out of file descriptors or memory, every run
-refuses, with this setting or without it.
+If the scan of the processes or one of these two walks runs out of file
+descriptors or memory, every run refuses, with this setting or without it.
 
 A walk of `/tmp` ends early if a directory is moved to another one while the
 walk is four or more levels below it. tmpcleaner then repeats the walk, five

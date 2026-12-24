@@ -446,13 +446,14 @@ failed, and `false` otherwise, including usage errors that stop before the
 run's metrics.
 
 `partial_protection_walk` is a JSON boolean or `null`: `true` when access to a
-live process was incomplete, the `/tmp` inode walk returned status `1` after
-visiting its root, or the `.tmpcleaner-keep` marker walk returned status `1`
-(both tolerated partial walks and strict refusals, even if a later step
-failed); `false` when the protection walks completed; and `null` when
-completeness is unknown (such as early configuration or scan failures). It
-matches `tmpcleaner_partial_protection_walk` (`1`, `0`, or `NaN`) in the same
-run's metrics.
+live process was incomplete, or the `/tmp` inode walk, after visiting its root,
+or the `.tmpcleaner-keep` marker walk
+[missed something](configuration.md#require-complete-protection-walks) (both
+tolerated partial walks and strict refusals, even if a later step failed);
+`false` when the protection walks completed; and `null` when completeness is
+unknown (such as early configuration or scan failures). It matches
+`tmpcleaner_partial_protection_walk` (`1`, `0`, or `NaN`) in the same run's
+metrics.
 
 If either walk is incomplete, `TMPCLEANER_LIST=nul` leaves stdout empty.
 `TMPCLEANER_LIST=1` and `TMPCLEANER_LIST=top` withhold their removal records
@@ -621,10 +622,11 @@ groups:
 ```
 
 `tmpcleaner_partial_protection_walk` is `1` when access to a live process is
-incomplete, the `/tmp` inode walk returns status `1` after visiting its root,
-or the `.tmpcleaner-keep` marker walk returns status `1`. The process warning
-`incomplete visibility into live processes` includes an affected `/proc` path
-or one of the reasons why `/proc` can hide processes:
+incomplete, or the `/tmp` inode walk, after visiting its root, or the
+`.tmpcleaner-keep` marker walk
+[missed something](configuration.md#require-complete-protection-walks). The
+process warning `incomplete visibility into live processes` includes an affected
+`/proc` path or one of the reasons why `/proc` can hide processes:
 
 - `only this run and its parents are visible`: the run has a PID namespace of
   its own, or no other process runs in its container. As PID 1 it refuses.

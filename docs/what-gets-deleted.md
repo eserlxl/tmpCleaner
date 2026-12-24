@@ -173,10 +173,10 @@ passed to another one.
   other filesystems do not stop a run, except in a chroot whose mount table does
   not show the mount that holds `/tmp`. But if the paths of all mounts below
   `/tmp` exceed that size, a run cleans without counting or listing what it
-  removed and says that both cleanup walks were incomplete. `--dry-run` then
-  gives a size of 0 bytes and also counts directories that a run keeps,
-  `--suggest-exclusions` suggests nothing, `--print-removable0` exits 1, and
-  `--check` and `--check0` exit 2 for a directory because they cannot read it.
+  removed and says that the removal counts are unavailable. `--dry-run`,
+  `--suggest-exclusions` and `--print-removable0` then exit 1 because they
+  `cannot snapshot the cleanup trees`, and `--check` and `--check0` exit 2 for a
+  directory because they cannot read it.
 - The in-use list is taken from `/proc` just before each run (a snapshot
   before cleaning), so files opened during a run are not covered and
   long-lived work belongs in the exclusion list. The cleanup-tree snapshot

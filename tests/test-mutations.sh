@@ -13,7 +13,7 @@ in-use-open-file	if (id[1] == tmpdev || overlay) want(id[1] ":" id[2], pid)	if (
 in-use-cwd	if (id[1] == tmpdev || overlay) want(id[1] ":" id[2], pid)	if ((id[1] == tmpdev || overlay) && (parts[6] != "cwd" || parts[5] == pid)) want(id[1] ":" id[2], pid)	FAIL: worker cwd must report the process PID once (live leader)
 marker-protection	-type f \( "$@" -printf '%h\0' -o	-type f \( "$@" -printf '' -o	FAIL: the find shim must walk the fixture tree by default and the host /tmp only on request (default)
 x-rule-import	import_keep_action($0) {	0 {	FAIL: --print-rules should import /tmp X rules from --cat-config
-strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
+strict-scan-refusal	(gaps && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
 stale-snapshot-refusal	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (0 && ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	FAIL: stale in-use snapshot must refuse both cleanup output modes without calling the backend
 scan-age-seconds	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1	if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 10) exit 1	FAIL: unset, empty or sufficiently large scan age must allow cleanup (bounded)
 tmpdir-owner-check	((path in path_uid) && id[4] == path_uid[path])	(path in path_uid)	FAIL: TMPDIR must not add protection for a directory owned by another UID
@@ -619,6 +619,31 @@ stat-error-colon-space	if (path == "" || substr(line, i, 2) != ": ") return 0	if
 stat-error-empty-reason	return out["reason"] != ""	return 1	FAIL: malformed or unexpected verify() diagnostic must fail closed (empty-reason)
 stat-error-truncated	if (RT != "\n" || !parse_stat_error(line, parsed)) {	if (!parse_stat_error(line, parsed)) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (truncated)
 stat-error-unexpected	if (!(path in expected) || seen[path] + err_seen[path] >= expected[path]) {	if (0) {	FAIL: malformed or unexpected verify() diagnostic must fail closed (unexpected)
+walk-gaps-preload	if (index(line, "ERROR: ld.so: ") == 1) continue	if (0) continue	FAIL: strict cleanup must work beside a mount point that find cannot look at (preload all
+walk-gaps-preload-only	if (index(line, "ERROR: ld.so: ") == 1) continue	if (index(line, "ERROR: ld.so: ") == 1) { lines++; continue }	FAIL: strict cleanup must refuse a walk that missed something else (only-preload inode
+walk-gaps-cut-line	if (RT != "" &&	if (1 &&	FAIL: strict cleanup must refuse a walk that missed something else (cut-line inode
+walk-gaps-loop	?find: File system loop detected; [^	?find: File system loop found; [^	FAIL: strict cleanup must work beside a mount point that find cannot look at (loop all
+walk-gaps-loop-words	loop detected; [^\047]*\047	loop detected; .*\047	FAIL: strict cleanup must refuse a walk that missed something else (other-words inode
+walk-gaps-mount-point	m[2] in nested) hidden	1) hidden	FAIL: strict cleanup must refuse a walk that missed something else (no-mount inode
+walk-gaps-literal	?find: \047([^\\\047[:cntrl:]]+)\047: .+$/	?find: \047(.+)\047: .+$/	FAIL: a run must tolerate a walk that missed something else and give no counts (quoted-memory all
+walk-gaps-silent	(got || !lines) && !gaps ? 1	got && !gaps ? 1	FAIL: strict cleanup must refuse a walk that missed something else (silent inode
+walk-gaps-exhausted	else if (exhausted(line) && !index(line, "\\")) gaps = 2	else if (0) gaps = 2	FAIL: a run must refuse a walk without descriptors or memory (exhausted inode
+walk-gaps-exhausted-then	else if (!gaps) gaps = 1	else gaps = 1	FAIL: a run must refuse a walk without descriptors or memory (exhausted inode
+walk-gaps-exhausted-inode	status > 1 || gaps == 2 ||	status > 1 ||	FAIL: a run must refuse a walk without descriptors or memory (exhausted inode
+walk-gaps-exhausted-marker	exit gaps	exit !!gaps	FAIL: a run must refuse a walk without descriptors or memory (exhausted marker
+walk-gaps-exhausted-mount	if (RT != "" &&	if (RT != "" && !exhausted(line) &&	FAIL: strict cleanup must work beside a mount point that find cannot look at (memory all
+walk-gaps-exhausted-quoted	 && !index(line, "\\")) gaps = 2	) gaps = 2	FAIL: a run must tolerate a walk that missed something else and give no counts (quoted-memory all
+walk-gaps-inode-gauge	if (walked && status == 1 && gaps) print 1	if (walked && status == 1) print 1	FAIL: a run must count what it removed beside a mount point that find cannot look at (denied all
+walk-gaps-inode-messages	2>\"$WALK_ERRORS\"	2>>\"$WALK_ERRORS\"	FAIL: strict cleanup must work beside a mount point that find cannot look at (moved all
+walk-gaps-marker-messages	2> "$scratch/marker-errors"	2>> "$scratch/marker-errors"	FAIL: strict cleanup must work beside a mount point that find cannot look at (moved all
+walk-gaps-marker	walk_missed_nothing "$scratch/marker-errors" || capture_status=$?	capture_status=1	FAIL: strict cleanup must work beside a mount point that find cannot look at (denied all
+walk-gaps-marker-verdict	walk_missed_nothing "$scratch/marker-errors" || capture_status=$?	:	FAIL: strict cleanup must refuse a walk that missed something else (silent marker
+walk-gaps-marker-status	if [ "$capture_status" -eq 1 ]; then	if [ "$capture_status" -ge 1 ]; then	FAIL: a run must refuse a walk for markers that ends with another status
+walk-gaps-snapshot	walk_missed_nothing "$scratch/snapshot-errors" "$snapshot_mount" || snap	snap	FAIL: --print-removable0 must list what a run removes beside a mount point that find cannot look at (denied all
+walk-gaps-snapshot-verdict	walk_missed_nothing "$scratch/snapshot-errors" "$snapshot_mount" || snap	: || snap	FAIL: --print-removable0 must refuse a walk that missed something else (silent snapshot
+walk-gaps-snapshot-messages	: > "$scratch/snapshot-errors" || exit 1	:	FAIL: --print-removable0 must judge each walk by its own messages
+walk-gaps-snapshot-mount	snapshot_mount='m ' &&	:;	FAIL: --print-removable0 must list what a run removes beside a mount point that find cannot look at (denied all
+snapshot-walk-killed	[ "$?" -eq 1 ] || exit 1	:	FAIL: --dry-run must refuse if find cannot start beside many mounts at long paths
 status-exec-wrapper-match	case "$exec_word" in /*) exec_files=$exec_files$exec_word$nl ;; *) continue ;; esac	case "$exec_word" in /*) ;; *) continue ;; esac	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (wrapper)
 status-exec-any-command	exec_files=$exec_files$exec_path$nl	exec_files=$exec_path$nl	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (second-command)
 status-exec-installed-copy	if [ -f "$status_copy" ] && ! service_runs "$status_copy" &&	if [ -f "$status_copy" ] &&	FAIL: --status must warn once about a tmpcleaner copy only when no ExecStart= command runs it (other-copy)

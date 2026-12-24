@@ -851,7 +851,7 @@ if [ -n "\${AWK_SHIM_INUSE:-}" ] && { [ -n "\${CANONICAL_SCRATCH:-}" ] || { [ -n
 		set -- "\$@" "\$arg"
 	done
 fi
-if [ "\${AWK_SHIM_NO_HOLDERS:-}" = 1 ] && [ -n "\${HOLDERS:-}" ] && [ -n "\${SYMLINKS:-}" ]; then
+if [ "\${AWK_SHIM_NO_HOLDERS:-}" = 1 ] && [ -n "\${HOLDERS:-}" ] && [ -n "\${LAYER_LINKS:-}" ]; then
 	# Let the in-use scan record no holder, so it never writes the holders file.
 	export HOLDERS=
 fi
@@ -8427,6 +8427,8 @@ unshare -rm true 2>/dev/null || status=97
 	printf "%s\n" "X /tmp/job-*/tmp - - - A:1h" "X /tmp/ne[w] - - - A:1h" >> /tmp/work/conf
 	export TMPDIR=/tmp/work TMPCLEANER_CONF=/tmp/work/conf TMPCLEANER_AGE=0
 	mkdir -p /tmp/job-1/tmp /tmp/new && echo old > /tmp/old && echo held > /tmp/held && exec 5< /tmp/held || exit 1
+	# Beside a link that ne[w] could match, --print-rules lists the matches itself.
+	ln -s missing /tmp/next || exit 1
 	mount --bind /tmp /tmp/loop 2>/dev/null || exit 97
 	LC_ALL=C find /tmp -mindepth 1 -maxdepth 1 -name "job-*" > /dev/null 2>&1 && exit 98
 	touch -a -d "13 hours ago" /tmp || exit 1
@@ -24494,9 +24496,15 @@ for number in few many; do
 	lists --print-markers0 /tmp/marked
 	lists --print-expired-markers0
 done
+# find cannot start with that many paths, so there are no counts.
+rc=0
+timeout 60 sh tmpcleaner --dry-run > out 2> err || rc=$?
+[ "$rc" = 1 ] && [ ! -s out ] && grep -Fxq 'tmpcleaner: --dry-run cannot snapshot the cleanup trees' err && ! grep -Fq 'would remove' err ||
+	{ echo "FAIL: --dry-run must refuse if find cannot start beside many mounts at long paths (exit $rc)"; cut -c1-200 err | sed 's/^/  /'; bad=1; }
 rc=0
 timeout 60 sh tmpcleaner > out 2> err || rc=$?
-[ "$rc" = 0 ] || { echo "FAIL: cleanup must succeed beside many mounts at long paths (exit $rc)"; cut -c1-200 err | sed 's/^/  /'; bad=1; }
+[ "$rc" = 0 ] && grep -Fxq 'tmpcleaner: removal counts unavailable: the pre-cleanup snapshot failed' err ||
+	{ echo "FAIL: cleanup must succeed without counts beside many mounts at long paths (exit $rc)"; cut -c1-200 err | sed 's/^/  /'; bad=1; }
 for path in /tmp/idle /tmp/near/old /tmp/a/b/c/old; do
 	[ ! -e "$path" ] || { echo "FAIL: cleanup must remove an old file beside many mounts at long paths ($path)"; bad=1; }
 done
@@ -24505,10 +24513,155 @@ for path in /tmp/held /tmp/source/held /tmp/source/old /tmp/marked/old /tmp/disk
 done
 exit "$bad"
 MANY_MOUNTS
+cat > "$cfg/blind-mounts.sh" <<'BLIND_MOUNTS'
+# Nothing is unseen at a mount point below /tmp that find cannot look at, because cleaning
+# does not enter it. Here a bind mount shows /tmp below itself. The stand-in for find gives
+# its message the words for a FUSE mount of another user, or for one whose server has died.
+# Any other message about the walk, or none, still makes it incomplete.
+export PATH="$2" TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_SUMMARY=json FIND_SHIM_TEST_PID=$$
+cd /work
+real=$(command -v find)
+mv bin/find proc-find
+cat > bin/find <<'FIND'
+#!/bin/sh
+case "$*" in
+	'/proc '*) exec /work/proc-find "$@" ;;
+	*'-printf %D:%i %y %p\0') walk=inode ;;
+	*'! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep'*) walk=marker ;;
+	*-samefile*) walk=snapshot ;;
+	*) exec "$REAL_FIND" "$@" ;;
+esac
+words=denied
+case "$WALK" in all|"$walk") words=$WORDS ;; esac
+say() { printf "find: '%s': %s\n" "$@" >&2; }
+preload="ERROR: ld.so: object 'gone.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored."
+if [ "$words" = moved ] && [ "$walk" != snapshot ] && [ ! -e "moved-$walk" ]; then
+	: > "moved-$walk"
+	say /tmp/idle 'Input/output error'
+	exit 1
+fi
+status=0
+"$REAL_FIND" "$@" 2> messages || status=$?
+[ "$status" -le 1 ] || exit "$status"
+case "$words" in
+	loop) cat messages >&2; exit "$status" ;;
+	denied|moved) say /tmp/dir/blind 'Permission denied' ;;
+	dead) say /tmp/dir/blind 'Transport endpoint is not connected' ;;
+	memory) say /tmp/dir/blind 'Cannot allocate memory' ;;
+	quoted-memory) say '/tmp/bl\303\251nd' 'Cannot allocate memory' ;;
+	exhausted)
+		say /tmp/dir/blind 'Permission denied'
+		say /tmp/plain 'Too many open files'
+		say /tmp/plain 'Input/output error' ;;
+	preload) printf '%s\n' "$preload" >&2; say /tmp/dir/blind 'Permission denied' ;;
+	silent) ;;
+	silent-after) [ -e walked ] || { : > walked; say /tmp/dir/blind 'Permission denied'; } ;;
+	only-preload) printf '%s\n' "$preload" >&2 ;;
+	no-mount) say /tmp/plain 'Permission denied' ;;
+	other-words) printf '%s\n' "find: File system loop detected; '/tmp' is like '/tmp/dir/blind'" >&2 ;;
+	one-more)
+		for _ in $(seq 1000); do say /tmp/dir/blind 'Permission denied'; done
+		say /tmp/plain 'Input/output error'
+		say /tmp/dir/blind 'Permission denied' ;;
+	cut-line) printf '%s' "find: '/tmp/dir/blind': Perm" >&2 ;;
+	killed) kill -KILL $$ ;;
+	status-2) say /tmp/dir/blind 'Permission denied'; exit 2 ;;
+esac
+exit 1
+FIND
+chmod +x bin/find
+export PATH="/work/bin:$2" REAL_FIND="$real"
+printf 'd /tmp - - - mM:12h\n' > conf
+mount -t tmpfs tmpfs /tmp && mkdir -p /tmp/dir/blind /tmp/plain /tmp/marked || exit 1
+echo x | tee /tmp/held /tmp/marked/old /tmp/marked/.tmpcleaner-keep /tmp/plain/recent > /dev/null
+touch -d '2 days ago' /tmp/held /tmp/marked/old /tmp/dir
+mount --bind /tmp /tmp/dir/blind || exit 1
+# find prints an accented letter in the way that this name has literally.
+mkdir '/tmp/bl\303\251nd' && mount -t tmpfs tmpfs '/tmp/bl\303\251nd' || exit 1
+sleep infinity < /tmp/held & holder=$!
+trap 'kill $holder 2>/dev/null' EXIT
+tries=0
+until [ "/proc/$holder/fd/0" -ef /tmp/held ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 1000 ] || { echo 'FAIL: timed out waiting for the holder of a file beside a blind mount'; exit 1; }
+	sleep 0.01
+done
+bad=0
+# Run with the message $1 of the walk $2, where all names every walk.
+run() {
+	case_name="$1 $2" WORDS=$1 WALK=$2
+	export WORDS WALK
+	shift 2
+	rm -rf moved-* walked
+	mkdir -p /tmp/empty && echo x > /tmp/idle && touch -d '2 days ago' /tmp/empty /tmp/idle || exit 1
+	rc=0
+	timeout 60 env "$@" > out 2> err || rc=$?
+	[ -e /tmp/held ] && [ -e /tmp/marked/old ] && [ -e /tmp/plain/recent ] ||
+		{ echo "FAIL: a file in use and a marked directory must stay beside a blind mount ($case_name)"; bad=1; }
+}
+wrong() {
+	echo "$1 ($case_name, exit $rc)"
+	tr '\0' '\n' < out | cat - err | cut -c1-240 | sed 's/^/  /'
+	bad=1
+}
+record() { grep -Fq "\"counts_available\":$1,\"pressure_active\":false,\"partial_protection_walk\":$2}" err; }
+printf '%s\0' /tmp/empty /tmp/idle > want
+kinds='denied dead memory preload moved'
+case "$(LC_ALL=C "$real" /tmp -name none 2>&1)" in
+	*"find: File system loop detected; the following directory is part of the cycle: '/tmp/dir/blind'") kinds="$kinds loop" ;;
+	*) echo 'SKIP: a bind mount of /tmp below itself (find has other words for a loop here)' ;;
+esac
+for kind in $kinds; do
+	run "$kind" all TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 sh tmpcleaner
+	[ "$rc" = 0 ] && [ ! -e /tmp/idle ] && [ ! -e /tmp/empty ] ||
+		wrong 'FAIL: strict cleanup must work beside a mount point that find cannot look at'
+	grep -Fq '"removed_files":1,"removed_directories":1,"removed_bytes":2,' err && record true false ||
+		wrong 'FAIL: a run must count what it removed beside a mount point that find cannot look at'
+	run "$kind" all sh tmpcleaner --print-removable0
+	[ "$rc" = 0 ] && cmp -s want out || wrong 'FAIL: --print-removable0 must list what a run removes beside a mount point that find cannot look at'
+done
+run denied all sh tmpcleaner --dry-run
+[ "$rc" = 0 ] && grep -Fq '"would_remove_files":1,"would_remove_directories":1,"would_remove_bytes":2,' err ||
+	wrong 'FAIL: --dry-run must not count the directory above a mount point that find cannot look at'
+for kind in silent only-preload no-mount other-words one-more cut-line; do
+	for walk in inode marker; do
+		run "$kind" "$walk" TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 sh tmpcleaner
+		[ "$rc" = 1 ] && [ -e /tmp/idle ] && record false true || wrong 'FAIL: strict cleanup must refuse a walk that missed something else'
+	done
+	run "$kind" snapshot sh tmpcleaner --print-removable0
+	[ "$rc" = 1 ] && [ ! -s out ] && grep -Fxq 'tmpcleaner: --print-removable0 snapshot before the preview is incomplete' err ||
+		wrong 'FAIL: --print-removable0 must refuse a walk that missed something else'
+done
+run silent-after snapshot sh tmpcleaner --print-removable0
+[ "$rc" = 1 ] && [ ! -s out ] && grep -Fxq 'tmpcleaner: --print-removable0 snapshot after the preview is incomplete' err ||
+	wrong 'FAIL: --print-removable0 must judge each walk by its own messages'
+for kind in no-mount quoted-memory; do
+	run "$kind" all sh tmpcleaner
+	[ "$rc" = 0 ] && [ ! -e /tmp/idle ] && record false true || wrong 'FAIL: a run must tolerate a walk that missed something else and give no counts'
+done
+# Without descriptors or memory a walk has failed. A mount point only repeats what its server says.
+for walk in inode marker; do
+	run exhausted "$walk" sh tmpcleaner
+	[ "$rc" = 1 ] && [ -e /tmp/idle ] || wrong 'FAIL: a run must refuse a walk without descriptors or memory'
+done
+# A signal leaves an unknown part of the tree unseen.
+for mode in --dry-run --suggest-exclusions --print-removable0; do
+	run killed snapshot sh tmpcleaner "$mode"
+	[ "$rc" = 1 ] && [ ! -s out ] && ! grep -Fq '(about' err && grep -Fxq "tmpcleaner: $mode cannot snapshot the cleanup trees" err ||
+		wrong "FAIL: $mode must refuse if a signal ends its walk"
+	[ "$mode" != --dry-run ] || grep -Fq '"would_remove_bytes":0,"counts_available":false,' err || wrong 'FAIL: the record of a preview must have no counts if a signal ends its walk'
+done
+run killed snapshot TMPCLEANER_SUMMARY= sh tmpcleaner
+[ "$rc" = 0 ] && [ ! -e /tmp/idle ] && grep -Fxq 'tmpcleaner: removal counts unavailable: the pre-cleanup snapshot failed' err ||
+	wrong 'FAIL: a run must clean without counts if a signal ends the walk before it'
+run status-2 marker sh tmpcleaner
+[ "$rc" = 1 ] && [ -e /tmp/idle ] || wrong 'FAIL: a run must refuse a walk for markers that ends with another status'
+exit "$bad"
+BLIND_MOUNTS
 mkdir "$cfg/mount-sources"
-for layout in mount directory overlay chroot tmpfs subvolume many covered; do
+for layout in mount directory overlay chroot tmpfs subvolume many covered blind; do
 	cases=$cfg/other-devices.sh
-	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; many|covered) cases=$cfg/many-mounts.sh ;; esac
+	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; many|covered) cases=$cfg/many-mounts.sh ;; blind) cases=$cfg/blind-mounts.sh ;; esac
 	status=0
 	unshare -rm true 2>/dev/null || status=77
 	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
@@ -24545,7 +24698,7 @@ for layout in mount directory overlay chroot tmpfs subvolume many covered; do
 		*) echo "FAIL: mount source fixture ($layout, exit $status)"; fail=1 ;;
 	esac
 done
-rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh" "$cfg/other-devices.sh" "$cfg/many-mounts.sh"
+rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh" "$cfg/other-devices.sh" "$cfg/many-mounts.sh" "$cfg/blind-mounts.sh"
 
 # A regular .tmpcleaner-keep file one or two levels below /tmp keeps its
 # directory until the marker is deleted, while a symlinked marker does not.
