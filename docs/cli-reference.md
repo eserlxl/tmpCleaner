@@ -226,10 +226,11 @@ narrowing rules below. Expansion, suggestions, previews and cleanup match
 filename bytes in the C locale. `?` matches one byte, so `job-??` matches
 `job-é` when `é` is encoded in UTF-8. Bracket ranges use byte order.
 
-A final-component glob can stay in the printed rules when its
-matches are clear of protection and mount boundaries. When a wildcard selects
-parent directories or could select a protected root, `--print-rules` shows
-an unaged `x` for the pattern and, for each eligible target, a line of the
+A final-component glob can stay in the printed rules when its matches are clear
+of protection and mount boundaries. When a wildcard selects parent directories
+or could select a protected root, or when the scan of `/tmp` was incomplete,
+such as beside a FUSE mount whose daemon has died, `--print-rules` shows an
+unaged `x` for the pattern and, for each eligible target, a line of the
 original type: an `X` for an `X` pattern, or an aged `x` with the same age for
 an aged `x` pattern. The unaged `x` keeps newly appearing matches until the
 next scan. For example, `'--prefix=/tmp/job-*'` selects the configured

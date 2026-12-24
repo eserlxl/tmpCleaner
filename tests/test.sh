@@ -8278,7 +8278,8 @@ private_tmp_top=
 # the link beside the socket of a Chromium-based program. Both runs clean all of
 # /tmp, so they need one of their own.
 status=0
-unshare -rm sh -c '
+unshare -rm true 2>/dev/null || status=97
+[ "$status" = 97 ] || unshare -rm sh -c '
 	exec 3< "$1" 4< "$2" && mount -t tmpfs -o mode=1777 tmpfs /tmp 2>/dev/null && mkdir /tmp/work || exit 97
 	cat <&3 > /tmp/work/program && cat <&4 > /tmp/work/shipped && : > /tmp/work/.tmpcleaner-keep || exit 1
 	grep -v -e "^x /tmp/systemd-private-[*]/tmp/" -e "/SingletonCookie$" /tmp/work/shipped > /tmp/work/bare
@@ -8315,6 +8316,40 @@ case "$status" in
 	*)
 		cat "$cfg/private-tmp.out"
 		echo "FAIL: the shipped configuration must keep old files in the private /tmp of a service (exit $status)"
+		fail=1 ;;
+esac
+# find exits 1 for a directory with a child that it may not look at, such as the
+# root of a FUSE mount of another user. A bind mount of /tmp in /tmp does the same.
+status=0
+unshare -rm true 2>/dev/null || status=97
+[ "$status" = 97 ] || unshare -rm sh -c '
+	exec 3< "$1" 4< "$2" && mount -t tmpfs -o mode=1777,strictatime tmpfs /tmp 2>/dev/null && mkdir /tmp/work /tmp/loop || exit 97
+	cat <&3 > /tmp/work/program && cat <&4 > /tmp/work/conf && : > /tmp/work/.tmpcleaner-keep || exit 1
+	printf "%s\n" "X /tmp/job-*/tmp - - - A:1h" "X /tmp/ne[w] - - - A:1h" >> /tmp/work/conf
+	export TMPDIR=/tmp/work TMPCLEANER_CONF=/tmp/work/conf TMPCLEANER_AGE=0
+	mkdir -p /tmp/job-1/tmp /tmp/new && echo old > /tmp/old && echo held > /tmp/held && exec 5< /tmp/held || exit 1
+	mount --bind /tmp /tmp/loop 2>/dev/null || exit 97
+	LC_ALL=C find /tmp -mindepth 1 -maxdepth 1 -name "job-*" > /dev/null 2>&1 && exit 98
+	touch -a -d "13 hours ago" /tmp || exit 1
+	before=$(stat -c %x /tmp)
+	sh /tmp/work/program --print-rules > /tmp/work/rules || { echo "--print-rules: exit $?"; exit 1; }
+	[ "$(stat -c %x /tmp)" = "$before" ] || { echo "--print-rules changed the access time of /tmp"; exit 1; }
+	for rule in "x /tmp/job-*/tmp" "X \"/tmp/job-1/tmp\" - - - A:1h" "x /tmp/ne[w]" "X \"/tmp/new\" - - - A:1h"; do
+		grep -Fxq -e "$rule" /tmp/work/rules || { echo "no rule: $rule"; grep -e /job- -e /ne /tmp/work/rules; exit 1; }
+	done
+	sh /tmp/work/program --dry-run > /tmp/work/out 2>&1 || { echo "--dry-run: exit $?"; cat /tmp/work/out; exit 1; }
+	grep -Fxq "Would remove \"/tmp/old\"" /tmp/work/out && ! grep -Fq "/tmp/held" /tmp/work/out && [ -e /tmp/old ] ||
+		{ echo "--dry-run:"; cat /tmp/work/out; exit 1; }
+	sh /tmp/work/program > /tmp/work/out 2>&1 || { echo "cleanup: exit $?"; cat /tmp/work/out; exit 1; }
+	[ ! -e /tmp/old ] && [ -e /tmp/held ] && [ -d /tmp/job-1/tmp ] || { echo "after the cleanup:"; ls -A /tmp; exit 1; }
+' sh "$here/tmpcleaner" "$here/tmpcleaner.conf" > "$cfg/glob-lookup.out" 2>&1 || status=$?
+case "$status" in
+	0) ;;
+	97) echo 'SKIP: X globs beside a mount that find cannot look up (unshare -rm or a mount in it is refused)' ;;
+	98) echo 'SKIP: X globs beside a mount that find cannot look up (find reports no loop here)' ;;
+	*)
+		cat "$cfg/glob-lookup.out"
+		echo "FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it (exit $status)"
 		fail=1 ;;
 esac
 for rule_type in X x; do

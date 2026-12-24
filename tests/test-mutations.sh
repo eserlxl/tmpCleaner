@@ -144,6 +144,10 @@ inuse-scratch-filter	$0 != canonical && index($0, canonical "/") != 1 { printf	1
 tmp-symlink-refusal	if (canonical_tmp != "/tmp")	if (0)	FAIL: a symlinked /tmp must refuse
 denial-alias	resolve_path -- "$denied" && [ "$resolved_path" = "$denied" ] || return 1	:	FAIL: --check must judge only paths unaffected by a partial preview (alias)
 held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment preview must announce dry-run without removals or metrics, and print one preview record matching the summary
+x-glob-lookup-refusal	system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0	0	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
+x-glob-unlisted-accepted	system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0	1	FAIL: unreadable X glob parent must force re-enumeration and stop
+x-glob-listing-atime	system(walk "LC_ALL=C ls	system("LC_ALL=C ls	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
+x-glob-lookup-literal	> /dev/null 2>&1") == 0)) literal_targets = 1	> /dev/null 2>&1") == 0)) base_kind = ""	FAIL: a mount in /tmp that find cannot look up must not stop the cleanup beside it
 x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
 check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (an unaged X and the d rule it inherits from)
 top-group-unknown-owner	key = (path in owners) ? "o" owners[path] : "u"	key = (path in owners) ? "o" owners[path] : "o"	FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner

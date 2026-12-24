@@ -3499,7 +3499,7 @@ filter_rules() {
 		}
 		# Expand one component at a time in the same C locale as tmpfiles.
 		# Check the directory before opening it, even if the rest has no matches.
-		function x_targets(base, tail, known_canonical, kind, slash, part, cmd, saved, got, status, entry, child, prefix, mount, canonical_base, literal_suffix, base_kind, rc) {
+		function x_targets(base, tail, known_canonical, kind, slash, part, walk, cmd, saved, got, status, entry, child, prefix, mount, canonical_base, literal_suffix, base_kind, rc) {
 			while (tail != "") {
 				slash = index(tail, "/")
 				part = slash ? substr(tail, 1, slash - 1) : tail
@@ -3517,9 +3517,9 @@ filter_rules() {
 				if (base_kind != "dir") refuse("cannot enumerate " type " glob")
 				# Validation alone can reuse the inode walk. Accounting needs the matching names.
 				if (!collect_x && !literal_targets && !possible_symlink(base, part)) return
-				cmd = "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
+				walk = ENVIRON["ATIME_WALK"] != "" ? "sh \"$ATIME_WALK\" env " : ""
+				cmd = walk "LC_ALL=C find -H " quote(base) " -ignore_readdir_race -mindepth 1 -maxdepth 1 -name " quote(part)
 				if (substr(part, 1, 1) != ".") cmd = cmd " ! -name " quote(".*")
-				if (ENVIRON["ATIME_WALK"] != "") cmd = "sh \"$ATIME_WALK\" env " cmd
 				cmd = cmd " -printf " quote("%y%p\\0") " 2>/dev/null"
 				saved = RS; RS = "\0"
 				while ((got = (cmd | getline entry)) > 0) {
@@ -3532,7 +3532,10 @@ filter_rules() {
 				RS = saved
 				status = close(cmd)
 				# -ignore_readdir_race covers children. The starting directory can vanish too.
-				if (status == 1 && got == 0 && ((base_kind = path_kind(base, 1)) == "missing" || base_kind == "other")) literal_targets = 1
+				# find also exits 1 for a child it may not look at, such as the root of a FUSE mount of another user.
+				# If the listing itself works (ls -f looks up no child), a match that find missed stays whole.
+				if (status == 1 && got == 0 && ((base_kind = path_kind(base, 1)) == "missing" || base_kind == "other" ||
+					system(walk "LC_ALL=C ls -f " quote(base) " > /dev/null 2>&1") == 0)) literal_targets = 1
 				else if (status != 0 || got < 0) refuse("cannot enumerate " type " glob")
 				return
 			}
