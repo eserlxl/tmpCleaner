@@ -553,6 +553,7 @@ if [ "\$1" = /tmp ]; then
 fi
 case "\${FIND_SHIM_FAIL:-}:\$*" in
 	markers-unreadable:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 1 ;;
+	markers-died:*"-name .tmpcleaner-keep"*) "$(command -v find)" "\$@"; exit 2 ;;
 esac
 # Age a marker right after each marker walk, as if its age crossed the limit mid-run.
 if [ -n "\${FIND_SHIM_MARKER_AGE_AFTER:-}" ]; then
@@ -3085,6 +3086,182 @@ if [ "$bind_running" = 1 ]; then
 		fail=1
 	fi
 fi
+# A scratch file that cannot be written must stop a run: a list that is cut would let it
+# delete what the list names. One file at a time lies on a filesystem without a free
+# block. The real backend reads a package's exclusion, and exits 0 if it cannot write.
+cat > "$cfg/full-scratch.sh" <<'FULL_SCRATCH'
+base=$1
+export FIND_SHIM_TEST_PID=$$ TMPCLEANER_CONF=$base/conf PATH=$base/bin:$PATH
+unset TMPDIR
+page=$(getconf PAGESIZE)
+cd "$base" && mkdir bin full page || exit 1
+mount -t tmpfs -o size=8m,mode=1777 tmpfs /tmp && mount -t tmpfs tmpfs /run &&
+	mount -t tmpfs -o size=2m tmpfs /dev/shm &&
+	mount -t tmpfs -o "size=$page,mode=755" tmpfs full &&
+	mount -t tmpfs -o "size=$page,mode=755" tmpfs page || exit 97
+mv find bin/find
+cat > bin/mktemp <<MKTEMP
+#!/bin/sh
+d=\$("$(command -v mktemp)" "\$@") || exit 1
+[ -z "\${ELSEWHERE:-}" ] || ln -s "\$ELSEWHERE" "\$d/\${ELSEWHERE##*/}" || exit 1
+printf '%s\n' "\$d"
+MKTEMP
+chmod +x bin/mktemp
+head -c "$page" /dev/zero > full/filler
+mkdir /run/tmpfiles.d
+# The last rule names /tmp itself and is left out, but gawk has to look %T up for it.
+printf 'x /tmp/package\nx %%T\n' > /run/tmpfiles.d/zz-package.conf
+printf 'q /tmp 1777 root root 10d\n' > /run/tmpfiles.d/tmp.conf
+printf 'd /tmp - - - mM:12h\n' > plain.conf
+bad=0
+lay() {
+	cp plain.conf conf
+	find /tmp -mindepth 1 -delete
+	mkdir /tmp/package /tmp/marked
+	touch /tmp/package/f /tmp/marked/f /tmp/marked/.tmpcleaner-keep /tmp/held /tmp/old
+	find /tmp -mindepth 1 -exec touch -d '2 days ago' {} +
+	exec 8< /tmp/held
+}
+run() {
+	rc=0
+	timeout -k 5 60 sh tmpcleaner "$@" > out 2> err || rc=$?
+	lost=
+	for path in package/f marked/f held; do [ -e "/tmp/$path" ] || lost="$lost, without $path"; done
+}
+show() { sed 's/^/  /' err; bad=1; }
+refused() {
+	[ "$rc" = 1 ] && [ -z "$lost" ] && [ -e /tmp/old ] && grep -Fq 'nothing was removed' err || {
+		echo "FAIL: a run must refuse when a scratch file cannot be written ($1, exit $rc$lost)"; show; }
+}
+cleaned() {
+	[ "$rc" = 0 ] && [ -z "$lost" ] && [ ! -e /tmp/old ] || { echo "$1 (exit $rc$lost)"; show; }
+}
+lay
+run
+cleaned 'FAIL: a run with enough space must keep the protected files and remove the old one'
+mkdir /tmp/disk
+mount -t tmpfs tmpfs /tmp/disk || exit 97
+lay_beside() { umount /tmp/disk; lay; mkdir /tmp/disk; mount -t tmpfs tmpfs /tmp/disk; }
+for file in cat capture-status inuse markers keep-probe nested-mounts; do
+	lay_beside
+	ELSEWHERE=$base/full/$file run
+	refused "$file"
+done
+umount /tmp/disk
+lay
+TMPCLEANER_MARKER_AGE=1d ELSEWHERE=$base/full/expired-markers run
+refused expired-markers
+# The configuration fills the only block, so the rules of the packages find no space.
+lay
+{ cat plain.conf; printf "#%0$((page - $(wc -c < plain.conf) - 2))d\n" 0; } > conf
+ELSEWHERE=$base/page/rules-raw run
+refused rules-raw
+# A socket in /tmp makes the scan read the state of an open socket, which writes out the
+# files in use that it has found so far. /tmp lists its newest entry first.
+if command -v python3 > /dev/null; then
+	python3 -c '
+import socket, time
+kept = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM), socket.socket(socket.AF_UNIX)]
+open("ready", "w").close()
+time.sleep(600)' &
+	holder=$!
+	tries=0
+	until [ -e ready ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 1000 ] || { echo 'FAIL: timed out waiting for the socket holder'; exit 1; }
+		sleep 0.01
+	done
+	lay
+	rm /tmp/held
+	python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/tmp/socket")'
+	touch -d '2 days ago' /tmp/held /tmp/socket
+	exec 8< /tmp/held
+	ELSEWHERE=$base/full/inuse run
+	refused 'inuse before a socket'
+	kill "$holder"
+	wait "$holder" 2> /dev/null
+else
+	echo 'SKIP: list of files in use before a socket (python3 is unavailable)'
+fi
+lay
+ELSEWHERE=/nonexistent/capture-status run --check /tmp/old
+[ "$rc" = 2 ] && [ ! -s out ] || { echo "FAIL: --check must exit 2 when a scratch file cannot be created (exit $rc)"; show; }
+for mode in --dry-run '--dry-run --summary-only' --print-removable0; do
+	# shellcheck disable=SC2086 # two options
+	ELSEWHERE=$base/full/stderr run $mode
+	[ "$rc" = 1 ] && [ ! -s out ] && grep -Fxq "tmpcleaner: cannot write the ${mode%% *} scratch file" err || {
+		echo "FAIL: a preview must stop when it cannot store its lines ($mode, exit $rc)"; show; }
+done
+rc=0
+sh tmpcleaner --dry-run >&- 2> err || rc=$?
+[ "$rc" = 0 ] && grep -Fxq 'Would remove "/tmp/old"' err || {
+	echo "FAIL: --dry-run must work with a closed standard output (exit $rc)"; show; }
+for file in cat tmp-age; do
+	ELSEWHERE=$base/full/$file run --status
+	grep -Fxq 'distribution cleaner: unknown (systemd-tmpfiles --cat-config failed)' out || {
+		echo "FAIL: --status must not take a scratch file that it cannot write for no age limit ($file)"
+		grep '^distribution' out
+		show
+	}
+done
+printf 'd /etc - - - 1h\n' > bad.conf
+{ cat plain.conf; echo 'x /tmp/mine'; } > conf
+cp plain.conf new.conf
+for file in dropins-merged missing-exclusions; do
+	case "$file" in
+		dropins-merged) set -- --check-config "--drop-in=$base/bad.conf" ;;
+		*) cp new.conf conf.new; set -- --print-missing-exclusions=new ;;
+	esac
+	ELSEWHERE=$base/full/$file run "$@"
+	[ "$rc" = 1 ] && [ ! -s out ] || {
+		echo "FAIL: a configuration check must fail when it cannot write a scratch file ($file)"; show; }
+done
+# The list of the marker walk is stored here, but the exit status of find is not.
+mv bin/find bin/other-find
+cat > bin/find <<FIND
+#!/bin/sh
+case "\$*" in
+	*' -name .tmpcleaner-keep '*) for stored in /tmp/tmp.*/capture-status; do ln -sf "$base/full/status" "\$stored"; done ;;
+esac
+exec "$base/bin/other-find" "\$@"
+FIND
+chmod +x bin/find
+lay
+run
+refused 'status of the marker walk'
+grep -Fq 'five walks of /tmp for .tmpcleaner-keep markers ended early' err || {
+	echo 'FAIL: a marker walk whose exit status cannot be stored must be repeated'; show; }
+mv bin/other-find bin/find
+# With little space in /tmp the scratch directory lies in /dev/shm.
+lay
+head -c 8m /dev/zero > /tmp/fill 2> /dev/null
+truncate -s -16K /tmp/fill
+run
+cleaned 'FAIL: a run must clean a nearly full /tmp'
+umount /dev/shm
+mount -t tmpfs -o size=512k tmpfs /dev/shm
+lay
+mkdir /tmp/marked/more
+head -c $((7680 * 1024)) /dev/zero > /tmp/marked/more/fill
+run
+cleaned 'FAIL: a run must use a scratch place with less than 1 MiB if there is no other'
+exit "$bad"
+FULL_SCRATCH
+status=0
+scope_outside=$(outside_tmpdir tmpcleaner-full)
+unshare -rm true 2>/dev/null || status=97
+if [ "$status" = 0 ]; then
+	cp "$here/tmpcleaner" "$scope_outside/tmpcleaner"
+	cp "$cfg/proc-find" "$scope_outside/find"
+	PATH=$(shimless_path) unshare -rm sh -- "$cfg/full-scratch.sh" "$scope_outside" < /dev/null || status=$?
+fi
+case "$status" in
+	0) ;;
+	97) echo 'SKIP: scratch files without space (a tmpfs mount in a user namespace is not permitted)' ;;
+	*) fail=1 ;;
+esac
+rm -rf "$scope_outside" "$cfg/full-scratch.sh"
+scope_outside=
 # Without unshare, scratch creation still falls back to /dev/shm (and removes
 # a partial primary directory when a byte cannot be written to scratch), and
 # aborts when both scratch locations fail.
@@ -18848,7 +19025,13 @@ PY
 else
 	echo 'SKIP: listener after network namespace change (needs unshare -rn and Python os.unshare with CLONE_NEWNET)'
 fi
-for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=verify-short STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=walk-unlisted FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers CAT_SHIM_FAIL=1; do
+cat <<SHIM > "$shimdir/sort"
+#!/bin/sh
+"$(command -v sort)" "\$@" || exit \$?
+case "\${SORT_SHIM_FAIL:-}:\$*" in exclusions:*/ancestors) exit 2 ;; esac
+SHIM
+chmod +x "$shimdir/sort"
+for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify STAT_SHIM_FAIL=verify-silent STAT_SHIM_FAIL=verify-short STAT_SHIM_FAIL=silent STAT_SHIM_FAIL=killed STAT_SHIM_FAIL=verify-killed FIND_SHIM_FAIL=walk FIND_SHIM_FAIL=walk-unlisted FIND_SHIM_FAIL=killed FIND_SHIM_FAIL=walk-killed FIND_SHIM_FAIL=markers FIND_SHIM_FAIL=markers-died SORT_SHIM_FAIL=exclusions CAT_SHIM_FAIL=1; do
 	status=0
 	shim_rules=$(env "$scanfail" TMPCLEANER_CONF="$conf" sh "$here/tmpcleaner" --print-rules 2>"$cfg/rules.err") || status=$?
 	if [ "$status" -ne 1 ] || [ -n "$shim_rules" ]; then
@@ -18893,9 +19076,13 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 	env "$scanfail" TMPCLEANER_FULL_PERCENT=$scan_threshold TMPCLEANER_FULL_AGE=30m \
 		TMPCLEANER_METRICS=$cfg/failure.prom CLEAN_SHIM_MARKER=$cfg/failed-clean TMPCLEANER_CONF="$cfg/scan.conf" sh "$here/tmpcleaner" >/dev/null 2>&1 || status=$?
 	# A failed marker walk leaves completeness unknown, unless the in-use walk already
-	# proved it partial (on hosts whose /tmp holds unreadable directories).
-	walk_metric='^tmpcleaner_partial_protection_walk NaN$'
-	[ "$scanfail" != FIND_SHIM_FAIL=markers ] || walk_metric='^tmpcleaner_partial_protection_walk (NaN|1)$'
+	# proved it partial (on hosts whose /tmp holds unreadable directories). Both walks are
+	# over when the exclusions are sorted.
+	case "$scanfail" in
+		FIND_SHIM_FAIL=markers*) walk_metric='^tmpcleaner_partial_protection_walk (NaN|1)$' ;;
+		SORT_SHIM_FAIL=*) walk_metric='^tmpcleaner_partial_protection_walk [01]$' ;;
+		*) walk_metric='^tmpcleaner_partial_protection_walk NaN$' ;;
+	esac
 	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ -e "$cfg/failed-clean" ] || ! failure_metrics_ok "$scan_pressure" ||
 		! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/failure.prom" ||
 		! grep -Eq "$walk_metric" "$cfg/failure.prom"; then
@@ -18910,6 +19097,7 @@ for scanfail in STAT_SHIM_FAIL=tmp STAT_SHIM_FAIL=cached STAT_SHIM_FAIL=verify S
 		fail=1
 	fi
 done
+rm -f "$shimdir/sort"
 fresh2=$(mktemp -d "$dir/scan.XXXXXX")
 touch "$fresh2/old"
 old "$fresh2/old"
@@ -23698,6 +23886,22 @@ for path; do
 	[ -e "$path" ] || { printf '%s\n' "FAIL: cleanup must keep the file behind a loop device ($layout: $path)"; bad=1; }
 done
 [ ! -e /tmp/images/deleted ] || { echo "FAIL: cleanup must remove a new file with the name of a deleted loop file ($layout)"; bad=1; }
+# gawk runs the shell that lists the devices. This one cannot do that.
+shell=$(realpath /bin/sh)
+mkdir shell
+cp "$shell" shell/sh
+cat > shell/broken <<'BROKEN'
+#!/work/shell/sh
+case "$2" in *'/sys/block/loop'*) exit 127 ;; esac
+exec /work/shell/sh "$@"
+BROKEN
+chmod +x shell/broken
+mkdir -p /tmp/neighbor
+touch -d '2 days ago' /tmp/neighbor/old
+mount --bind shell/broken "$shell"
+run
+umount "$shell"
+[ "$rc" = 1 ] && [ -e /tmp/neighbor/old ] || { echo "FAIL: cleanup must remove nothing if the loop devices cannot be listed ($layout, exit $rc)"; bad=1; }
 rm -r /sys/block/loop?/loop
 run
 for path; do

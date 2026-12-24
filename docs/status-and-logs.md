@@ -821,14 +821,17 @@ scratch files therefore live under `/run/tmpcleaner`, outside `/tmp`, and a full
 set for the service would also make `%T` exclusions resolve to that directory
 instead of `/tmp`, which is why the shipped unit sets none.
 
-When the chosen location cannot create the directory or store a byte in it (for
-example a full `/tmp`), `tmpcleaner` retries once with a private scratch
-directory under `/dev/shm`; if that fails too, it stops with
+When the chosen location cannot create the directory or store 1 MiB in it (for
+example a full or nearly full `/tmp`), `tmpcleaner` uses a private scratch
+directory under `/dev/shm`. If that has no room for 1 MiB either, the first of
+the two that can store a byte is used; if neither can, `tmpcleaner` stops with
 `tmpcleaner: cannot create a scratch directory` (exit 1, or 2 for
 `--check`/`--check0`) before anything is cleaned. When a write fails while the
 run still reads its options and configuration, it stops with a diagnostic such as
 `tmpcleaner: cannot write a scratch file` and the same exit statuses, also before
-anything is cleaned.
+anything is cleaned. A write that fails while the run collects its rules and the
+paths to keep stops it in the same way with `nothing was removed`, because a cut
+list could lack a path to keep.
 
 The scan for files in use needs the most room and time. It lists the open files
 of every thread, because a thread can have open files of its own. The cost of a

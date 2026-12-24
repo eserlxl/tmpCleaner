@@ -23,8 +23,31 @@ walk-cut-not-repeated	} while (!complete && status == 1 && ++cut < 5)	} while (0
 walk-without-root	if (!walked || !complete || status < 0	if (!complete || status < 0	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (FIND_SHIM_FAIL=walk-unlisted)
 walk-cut-never-refused	if (!walked || !complete || status < 0	if (!walked || status < 0	FAIL: a walk that a moved directory cut short must be repeated or stop the run (inode, 9 moves: exit 0)
 walk-cut-raw-name	the last one near " masked(path))	the last one near " path)	FAIL: only a run without a full walk may stop, and it must say why (inode, 9 moves)
-marker-walk-cut-not-repeated	[ "$walk_status" -eq 1 ] && [ ! -s "$scratch/marker-walk-end" ] || break	break	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 1 moves: exit 1)
-marker-walk-cut-never-refused	[ -s "$scratch/marker-walk-end" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 9 moves: exit 0)
+marker-walk-cut-not-repeated	[ "$capture_status" -le 1 ] && [ -z "$walk_ended" ] || break	break	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 1 moves: exit 1)
+marker-walk-cut-never-refused	[ -n "$walk_ended" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 9 moves: exit 0)
+capture-write	} | cat > "$capture_file" && IFS=	} | cat > "$capture_file"; IFS=	FAIL: a preview must stop when it cannot store its lines (--dry-run, exit
+capture-status-write	IFS= read -r capture_status < "$scratch/capture-status"	{ IFS= read -r capture_status < "$scratch/capture-status" || capture_status=0; }	FAIL: a run must refuse when a scratch file cannot be written (capture-status, exit 0
+capture-status-lost	{ capture_status=1; return 1; }	return 1	FAIL: a marker walk whose exit status cannot be stored must be repeated
+expired-markers-write	-printf 'expired %p\0'	-fprint0 "$expired_markers"	FAIL: a run must refuse when a scratch file cannot be written (expired-markers, exit 0
+capture-status-open	true > "$scratch/capture-status" || return 1	: > "$scratch/capture-status" || return 1	FAIL: --check must exit 2 when a scratch file cannot be created (exit 1)
+cat-config-status	parsed_tmpfiles "$@" && [ "$capture_status" -eq 0 ] || return 1	parsed_tmpfiles "$@" || return 1	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (CAT_SHIM_FAIL=1)
+status-cat-config-status	parsed_tmpfiles --cat-config 2>/dev/null && [ "$capture_status" -eq 0 ] &&	parsed_tmpfiles --cat-config 2>/dev/null &&	FAIL: --status on systemd 255 must report an unknown distribution cleaner with exit 0 when --cat-config fails
+status-age-write	if (fflush() != 0) exit 1  # A plain exit would hide a write error.	# A plain exit would hide a write error.	FAIL: --status must not take a scratch file that it cannot write for no age limit (tmp-age)
+dry-run-write	3>&1 || preview_not_written "$arg"	3>&1 || :	FAIL: a preview must stop when it cannot store its lines (--dry-run, exit 1)
+print-removable-write	3>&2 || preview_not_written "$arg"	3>&2 || :	FAIL: a preview must stop when it cannot store its lines (--print-removable0, exit 1)
+dry-run-closed-stdout	true 2>/dev/null 3>&1 || exec > /dev/null	:	FAIL: --dry-run must work with a closed standard output (exit 1)
+in-use-write	printf ""; if (fflush() != 0) exit 1	{}	FAIL: a run must refuse when a scratch file cannot be written (inuse, exit 0
+in-use-earlier-write	printf ""; if (fflush() != 0) exit 1	if (fflush() != 0) exit 1	FAIL: a run must refuse when a scratch file cannot be written (inuse before a socket, exit 0
+nested-mounts-write	if (fflush() != 0) exit 1  # The close() below would drop a write error.	# The close() below would drop a write error.	FAIL: a run must refuse when a scratch file cannot be written (nested-mounts, exit 0
+keep-probe-write	if (fflush() != 0 || close(keep_rules) != 0) exit 1	if (close(keep_rules) != 0 || fflush() != 0) exit 1	FAIL: a run must refuse when a scratch file cannot be written (keep-probe, exit 0
+package-rules-write	END { printf "" }	END { }	FAIL: a run must refuse when a scratch file cannot be written (rules-raw, exit 0
+dropins-write	if (got < 0 || fflush() != 0 || close(append) != 0) exit 1	if (got < 0 || close(append) != 0) exit 1	FAIL: a configuration check must fail when it cannot write a scratch file (dropins-merged)
+missing-exclusions-write	if (fflush() != 0) exit 1  # close(live_file) would drop a write error.	# close(live_file) would drop a write error.	FAIL: a configuration check must fail when it cannot write a scratch file (missing-exclusions)
+scratch-probe-size	try_scratch "$scratch_base" 1048576 &&	try_scratch "$scratch_base" 1 &&	FAIL: a run must clean a nearly full /tmp
+scratch-probe-any-size	! try_scratch "$scratch_base" 1 && ! try_scratch /dev/shm 1; then	:; then	FAIL: a run must use a scratch place with less than 1 MiB if there is no other
+loop-list-failure	if (got < 0 || close(cmd) != 0) exit 1	close(cmd)	FAIL: cleanup must remove nothing if the loop devices cannot be listed (mount, exit 0)
+ancestors-sort-status	"$scratch/ancestors" > "$2" || return 1	"$scratch/ancestors" > "$2" || :	FAIL: real run should exit 1 and keep old files when the scan fails (SORT_SHIM_FAIL=exclusions)
+marker-walk-status	[ "$capture_status" -le 1 ] || return 1	:	FAIL: real run should exit 1 and keep old files when the scan fails (FIND_SHIM_FAIL=markers-died)
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
 in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want((overlay ? "" : tmpdev) ":" fields[5], pid)	if (fields[4] == devhex) want((overlay ? "" : tmpdev) ":" fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
 overlay-descriptor-device	if (id[1] == tmpdev || overlay) want(	if (id[1] == tmpdev) want(	FAIL: cleanup must keep a file in use (overlay: /tmp/low-held)
@@ -253,7 +276,7 @@ rule-age-infinity-selector	return age ~ /^~?([abcmABCM]+:)?[ \t]*infinity[ \t]*$
 owner-state-infinity-unaged	&& f[6] != "-" && !infinite_age(f[6])) ? 1 : 0)	&& f[6] != "-") ? 1 : 0)	FAIL: first-wins unaged strict-ancestor duplicate d (infinity) must allow narrowing X glob
 drop-in-escape-backslash	gsub(/\\/, "\\\\&", p)	gsub(/\\/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing backslashes and octal digits
 drop-in-escape-newline	gsub(/\n/, "\\n", p)	gsub(/\n/, "&", p)	FAIL: --check-config --drop-in must round-trip staged paths containing embedded newlines
-scratch-probe-write	{ printf x > "$scratch/.probe"; } 2>/dev/null	:	FAIL: unwritable RUNTIME_DIRECTORY and /dev/shm scratch must clean up both dirs and exit 1
+scratch-probe-write	{ head -c "$2" /dev/zero > "$scratch/.probe"; } 2>/dev/null	:	FAIL: unwritable RUNTIME_DIRECTORY and /dev/shm scratch must clean up both dirs and exit 1
 probe-rules-status73-filter	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ] && probe_without_parse_errors "$scratch/probe-errors"; }; then	{ [ "$probe_allow_73" = 1 ] && [ "$probe_status" -eq 73 ]; }; then	FAIL: systemd 255 exclusion probe must reject status 73 with an error <stdin>:N: diagnostic (prefixed)
 check-expired-markers-lookup	LC_ALL=C grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/expired-markers" || expired_rc=$?	{ [ ! -s "$scratch/nested-mounts" ] || ! grep -Fzxq -- "$mdir/.tmpcleaner-keep" "$scratch/nested-mounts"; } && [ ! -L "$mdir" ] && [ ! -L "$mdir/.tmpcleaner-keep" ] && [ -f "$mdir/.tmpcleaner-keep" ] && ! grep -Fzxq -- "$mdir" "$scratch/markers" || expired_rc=$?	FAIL: --check must report an expired marker from the marker walk without sorting expired-markers or re-statting /tmp
 mountinfo-tab-refusal	if (index(line, "\t") || mount[1] !~ /^[0-9]+$/	if (0 || mount[1] !~ /^[0-9]+$/	FAIL: a raw tab in mountinfo must fail closed
@@ -569,7 +592,7 @@ backend-signal-threshold	[ "$signal_status" -gt 128 ] || return 0	[ "$signal_sta
 backend-signal-err-tag	printf '%s\n' "${err_tag}tmpcleaner: $signal_cmd terminated by signal $((signal_status - 128))" >&2	printf '%s\n' "tmpcleaner: $signal_cmd terminated by signal $((signal_status - 128))" >&2	FAIL: JOURNAL_STREAM matching stderr must prefix backend signal diagnostic with <3>
 backend-signal-real-gate	report_backend_signal "$backend_status" 'systemd-tmpfiles --clean'	:	FAIL: signal-terminated systemd-tmpfiles --clean must log signal diagnostic
 backend-signal-timeout-precedence	elif [ "$backend_status" -gt 128 ]; then	fi; if [ "$backend_status" -gt 128 ]; then	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout --foreground -k 10 with the configured limit and handle 137 escalation
-backend-signal-suggest-gate	report_backend_signal "$suggest_status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated --suggest-exclusions must log signal diagnostic
+backend-signal-suggest-gate	report_backend_signal "$capture_status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated --suggest-exclusions must log signal diagnostic
 backend-signal-preview-gate	report_backend_signal "$status" 'systemd-tmpfiles --clean --dry-run'	:	FAIL: signal-terminated preview must log signal diagnostic
 backend-signal-probe-gate	report_backend_signal "$probe_status" "systemd-tmpfiles --create${*:+ $*}"	:	FAIL: signal-terminated rule probe must log signal diagnostic (--check-config, SEGV)
 backend-signal-probe-dryrun	report_backend_signal "$probe_status" "systemd-tmpfiles --create${*:+ $*}"	report_backend_signal "$probe_status" 'systemd-tmpfiles --create --dry-run'	FAIL: signal-terminated rule probe must log signal diagnostic (--print-rules-255, SEGV)

@@ -1212,8 +1212,9 @@ env_choice TMPCLEANER_REQUIRE_COMPLETE_SCAN 'expected 1 or empty' "${TMPCLEANER_
 [ -z "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] ||
 	env_value_ok TMPCLEANER_CLEANUP_TIMEOUT "$TMPCLEANER_CLEANUP_TIMEOUT" '^[0-9]{1,6}$' '^0+$'
 
-# A full /tmp may still hold a new directory but no data: when the default
-# location cannot store a byte, retry once in /dev/shm before aborting.
+# A nearly full /tmp may take a new directory and a byte, but not the lists of a run:
+# when the default location cannot store 1 MiB, use /dev/shm. If neither can, take the
+# first one that stores a byte, before aborting.
 # Under the service, use systemd's RUNTIME_DIRECTORY only for scratch so
 # TMPDIR stays unset and %T exclusions still resolve to /tmp.
 scratch_base=
@@ -1222,7 +1223,7 @@ if [ -z "${TMPDIR:-}" ]; then
 		/*) scratch_base=${RUNTIME_DIRECTORY%%:*} ;;
 	esac
 fi
-# Create a scratch directory under $1 (or mktemp's default) and verify a byte write.
+# Create a scratch directory under $1 (or mktemp's default) and verify that it stores $2 bytes.
 try_scratch() {
 	if [ -n "$1" ]; then
 		scratch=$(mktemp -d -p "$1" 2>/dev/null) || scratch=''
@@ -1230,7 +1231,7 @@ try_scratch() {
 		scratch=$(mktemp -d 2>/dev/null) || scratch=''
 	fi
 	# Probe a disposable file so $scratch stays clean and distinct from later files like excludes.
-	if [ -n "$scratch" ] && { printf x > "$scratch/.probe"; } 2>/dev/null &&
+	if [ -n "$scratch" ] && { head -c "$2" /dev/zero > "$scratch/.probe"; } 2>/dev/null &&
 		rm -f -- "$scratch/.probe" 2>/dev/null; then
 		return 0
 	fi
@@ -1238,7 +1239,8 @@ try_scratch() {
 	scratch=''
 	return 1
 }
-if ! try_scratch "$scratch_base" && ! try_scratch /dev/shm; then
+if ! try_scratch "$scratch_base" 1048576 && ! try_scratch /dev/shm 1048576 &&
+	! try_scratch "$scratch_base" 1 && ! try_scratch /dev/shm 1; then
 	echo "${err_tag}tmpcleaner: cannot create a scratch directory" >&2
 	exit "$errstatus"
 fi
@@ -1642,6 +1644,7 @@ tmp_age_rule() {
 			if (ENVIRON["REPORT"] != "") {
 				if (own_age != "") print own_age "\t" own_line
 				if (e_age != "") print e_age "\t" e_line
+				if (fflush() != 0) exit 1  # A plain exit would hide a write error.
 				exit
 			}
 			if (own_age != "")
@@ -1719,7 +1722,8 @@ dropins() {
 					if (RT != "\0") exit 1
 					emit_path(path)
 				}
-				if (got < 0 || close(append) != 0) exit 1
+				# close() writes out what was printed, but drops an error of that write.
+				if (got < 0 || fflush() != 0 || close(append) != 0) exit 1
 			}
 			if (fflush() != 0) exit 1
 		}
@@ -1880,6 +1884,7 @@ read_mounts() {
 				if (index(point, "/tmp/") == 1 && !seen[point]++) printf "%s%c", point, 0
 				records++
 			}
+			if (fflush() != 0) exit 1  # The close() below would drop a write error.
 			if (got < 0 || !records || close("/proc/self/mountinfo") != 0) refuse("cannot read mountinfo")
 		}' > "$scratch/nested-mounts"
 }
@@ -2851,14 +2856,14 @@ in_use() {
 					if (!(inode in listed_socket)) { keep_sockets = -1; break }
 			# No process holds the file behind a loop device. Its path is not escaped.
 			cmd = "printf \"%s\\0\" /sys/block/loop*/loop/backing_file"
-			while ((cmd | getline file) > 0) {
+			while ((got = (cmd | getline file)) > 0) {
 				if ((getline path < file) > 0 && index(path, "/tmp/") == 1) {
 					sub(/\n$/, "", path)
 					mounted[path] = 1
 				}
 				close(file)
 			}
-			close(cmd)
+			if (got < 0 || close(cmd) != 0) exit 1
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = walk_tmp("-printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\"")
 			do {
@@ -2883,6 +2888,9 @@ in_use() {
 						if (keep_sockets || substr(path, match(path, /[^/]+$/)) in ambiguous_basename) emit(path, key)
 					}
 				}
+				# close() writes out what was printed, but drops an error of that write.
+				# If an earlier one did so, printf still reports it and fflush() does not.
+				printf ""; if (fflush() != 0) exit 1
 				status = close(cmd)
 			} while (!complete && status == 1 && ++cut < 5)
 			if (cut == 5) report_cuts("; the last one near " masked(path))
@@ -3056,7 +3064,7 @@ configured_rules() {
 	# --tldr omits package comments, so its file headers come from tmpfiles.
 	set -- --cat-config
 	[ -z "$with_sources" ] || set -- --tldr
-	parsed_tmpfiles "$@" > "$scratch/cat" || return 1
+	capture "$scratch/cat" out parsed_tmpfiles "$@" && [ "$capture_status" -eq 0 ] || return 1
 	WITH_SOURCES=$with_sources KEEP_SOURCES=$keep_sources CLEAN_SOURCES=$clean_sources ERR_TAG=$err_tag LC_ALL=C gawk "$mask_awk$tmp_specifiers_awk$tmpfiles_fields_awk"'
 		function path_field(line, path, quote, i, c, esc, value) {
 			if (!sub(/^[ \t]*[^ \t]+[ \t]+/, "", line)) return ""
@@ -3117,6 +3125,8 @@ configured_rules() {
 				print raw
 			}
 		}
+		# The close() in expand_tmp() drops a write error, but a later printf reports it.
+		END { printf "" }
 	' "$scratch/cat" || return 1
 }
 
@@ -3269,21 +3279,29 @@ rules() {
 		fi
 	fi
 	# A mount at depth one must reach -prune, including in the active marker walk.
-	# Only a full walk of /tmp reaches /proc/self, as in in_use().
+	# Only a full walk of /tmp reaches /proc/self, as in in_use(). As the last record of
+	# the list it also shows that the list was written to its end.
 	for _ in 1 2 3 4 5; do
-		walk_status=0
-		walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
-			-path /proc/self -fprint0 "$scratch/marker-walk-end" -o \
-			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -fprint0 "$expired_markers" \) \
-			> "$scratch/markers" 2>/dev/null || walk_status=$?
-		[ "$walk_status" -eq 1 ] && [ ! -s "$scratch/marker-walk-end" ] || break
+		walk_ended=1
+		capture "$scratch/marker-walk" out walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
+			-path /proc/self -print0 -o \
+			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -printf 'expired %p\0' \) \
+			2>/dev/null &&
+			EXPIRED=$expired_markers LC_ALL=C gawk '
+				BEGIN { RS = ORS = "\0"; expired = ENVIRON["EXPIRED"]; printf "" > expired }
+				$0 == "/proc/self" { ended = 1; next }
+				sub(/^expired /, "") { print > expired; next }
+				{ print }
+				END { if (!ended || fflush() != 0) exit 1 }
+			' "$scratch/marker-walk" > "$scratch/markers" || walk_ended=
+		[ "$capture_status" -le 1 ] && [ -z "$walk_ended" ] || break
 	done
-	if [ "$walk_status" -ne 0 ]; then
-		[ "$walk_status" -eq 1 ] || return 1
+	if [ "$capture_status" -ne 0 ] || [ -z "$walk_ended" ]; then
+		[ "$capture_status" -le 1 ] || return 1
 		metric_partial_protection_walk=1
-		[ -s "$scratch/marker-walk-end" ] ||
+		[ -n "$walk_ended" ] ||
 			echo "${err_tag}tmpcleaner: five walks of /tmp for .tmpcleaner-keep markers ended early, as when a directory is moved meanwhile" >&2
-		[ -s "$scratch/marker-walk-end" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
+		[ -n "$walk_ended" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] || { walk_incomplete=1; return 1; }
 	fi
 	[ "$metric_partial_protection_walk" = 1 ] || metric_partial_protection_walk=0
 	# Sort and warn for cleanup runs and exports; --check greps the raw list directly.
@@ -3691,6 +3709,27 @@ filter_rules() {
 		}' "$scratch/rules-raw" "$2" > "$scratch/filtered" && mv "$scratch/filtered" "$3"
 }
 
+# Run a command and store its output in the scratch file $1. systemd-tmpfiles exits 0 when it
+# cannot write, and find exits 1 as for an unreadable directory, so cat does the writing.
+# $2 names the output to store: out, err (standard output goes to descriptor 3) or both.
+# Fails if a write failed; otherwise capture_status is the status of the command.
+capture() {
+	capture_file=$1 capture_from=$2 capture_status=1
+	shift 2
+	# Not ":", because a shell ends at a failed redirection of a special builtin.
+	true > "$scratch/capture-status" || return 1
+	{
+		capture_status=0
+		case "$capture_from" in
+			out) "$@" ;;
+			err) "$@" 2>&1 >&3 3>&- ;;
+			both) "$@" 2>&1 ;;
+		esac || capture_status=$?
+		printf '%s\n' "$capture_status" > "$scratch/capture-status"
+	} | cat > "$capture_file" && IFS= read -r capture_status < "$scratch/capture-status" ||
+		{ capture_status=1; return 1; }
+}
+
 # Runs systemd-tmpfiles whose output is parsed: a caller's log level, target,
 # line prefixes, colors or hyperlinks would hide or reshape the lines the parsers read.
 tmpfiles_log_target=console
@@ -3806,7 +3845,8 @@ generate_rules() {
 				print head[1] "x" substr($0, RLENGTH + 1)
 			else print
 		}
-		END { if (close(keep_rules) != 0 || fflush() != 0) exit 1 }
+		# The other order would lose a write error: close() drops the one of standard output.
+		END { if (fflush() != 0 || close(keep_rules) != 0) exit 1 }
 	' "$scratch/rules-raw" "$scratch/excl" > "$scratch/keep-probe" || protection_failed
 	if ! probe_rules "$scratch/keep-probe" 'exclusion rule' "$keep_allow_73" "$@"; then
 		echo "${err_tag}tmpcleaner: an exclusion rule failed to parse; nothing was removed" >&2
@@ -4513,7 +4553,7 @@ EOF
 	if tmp_mount_ro; then
 		status_line warning '/tmp is mounted read-only; cleanup cannot remove entries'
 	fi
-	if parsed_tmpfiles --cat-config > "$scratch/cat" 2>/dev/null &&
+	if capture "$scratch/cat" out parsed_tmpfiles --cat-config 2>/dev/null && [ "$capture_status" -eq 0 ] &&
 		tmp_age_rule "$scratch/cat" report > "$scratch/tmp-age" 2>/dev/null; then
 		status_record distribution_checked 1
 		if [ -s "$scratch/tmp-age" ]; then
@@ -5065,11 +5105,12 @@ review_default_exclusions() {
 				printf "%stmpcleaner: %s:%d: unaged x declaration missing from pending configuration\n", ENVIRON["WARN_TAG"], shown, lineno > "/dev/stderr"
 				missing = 1
 			}
+			if (fflush() != 0) exit 1  # close(live_file) would drop a write error.
 			if (got < 0 || close(live_file) != 0) {
 				print ENVIRON["ERR_TAG"] "tmpcleaner: cannot read " shown > "/dev/stderr"
 				exit 1
 			}
-			if (export_live != "" && (close(export_live) != 0 || fflush() != 0)) exit 1
+			if (export_live != "" && close(export_live) != 0) exit 1
 			if (missing) exit 1
 		}
 	' "$scratch/review-rules"
@@ -6521,24 +6562,21 @@ preview_snapshot() {
 		exit "$errstatus"
 	fi
 }
+preview_not_written() {
+	echo "${err_tag}tmpcleaner: cannot write the $1 scratch file" >&2
+	exit "$errstatus"
+}
 if [ "${1:-}" = --suggest-exclusions ]; then
 	generate_rules "$scratch/walk-roots"
 	tmp_age_rule "$scratch/cat" || :
 	sizes_file=''
 	[ "${TMPCLEANER_TOP:-}" != bytes ] || sizes_file=$scratch/sizes
 	preview_snapshot --suggest-exclusions before "$scratch/before" "$sizes_file" "$scratch/before-roots"
-	# Stream the preview to scratch and check its write independently of the backend status.
-	if ! {
-		suggest_status=0
-		tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean --dry-run - < "$scratch/rules" 2>&1 || suggest_status=$?
-		printf '%s\n' "$suggest_status" > "$scratch/preview-status"
-	} | cat > "$scratch/preview" || ! IFS= read -r suggest_status < "$scratch/preview-status"; then
-		echo "${err_tag}tmpcleaner: cannot write the --suggest-exclusions scratch file" >&2
-		exit "$errstatus"
-	fi
-	if [ "$suggest_status" -ne 0 ] && [ "$suggest_status" -ne 73 ]; then
+	tmpfiles_log_target=console-prefixed
+	capture "$scratch/preview" both parsed_tmpfiles --clean --dry-run - < "$scratch/rules" || preview_not_written --suggest-exclusions
+	if [ "$capture_status" -ne 0 ] && [ "$capture_status" -ne 73 ]; then
 		LC_ALL=C sed -E 's/^<[0-9]+>//' "$scratch/preview" >&2
-		report_backend_signal "$suggest_status" 'systemd-tmpfiles --clean --dry-run'
+		report_backend_signal "$capture_status" 'systemd-tmpfiles --clean --dry-run'
 		exit "$errstatus"
 	fi
 	preview_snapshot --suggest-exclusions after "$scratch/after-preview" '' "$scratch/after-roots" \
@@ -6683,23 +6721,21 @@ case "${1:-}" in
 	--dry-run|--print-removable0)
 		arg=$1
 		generate_rules "$scratch/walk-roots"
-		status=0
 		if [ "$arg" = --print-removable0 ]; then
 			preview_snapshot "$arg" before "$scratch/before" '' "$scratch/before-roots"
 			shift
 			# Forward backend stdout as diagnostics. Only its stderr supplies removal records.
-			parsed_tmpfiles --clean --dry-run "$@" - < "$scratch/rules" >&2 2> "$scratch/stderr" || status=$?
+			capture "$scratch/stderr" err parsed_tmpfiles --clean --dry-run "$@" - < "$scratch/rules" 3>&2 || preview_not_written "$arg"
 		else
 			owners_file=''
 			[ "${TMPCLEANER_TOP_GROUP:-}" != owner ] || owners_file=$scratch/owners
 			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots" '' "$owners_file"
-			if [ -n "$summary_only" ]; then
-				tmpfiles_log_target=console-prefixed parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
-				tmpfiles_log_target=console
-			else
-				parsed_tmpfiles --clean "$@" - < "$scratch/rules" 2> "$scratch/stderr" || status=$?
-			fi
+			[ -z "$summary_only" ] || tmpfiles_log_target=console-prefixed
+			true 2>/dev/null 3>&1 || exec > /dev/null  # Standard output can be closed.
+			capture "$scratch/stderr" err parsed_tmpfiles --clean "$@" - < "$scratch/rules" 3>&1 || preview_not_written "$arg"
+			tmpfiles_log_target=console
 		fi
+		status=$capture_status
 		if [ "$arg" = --dry-run ] && [ -n "$summary_only" ] && { [ "$status" -eq 0 ] || [ "$status" -eq 73 ]; }; then
 			preview_diagnostics "$scratch/stderr" >&2 || {
 				printf '%s\n' "${err_tag}tmpcleaner: --dry-run cannot summarize the preview" >&2

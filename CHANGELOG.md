@@ -126,6 +126,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 
 ### Fixed
 
+- A run whose scratch directory runs out of space for a moment no longer deletes files that it should keep. 1.4.0 did not notice some failed writes: the run then worked with an incomplete list of package exclusions, `.tmpcleaner-keep` markers or files in use, exited 0 and printed nothing about it. A manual or cron run was affected most, because its scratch directory lies in `/tmp`. Such a run now stops and removes nothing, and a preview or `--print-expired-markers0` stops instead of listing too few files. A run by hand also cleans a nearly full `/tmp` again: it uses `/dev/shm` if `/tmp` has no room for 1 MiB, where 1.4.0 stopped with a few KiB free.
 - `TMPCLEANER_FULL_PERCENT` no longer stops the run when `df` prints `-` as the block usage, as it does for a `/tmp` without a size limit.
 - `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
 - `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.
