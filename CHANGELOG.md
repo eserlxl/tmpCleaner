@@ -34,6 +34,8 @@ In these notes a path is protected if a running process uses it, if it is mounte
 - Open files, and files excluded with `--exclude-prefix` or `--exclude-from0`, are now kept when a cleanup rule reaches their directory through a symlink. 1.4.0 deleted them.
 - Files and directories with a backslash in their name are now kept when they are protected. 1.4.0 deleted them.
 - A file or directory that only a worker thread uses is now recognized as in use, and so is the socket of a running server that was bound with a relative name or whose server has moved to another network namespace. 1.4.0 could delete them.
+- A run whose scratch directory is full for a moment now stops. 1.4.0 did not notice some of the failed writes: it worked with an incomplete list of package exclusions, `.tmpcleaner-keep` markers or files in use, deleted what the list should have kept, exited 0 and printed nothing about it. Runs by hand or from cron were affected most, because their scratch directory lies in `/tmp` itself.
+- A symbolic link that has a rule of its own, such as `d /tmp/current` or `L /tmp/current`, now stays while its target is in use. 1.4.0 deleted it at the age of `/tmp`.
 - Moving a directory at the wrong moment no longer costs other files in `/tmp` their protection. When a directory was moved to another one while the scan was four or more levels below it, 1.4.0 left out the rest of `/tmp` without a message and could delete open files there. Any user could cause this. The scan is now repeated.
 - A directory or file below `/tmp` that is mounted elsewhere, such as a container volume, is now kept with its contents while a visible process has the mount in its namespace. 1.4.0 deleted the old contents, and the name of a mounted file, when no process had them open. The same now holds for a directory or file that is a mount point only in the namespace of another process, such as `/tmp/data` in a container that shares `/tmp`: 1.4.0 removed it once it was old, which ended the mount there and lost what lay on a tmpfs. The private `/tmp` of a running service is such a source too, so it is kept whole even if your configuration does not exclude it; the shipped one excludes `/tmp/systemd-private-*` and `/tmp/snap-private-tmp` anyway. `--print-in-use0` lists these sources and mount points and `tmpcleaner_protected_paths` counts them, so its value rises by one for each such service. The [limits](docs/what-gets-deleted.md#limits) name the mounts that the scan misses.
 - The shipped configuration now also keeps old files in the private `/tmp` of a service that has no running process, as its comment always promised. 1.4.0 deleted them because of systemd's own rule `X /tmp/systemd-private-%b-*/tmp`. If you keep your own `tmpcleaner.conf`, add the two rules `x /tmp/systemd-private-*/tmp/*` and `x /tmp/systemd-private-*/tmp/.*` to it.
@@ -76,6 +78,8 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - Pressure mode on a `/tmp` without a size limit, for which `df` prints `-` as the usage.
 - An age override on a `/tmp` rule with a partly quoted age, such as `mM:"1h 30m"`. 1.4.0 dropped such a rule and exited 65. A directory below `/tmp` with such a rule was cleaned through the rule above it and could itself be removed; now its own rule applies.
 - A run with a relative `TMPDIR`, such as `TMPDIR=.`.
+- A run by hand or from cron on a nearly full `/tmp`. It uses `/dev/shm` if `/tmp` has no room for 1 MiB; 1.4.0 stopped when only a few KiB were free.
+- A run in pressure mode whose message about it cannot be written, for example because its log is on a full disk.
 - A run on a host where the path of any mount contains a control character.
 
 #### What to do after the upgrade
@@ -126,7 +130,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 
 ### Fixed
 
-- A run whose scratch directory runs out of space for a moment no longer deletes files that it should keep. 1.4.0 did not notice some failed writes: the run then worked with an incomplete list of package exclusions, `.tmpcleaner-keep` markers or files in use, exited 0 and printed nothing about it. A manual or cron run was affected most, because its scratch directory lies in `/tmp`. Such a run now stops and removes nothing, and a preview or `--print-expired-markers0` stops instead of listing too few files. A run by hand also cleans a nearly full `/tmp` again: it uses `/dev/shm` if `/tmp` has no room for 1 MiB, where 1.4.0 stopped with a few KiB free.
+- A preview or `--print-expired-markers0` stops when its scratch directory is full, instead of listing too few files.
 - `TMPCLEANER_FULL_PERCENT` no longer stops the run when `df` prints `-` as the block usage, as it does for a `/tmp` without a size limit.
 - `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
 - `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.
@@ -138,7 +142,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - `--check` names the rule that keeps a path also when the rule contains `%T` or `%b`.
 - `--check` and `--check0` no longer call a path longer than about 2,000 bytes, or a directory above it, `kept` when the run would remove it. 1.4.0 did, because `systemd-tmpfiles` cuts long preview lines. `--print-removable0` still leaves such paths out, but now warns about it.
 - `--exclude-from0` and `--check0` are much faster with long lists: 2,000 excluded paths took 24 seconds in one measurement and now take 2.
-- `--check` and `--check0` exit 2 for an error also when the error output cannot be written, as on a full disk; 1.4.0 exited 1, which means kept. A pressure message that cannot be written no longer ends the run before it cleans. A symbolic link that a rule of its own names, such as `d /tmp/current` or `L /tmp/current`, stays while its target is in use; 1.4.0 deleted it at the age of `/tmp`.
+- `--check` and `--check0` exit 2 for an error also when the error output cannot be written, as on a full disk; 1.4.0 exited 1, which means kept.
 - `gawk` is now called by that name. 1.4.0 called `awk` and failed where that is another program.
 - `TMPCLEANER_CONF` now works with a relative name that starts with `-`, and with one that contains `=` also under an age override.
 
