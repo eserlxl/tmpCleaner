@@ -1289,11 +1289,12 @@ fi
 # its name, one bound through ".." and one through a bind mount outside /tmp
 # that only the binding process sees (another process of the namespace runs
 # in our mount namespace). A name that forges a record for a regular file
-# must not keep that file.
+# must not keep that file. The table cuts it to the name of a directory that
+# exists: a name that leads nowhere would make every scan keep all sockets.
 sock_running=0
 nlsock="$dir/sock
 nl"
-forged="$dir/f
+forged="$dir/sockdir
 0: 2 0 10000 1 1 1 $dir/victim"
 # shellcheck disable=SC2016 # expanded by the inner sh
 binder='mount --bind "$1/sockdir" "$2"
@@ -1417,6 +1418,114 @@ fi
 sockbatch_running=0
 if command -v python3 >/dev/null; then
 	# Scope the process and /tmp walks so other listeners cannot keep the stale socket.
+	# The socket table keeps the name given to bind() after the file has another one.
+	moved_root=$(mktemp -d "$dir/moved.XXXXXX")
+	printf 'd %s - - - mM:12h\n' "$moved_root" > "$cfg/moved.conf"
+	TMPCLEANER_CONF=$cfg/moved.conf FIND_SHIM_ROOT=$moved_root python3 - "$here/tmpcleaner" "$moved_root" <<'PY' || fail=1
+import os, socket, subprocess, sys, tempfile
+cleaner, root = sys.argv[1:]
+pid = str(os.getpid())
+os.environ["FIND_SHIM_TEST_PID"] = pid
+STREAM, DGRAM, SEQPACKET = socket.SOCK_STREAM, socket.SOCK_DGRAM, socket.SOCK_SEQPACKET
+held = []
+def bound(path, kind=STREAM):
+    sock = socket.socket(socket.AF_UNIX, kind)
+    held.append(sock)
+    sock.bind(path)
+    if kind != DGRAM:
+        sock.listen()
+    return sock
+def connected(path, kind=STREAM):
+    sock = socket.socket(socket.AF_UNIX, kind)
+    held.append(sock)
+    sock.connect(path)
+    return sock
+def clean(*aged, **env):
+    open(root + "/old", "w").close()
+    for path in (root + "/old", *aged):
+        os.utime(path, (1, 1))
+    res = subprocess.run(["sh", cleaner], stderr=subprocess.PIPE, env={**os.environ, **env})
+    sys.stderr.buffer.write(res.stderr)
+    sys.stderr.flush()
+    if res.returncode != 0:
+        sys.exit(f"FAIL: moved socket fixture: tmpcleaner exited {res.returncode}")
+    if os.path.exists(root + "/old"):
+        sys.exit("FAIL: an old regular file beside a moved socket should be removed")
+def release():
+    while held:
+        held.pop().close()
+def moved(*paths):
+    clean(*paths)
+    for path in paths:
+        try:
+            connected(path)
+        except OSError as err:
+            sys.exit(f"FAIL: cannot reach the moved listener at {path} after cleanup: {err}")
+    release()
+
+bound(root + "/rename.tmp")
+os.rename(root + "/rename.tmp", root + "/renamed")
+bound(root + "/link.tmp")
+os.link(root + "/link.tmp", root + "/linked")
+os.unlink(root + "/link.tmp")
+os.mkdir(root + "/before")
+bound(root + "/before/inside")
+os.rename(root + "/before", root + "/after")
+moved(root + "/renamed", root + "/linked", root + "/after/inside")
+
+# A name through a descriptor fits into the 107 bytes of an address.
+directory = os.open(root + "/after", os.O_PATH)
+bound(f"/proc/self/fd/{directory}/descriptor")
+os.close(directory)
+moved(root + "/after/descriptor")
+
+# The peer of a connected datagram socket still sends to its file. Another socket that
+# cannot be looked up does not change that.
+denied = {"STAT_SHIM_VERIFY_WORKER": pid, "STAT_SHIM_VERIFY_DENY": root + "/denied"}
+bound(root + "/denied")
+peer = bound(root + "/peer", DGRAM)
+bound(root + "/datagram.tmp", DGRAM).connect(root + "/peer")
+os.rename(root + "/datagram.tmp", root + "/datagram")
+clean(root + "/datagram", **denied)
+try:
+    peer.sendto(b"x", root + "/datagram")
+except OSError as err:
+    sys.exit(f"FAIL: cannot reach the moved datagram socket after cleanup: {err}")
+release()
+os.unlink(root + "/denied")
+
+# None of these tells of a live socket under another name: a listener that is found, with a
+# connection that no process holds yet, one that cannot be looked up, connected sockets
+# whose listener is gone, a name through a descriptor with another last component, and
+# a name outside /tmp.
+bound(root + "/live")
+connected(root + "/live")
+bound(root + "/denied")
+for kind in (STREAM, SEQPACKET):
+    listener = bound(root + "/gone", kind)
+    connected(root + "/gone", kind)
+    held.append(listener.accept()[0])
+    listener.close()
+    os.unlink(root + "/gone")
+directory = os.open(root + "/after", os.O_PATH)
+bound(f"/proc/self/fd/{directory}/monitor")
+for base in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", "")):
+    if os.access(base, os.W_OK) and "/tmp/" not in base + "/":
+        with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved.", dir=base) as outside:
+            bound(outside + "/stale")
+        break
+else:
+    print("SKIP: a vanished socket name outside /tmp (no writable directory for it)")
+bound(root + "/stale").close()
+clean(root + "/live", root + "/stale", **denied)
+if not os.path.exists(root + "/live"):
+    sys.exit("FAIL: a listener that is found under its name should stay")
+if os.path.exists(root + "/stale"):
+    sys.exit("FAIL: a stale socket should go unless a live one can have moved in /tmp")
+PY
+	rm -rf "$moved_root" "$cfg/moved.conf"
+
+	# Scope this one in the same way.
 	rel_root=$(mktemp -d "$dir/relative.XXXXXX")
 	# Connecting to the listener can refresh its access time.
 	printf 'd %s - - - mM:12h\n' "$rel_root" > "$cfg/relative.conf"

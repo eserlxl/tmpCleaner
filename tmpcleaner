@@ -2527,13 +2527,23 @@ in_use() {
 				if (path in matched) merged_inodes[path] = matched[path]
 			}
 		}
+		function keep_basename(path) {
+			sub(/^.*\//, "", path)
+			ambiguous_basename[path] = 1
+		}
 		# systemd-tmpfiles keeps only the sockets of its own network namespace;
 		# a socket bound in another one is reached through /tmp all the same.
 		# Names are printed raw, so a line that starts no record continues the
 		# name before it. Resolve absolute names as each holder sees them
 		# (one view per mount namespace and root). A forged record can only
 		# keep a real socket on /tmp.
-		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, matched, sock_inode, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields) {
+		# The table keeps the name given to bind(). After a rename, or a link
+		# and unlink, no view has that name and nothing tells the new one, so
+		# keep every socket. Skip names that cannot have led into /tmp, and
+		# connected sockets, which no new client can reach through a file. A
+		# name through /proc/self/fd is never found, although it may have led to
+		# another place than /tmp: keep only the sockets with its last component.
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, matched, sock_inode, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields, connected, lost) {
 			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
@@ -2547,6 +2557,7 @@ in_use() {
 				if (line ~ /^ *[0-9a-fA-F]+: /) {
 					split(line, fields, " ")
 					inode[++n] = fields[7]
+					connected[n] = fields[5] ~ /^000[15]$/ && fields[6] == "03"
 					name[n] = sub(/^ *[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ +[^ ]+ /, "", line) ? line : ""
 				} else if (n) name[n] = name[n] "\n" line
 			}
@@ -2563,12 +2574,11 @@ in_use() {
 					if (name[k] ~ /^@/) {
 						# Abstract addresses also start with @ in the table. Keep
 						# possible filesystem matches by their final component.
-						path = name[k]
-						sub(/^.*\//, "", path)
-						ambiguous_basename[path] = 1
+						keep_basename(name[k])
 					} else keep_sockets = 1
 					continue
 				}
+				if (real && !connected[k] && name[k] ~ /^\/proc\/|\/tmp\//) lost[k] = 1
 				count = split(real ? holders[inode[k]] : task, who, " ")
 				for (h = 1; h <= count; h++) {
 					path = who[h] "/root" name[k]
@@ -2578,7 +2588,7 @@ in_use() {
 					if (real) {
 						view_ns = (ns != "" ? ns : who[h])
 						root = (rootlink[who[h]] != "" ? rootlink[who[h]] : who[h])
-						chk_view[++nchecks] = inode[k] SUBSEP view_ns SUBSEP root
+						chk_view[++nchecks] = k SUBSEP view_ns SUBSEP root
 						chk_path[nchecks] = path
 						chk_task[nchecks] = who[h]
 						chk_via[nchecks] = who[h]
@@ -2595,7 +2605,7 @@ in_use() {
 					}
 					if (unconf_path != "") {
 						if (real && unconf_path != path) {
-							chk_view[++nchecks] = inode[k] SUBSEP ns SUBSEP "/"
+							chk_view[++nchecks] = k SUBSEP ns SUBSEP "/"
 							chk_path[nchecks] = unconf_path
 							chk_task[nchecks] = who[h]
 							chk_via[nchecks] = via
@@ -2622,17 +2632,21 @@ in_use() {
 				merge_outcomes(batch, queued, outcome, sock_outcome, matched, sock_inode)
 			}
 			if (failed) return 1
+			# A view starts with the number of its record.
 			for (i = 1; i <= nchecks; i++) {
 				if (chk_path[i] in sock_inode) want(sock_inode[chk_path[i]], group_pid(chk_task[i]))
 				st = sock_outcome[chk_path[i]]
 				v = chk_view[i]
-				if (st == "ok") view_ok[v] = 1
+				if (st == "ok") { view_ok[v] = 1; delete lost[v + 0] }
 				else if (st == "missing" && chk_via[i] == "") view_direct_missing[v] = 1
 			}
 			for (i = 1; i <= nchecks; i++) {
 				v = chk_view[i]
-				if (sock_outcome[chk_path[i]] == "denied" && !(v in view_ok) && !(v in view_direct_missing))
-					unreadable[chk_task[i]] = 1
+				if (sock_outcome[chk_path[i]] == "denied" && !(v in view_ok) && !(v in view_direct_missing)) { unreadable[chk_task[i]] = 1; delete lost[v + 0] }
+			}
+			for (k in lost) {
+				if (name[k] ~ /\/tmp\//) keep_sockets = 1
+				else keep_basename(name[k])
 			}
 			return got == 0
 		}

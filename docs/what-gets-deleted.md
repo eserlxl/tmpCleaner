@@ -85,14 +85,26 @@ tmpcleaner reads the Unix socket table through a process in each visible network
 namespace. A server can keep its listening descriptor after the last process
 leaves the namespace where it bound the socket. If an open descriptor could
 belong to a Unix socket missing from those tables, tmpcleaner keeps every
-socket pathname it finds on the `/tmp` filesystem for that run. A held socket
-listed with a relative name gets the same protection because its server may
-have changed directory after binding it. This can also keep stale socket files
-until a later run.
+socket pathname it finds on the `/tmp` filesystem for that run.
+
+The table lists the name that a program bound, not where the file is now. Two
+kinds of held sockets therefore get the same protection. One is a socket with a
+relative name, because its server may have changed directory after binding it.
+The other is a socket whose absolute name leads nowhere any more, because the
+program renamed or linked the file into place, as OpenSSH does with a
+`ControlPath` socket, or moved its directory. This counts only if the name
+contains `/tmp/`, and not for connected stream and sequenced-packet sockets,
+which nothing can reach through a file.
+
+This protection can also keep stale socket files until a later run. While such a
+server runs, they stay, and so do the directories that hold them.
 
 A name starting with `@` in the table can represent either an abstract address
 or a relative pathname. For these entries, tmpcleaner keeps sockets under
-`/tmp` whose filename matches the last component of the listed name.
+`/tmp` whose filename matches the last component of the listed name. It does the
+same for a held socket whose name begins with `/proc/`, does not contain `/tmp/`
+and leads nowhere. Programs bind through `/proc/self/fd` to get around the length
+limit of a socket name, and the table does not tell which directory that was.
 
 ### Limits
 
@@ -197,9 +209,15 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   `/tmp/data` as its root directory, whatever that path leads to in the real
   `/tmp` is kept too while the process lives. Any local user can cause this in a
   private namespace; it only keeps entries, as holding them open does.
-- Socket protection can miss a socket whose own name forges a line of
-  `/proc/net/unix` or whose absolute name no process can reach any more (bound,
-  then chrooted away, by the last process of a private mount namespace).
+- Socket protection can miss a socket that is no longer at the absolute name
+  that the server bound, in two cases. In the first, the server sees another file
+  under that name, such as the socket of a second server that has taken the name
+  since, or a file in a private `/tmp` that the server uses now. In the second,
+  the name does not contain `/tmp/`, because it led there another way, such as
+  through another mount, a symbolic link or `/dev/fd`. If such a name begins with
+  `/proc/`, only a socket that has got another filename since is missed. A socket
+  whose own name forges a line of `/proc/net/unix` counts by the part of its name
+  before that line, so it can be missed in the same two cases.
 
 ## Scope
 

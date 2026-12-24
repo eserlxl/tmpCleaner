@@ -318,6 +318,18 @@ process-view-capability	 && self !~ /\nCapEff:[ \t]+[0-9a-f]*[89a-f][0-9a-f]{4}\
 socket-relative-fallback	} else keep_sockets = 1	} else keep_sockets = 0	FAIL: cannot reach the relative listener at 
 socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the relative listener at 
 socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 
+socket-moved-fallback	if (name[k] ~ /\/tmp\//) keep_sockets = 1	if (name[k] ~ /\/tmp\//) keep_sockets += 0	FAIL: cannot reach the moved listener at 
+socket-moved-proc-name	/^\/proc\/|\/tmp\//) lost[k] = 1	/\/tmp\//) lost[k] = 1	FAIL: cannot reach the moved listener at 
+socket-moved-proc-basename	else keep_basename(name[k])	else k = k	FAIL: cannot reach the moved listener at 
+socket-moved-proc-scope	if (name[k] ~ /\/tmp\//) keep_sockets = 1	if (1) keep_sockets = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-name-scope	name[k] ~ /^\/proc\/|\/tmp\//) lost[k] = 1	name[k] ~ /^\//) lost[k] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-unheld	if (real && !connected[k] && name[k]	if (!connected[k] && name[k]	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-connected	if (real && !connected[k] && name[k]	if (real && name[k]	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-seqpacket	connected[n] = fields[5] ~ /^000[15]$/	connected[n] = fields[5] ~ /^0001$/	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-datagram	connected[n] = fields[5] ~ /^000[15]$/ && fields[6] == "03"	connected[n] = fields[6] == "03"	FAIL: cannot reach the moved datagram socket after cleanup
+socket-moved-found	view_ok[v] = 1; delete lost[v + 0]	view_ok[v] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-denied	unreadable[chk_task[i]] = 1; delete lost[v + 0]	unreadable[chk_task[i]] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-denied-one	unreadable[chk_task[i]] = 1; delete lost[v + 0]	unreadable[chk_task[i]] = 1; delete lost	FAIL: cannot reach the moved datagram socket after cleanup
 socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
 zombie-leader-worker-count	threads[1] <= workers[pid] + 1	threads[1] <= workers[pid] + 2	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
 zombie-leader-marked	&& !workers_seen(info, pid)) unreadable["/proc/" pid] = 1	&& 0) unreadable["/proc/" pid] = 1	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
