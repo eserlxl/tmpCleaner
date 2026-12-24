@@ -340,18 +340,25 @@ process-view-capability	 && self !~ /\nCapEff:[ \t]+[0-9a-f]*[89a-f][0-9a-f]{4}\
 socket-relative-fallback	} else keep_sockets = 1	} else keep_sockets = 0	FAIL: cannot reach the relative listener at 
 socket-at-basename	ambiguous_basename[path] = 1	path = ""	FAIL: cannot reach the relative listener at 
 socket-at-prefix-guard	if (name[k] ~ /^@/) {	if (0) {	FAIL: the next run should remove the closed listener at 
-socket-moved-fallback	if (name[k] ~ /\/tmp\//) keep_sockets = 1	if (name[k] ~ /\/tmp\//) keep_sockets += 0	FAIL: cannot reach the moved listener at 
+socket-moved-fallback	if (lost[k] && name[k] ~ /\/tmp\//) keep_sockets = 1	if (lost[k] && name[k] ~ /\/tmp\//) keep_sockets += 0	FAIL: cannot reach the moved listener at 
 socket-moved-proc-name	/^\/proc\/|\/tmp\//) lost[k] = 1	/\/tmp\//) lost[k] = 1	FAIL: cannot reach the moved listener at 
 socket-moved-proc-basename	else keep_basename(name[k])	else k = k	FAIL: cannot reach the moved listener at 
-socket-moved-proc-scope	if (name[k] ~ /\/tmp\//) keep_sockets = 1	if (1) keep_sockets = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-moved-proc-scope	if (lost[k] && name[k] ~ /\/tmp\//) keep_sockets = 1	if (1) keep_sockets = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
 socket-moved-name-scope	name[k] ~ /^\/proc\/|\/tmp\//) lost[k] = 1	name[k] ~ /^\//) lost[k] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
 socket-moved-unheld	if (real && !connected[k] && name[k]	if (!connected[k] && name[k]	FAIL: a stale socket should go unless a live one can have moved in /tmp
 socket-moved-connected	if (real && !connected[k] && name[k]	if (real && name[k]	FAIL: a stale socket should go unless a live one can have moved in /tmp
 socket-moved-seqpacket	connected[n] = fields[5] ~ /^000[15]$/	connected[n] = fields[5] ~ /^0001$/	FAIL: a stale socket should go unless a live one can have moved in /tmp
 socket-moved-datagram	connected[n] = fields[5] ~ /^000[15]$/ && fields[6] == "03"	connected[n] = fields[6] == "03"	FAIL: cannot reach the moved datagram socket after cleanup
-socket-moved-found	view_ok[v] = 1; delete lost[v + 0]	view_ok[v] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
-socket-moved-denied	unreadable[chk_task[i]] = 1; delete lost[v + 0]	unreadable[chk_task[i]] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
-socket-moved-denied-one	unreadable[chk_task[i]] = 1; delete lost[v + 0]	unreadable[chk_task[i]] = 1; delete lost	FAIL: cannot reach the moved datagram socket after cleanup
+socket-moved-found	if (sock_outcome[path] == "ok") delete lost[k]	if (0) delete lost[k]	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-denied-kept	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (0 && sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	FAIL: a listener in flight must count as in use and has no holder to name (denied)
+socket-denied-any-name	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k] && name[k] ~ /\/tmp\//) lost[k] = (inode[k] in holders)	FAIL: a held name that cannot be looked up must keep a socket with its last component
+socket-denied-connected	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (sock_outcome[chk_path[i]] == "denied" && !(k in found)) lost[k] = (inode[k] in holders)	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-denied-unheld	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k] && (inode[k] in holders)) lost[k] = (inode[k] in holders)	FAIL: a listener in flight must count as in use and has no holder to name (denied)
+socket-denied-unheld-scope	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = 1	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-denied-other-file	want(sock_inode[path], group_pid(chk_task[i])); found[k] = 1 }	want(sock_inode[path], group_pid(chk_task[i])) }; if (sock_outcome[path] == "ok") found[k] = 1	FAIL: another file under a held name that cannot be looked up must not settle it
+socket-denied-other-view	if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)	if (sock_outcome[chk_path[i]] == "denied" && !connected[k]) lost[k] = (inode[k] in holders)	FAIL: a stale socket should go unless a live one can have moved in /tmp
+socket-unheld-holder	chk_path[nchecks] = path	chk_path[nchecks] = path; real = 1	FAIL: a listener in flight must count as in use and has no holder to name (found)
+socket-moved-found-one	if (sock_outcome[path] == "ok") delete lost[k]	if (sock_outcome[path] == "ok") delete lost	FAIL: cannot reach the moved listener at 
 socket-unlisted-scm-fds	if (unix_fdinfo(inode) == 1) return 0	if (0) return 0	FAIL: an open AF_INET socket alongside a listed AF_UNIX socket should allow removing the stale socket
 zombie-leader-worker-count	threads[1] <= workers[pid] + 1	threads[1] <= workers[pid] + 2	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
 zombie-leader-marked	&& !workers_seen(info, pid)) unreadable["/proc/" pid] = 1	&& 0) unreadable["/proc/" pid] = 1	FAIL: an exited leader with uninspectable workers must report partial visibility (complete=1)
@@ -361,8 +368,24 @@ exited-leader-not-counted	if (parts[5] == parts[3]) continue	if (0) continue	FAI
 process-walk-repeat	[ "$walk_status" -gt 128 ] || break	break	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (once: exit 1, 1 walks)
 process-walk-signal-message	report_backend_signal "$walk_status" "find /proc"	:	FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record (always)
 process-walk-trace	> "$scratch/proc-inodes" 2> /dev/null	> "$scratch/proc-inodes" 2>> "$scratch/proc-errors"	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (traced: exit 1, 1 walks)
-process-walk-signal-refusal	{ [ "$walk_status" -eq 1 ] && [ -s "$scratch/proc-errors" ]; }	[ -s "$scratch/proc-errors" ]	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (denied: exit 0, 5 walks)
-process-walk-refusal	[ -s "$scratch/proc-errors" ]; } || return 1	[ -s "$scratch/proc-errors" ]; } || :	FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record (silent)
+process-walk-signal-refusal	{ [ "$walk_status" -eq 1 ] && grep -qv '^ERROR: ld\.so: ' "$scratch/proc-errors"; }	[ -s "$scratch/proc-errors" ]	FAIL: a run must repeat an aborted process walk a few times unless it is stopped (denied: exit 0, 5 walks)
+process-walk-refusal	{ [ "$walk_status" -eq 1 ] && grep -qv '^ERROR: ld\.so: ' "$scratch/proc-errors"; } || return 1	{ [ "$walk_status" -eq 1 ] && grep -qv '^ERROR: ld\.so: ' "$scratch/proc-errors"; } || :	FAIL: only a repeated or refused process walk may be reported, and a stopped run needs its record (silent)
+process-walk-silent-preload	{ [ "$walk_status" -eq 1 ] && grep -qv '^ERROR: ld\.so: ' "$scratch/proc-errors"; }	{ [ "$walk_status" -eq 1 ] && [ -s "$scratch/proc-errors" ]; }	FAIL: a missing preload library must change no answer (FIND_SHIM_PROC_STATUS=1:
+proc-batch-silent-preload	grep -qv "^ERROR: ld\.so: " "$errors"	[ -s "$errors" ]	FAIL: a missing preload library must change no answer (STAT_SHIM_FAIL=silent:
+preload-line-scan	else if (line !~ /^ERROR: ld\.so: /) failed = 1	else failed = 1	FAIL: a missing preload library must change no answer (--check:
+preload-line-verify	if (line ~ /^ERROR: ld\.so: /) continue	if (0) continue	FAIL: a missing preload library must change no answer (--check:
+preload-line-path-kind	if (line !~ /^ERROR: ld\.so: / && ++lines == 1) out = line	if (++lines == 1) out = line	FAIL: a missing preload library must change no answer (--check:
+preload-line-partial-preview	/^ERROR: ld\.so: / { next }	0 { next }	FAIL: --check must judge only paths unaffected by a partial preview (loader)
+scan-exhausted	if (exhausted(line)) { failed = 1; continue }	if (0) { failed = 1; continue }	FAIL: a scan without descriptors or memory must stop the run (Too many open files)
+scan-exhausted-system	reason ~ /(^|: )(Too many open files( in system)?|Cannot allocate memory)$/	reason ~ /(^|: )(Too many open files|Cannot allocate memory)$/	FAIL: a scan without descriptors or memory must stop the run (Too many open files in system)
+scan-exhausted-memory	reason ~ /(^|: )(Too many open files( in system)?|Cannot allocate memory)$/	reason ~ /(^|: )(Too many open files( in system)?)$/	FAIL: a scan without descriptors or memory must stop the run (Cannot allocate memory)
+read-error-exhausted	if (result < 0 && exhausted(ERRNO)) failed = 1	if (0) failed = 1	FAIL: a /proc file that cannot be read for want of descriptors must stop the run
+foreign-target	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	(0)	FAIL: a target that only its owner may look at must not count as partial visibility (complete=1)
+foreign-target-links	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	(line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	FAIL: a denied live worker must report partial visibility (fd-denied, complete=1)
+foreign-target-tool	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	(rootlink[task] != "" && line ~ /^([^:]+\/)?(stat|find): .*: Permission denied$/ && inspectable(task))	FAIL: a denied live worker must report partial visibility (fds-denied, complete=1)
+foreign-target-reason	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*/ && inspectable(task))	FAIL: a descriptor that cannot be read for another reason than a denial must report partial visibility
+foreign-target-lost	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))	(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/)	FAIL: a task that can no longer be inspected must report partial visibility
+foreign-root-counted	if (match(line, /\/proc\/[0-9]+\/task\/[0-9]+\/root/))	if (line !~ /denied$/ && match(line, /\/proc\/[0-9]+\/task\/[0-9]+\/root/))	FAIL: strict check must tolerate an unreadable zombie task (leader-foreign)
 tmpdir-lexical-scope	if (depth > 1 && components[1] == "tmp") {	if (1) {	FAIL: lexical-scope TMPDIR guard must reject /tmp root and /tmp escape candidates
 env-file-control-refusal	if (line ~ /[\001-\010\012-\037\177]/) {	if (0) {	FAIL: --env-file must reject control bytes fail-closed (esc-comment)
 env-file-double-quote-syntax	if (val ~ /[\\\044\140\t]/) {	if (0) {	FAIL: --env-file must reject malformed or shell-syntax line without executing it (TMPCLEANER_CONF="$HOME/a.conf")

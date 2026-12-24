@@ -274,10 +274,12 @@ if [ -n "\${STAT_SHIM_WORKER:-}" ]; then
 	denied=
 	for arg do
 		shift
-		if [ "\$arg" = "\$worker_task/fd/8" ]; then
+		if [ "\$arg" = "\${STAT_SHIM_WORKER_LINK:-\$worker_task/fd/8}" ]; then
 			case "\$STAT_SHIM_VISIBILITY" in
 				denied|denied-exited)
 					printf "stat: cannot statx '%s': %s\n" "\$arg" "\${STAT_SHIM_VERIFY_REASON:-Permission denied}" >&2
+					# From now on the scan may not read this file either.
+					[ -z "\${STAT_SHIM_LOST:-}" ] || rm -f "\$STAT_SHIM_LOST"
 					denied=1 ;;
 			esac
 			case "\$STAT_SHIM_VISIBILITY" in
@@ -451,6 +453,22 @@ case "\${FIND_SHIM_FAIL:-}:\$*" in
 		printf '/proc/999999999/task/999999999/ns/net\0%s\0/proc/%s/task/%s/ns/net\0%s\0' "\$FIND_SHIM_NETNS" "\$FIND_SHIM_PID" "\$FIND_SHIM_PID" "\$FIND_SHIM_NETNS"
 		exit 0 ;;
 esac
+# A process that may not be inspected denies its links and its descriptors. The empty
+# texts alone must tell, so leave out the messages of find.
+if [ -n "\${FIND_SHIM_DENIED_LINKS:-}" ] && [ "\${1:-}" = /proc/self/ns/mnt ]; then
+	denied_links=
+	for arg do
+		shift
+		case "\$arg" in
+			/proc/"\$FIND_SHIM_DENIED_LINKS"/*) denied_links="\$denied_links \$arg" ;;
+			*) set -- "\$@" "\$arg" ;;
+		esac
+	done
+	find_rc=0
+	"$(command -v find)" "\$@" || find_rc=\$?
+	for arg in \$denied_links; do printf '%s\0\0' "\$arg"; done
+	exit "\$find_rc"
+fi
 if [ -n "\${FIND_SHIM_EXTRA_LINKS:-}" ] && [ "\${1:-}" = /proc/self/ns/mnt ]; then
 	find_rc=0
 	"$(command -v find)" "\$@" || find_rc=\$?
@@ -1096,12 +1114,19 @@ if [ -n "\${PROC_SHIM_ROOT:-}" ]; then
 						helper = "function proc_shim_file(path) { "
 						helper = helper "if (index(path, " q "/proc/999999" q ") == 1) return ENVIRON[" q "PROC_SHIM_ROOT" q "] substr(path, 6); "
 						helper = helper "return path }" nl
-						n = split("status maps mountinfo environ net/unix", names, " ")
+						n = split("status maps mountinfo environ net/unix ns/mnt", names, " ")
 						for (i = 1; i <= n; i++) {
 							hits = 0
 							old = "file = task " q "/" names[i] q
 							rep = "file = proc_shim_file(task " q "/" names[i] q ")"
 							prog = sub_all(prog, old, rep)
+							if (!hits) exit 1
+						}
+						# Give the reads that fail another reason.
+						if (ENVIRON["PROC_SHIM_ERRNO"] != "") {
+							hits = 0
+							old = "function read_error(result) {"
+							prog = sub_all(prog, old, old " if (result < 0) ERRNO = ENVIRON[" q "PROC_SHIM_ERRNO" q "]" nl)
 							if (!hits) exit 1
 						}
 						printf "%s%s", helper, prog
@@ -1480,28 +1505,73 @@ bound(f"/proc/self/fd/{directory}/descriptor")
 os.close(directory)
 moved(root + "/after/descriptor")
 
-# The peer of a connected datagram socket still sends to its file. Another socket that
-# cannot be looked up does not change that.
-denied = {"STAT_SHIM_VERIFY_WORKER": pid, "STAT_SHIM_VERIFY_DENY": root + "/denied"}
-bound(root + "/denied")
+# The peer of a connected datagram socket still sends to its file.
 peer = bound(root + "/peer", DGRAM)
 bound(root + "/datagram.tmp", DGRAM).connect(root + "/peer")
 os.rename(root + "/datagram.tmp", root + "/datagram")
-clean(root + "/datagram", **denied)
+clean(root + "/datagram")
 try:
     peer.sendto(b"x", root + "/datagram")
 except OSError as err:
     sys.exit(f"FAIL: cannot reach the moved datagram socket after cleanup: {err}")
 release()
-os.unlink(root + "/denied")
+
+# A directory on the way to a name can deny the lookup, such as the root of a container on
+# FUSE. That name can lead into /tmp even if it does not look like it. For a listener that
+# no process holds, being in flight, only the last component counts.
+def denied(path):
+    return {"STAT_SHIM_VERIFY_WORKER": pid, "STAT_SHIM_VERIFY_DENY": path}
+ends = socket.socketpair()
+flight = root + "/flight"
+for case, lookup in (("gone", {}), ("denied", denied(flight))):
+    socket.send_fds(ends[0], [b"x"], [bound(flight).fileno()])
+    bound(root + "/other").close()
+    release()
+    if case == "gone":
+        os.unlink(flight)
+    clean(root + "/other", **lookup)
+    if os.path.exists(root + "/other"):
+        sys.exit(f"FAIL: a stale socket should go unless a live one can have moved in /tmp (beside a listener in flight, {case})")
+os.utime(flight, (1, 1))
+# systemd-tmpfiles itself keeps the live sockets of its own network namespace, so ask for the reason.
+for case, lookup in (("found", {}), ("denied", denied(flight))):
+    res = subprocess.run(["sh", cleaner, "--check", flight], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.PIPE, env={**os.environ, **lookup})
+    if b"in use by a running process or a mount\n" not in res.stderr:
+        sys.exit(f"FAIL: a listener in flight must count as in use and has no holder to name ({case}): {res.stderr}")
+moved(flight)
+for end in ends:
+    end.close()
+
+bases = [base for base in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", ""))
+         if os.access(base, os.W_OK) and "/tmp/" not in base + "/"]
+if not bases:
+    print("SKIP: a socket name outside /tmp that cannot be looked up (no writable directory for it)")
+for base in bases[:1]:
+    with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved.", dir=base) as outside:
+        bound(outside + "/same")
+        for name in ("same", "other"):
+            bound(root + "/" + name).close()
+        clean(root + "/same", root + "/other", **denied(outside + "/same"))
+        if not os.path.exists(root + "/same"):
+            sys.exit("FAIL: a held name that cannot be looked up must keep a socket with its last component")
+        if os.path.exists(root + "/other"):
+            sys.exit("FAIL: a stale socket should go unless a live one can have moved in /tmp (beside a name outside /tmp that cannot be looked up)")
+        # An unrelated file under the name, which this run sees itself, does not settle it.
+        os.unlink(outside + "/same")
+        open(outside + "/same", "w").close()
+        clean(root + "/same", STAT_SHIM_VERIFY_ROOT_ONLY="1", **denied(outside + "/same"))
+        if not os.path.exists(root + "/same"):
+            sys.exit("FAIL: another file under a held name that cannot be looked up must not settle it")
+        os.unlink(root + "/same")
+        release()
 
 # None of these tells of a live socket under another name: a listener that is found, with a
-# connection that no process holds yet, one that cannot be looked up, connected sockets
-# whose listener is gone, a name through a descriptor with another last component, and
-# a name outside /tmp.
+# connection that no process holds yet, connected sockets whose listener is gone, whether
+# their name can be looked up or not, a name through a descriptor with another last
+# component, and a name outside /tmp.
 bound(root + "/live")
 connected(root + "/live")
-bound(root + "/denied")
 for kind in (STREAM, SEQPACKET):
     listener = bound(root + "/gone", kind)
     connected(root + "/gone", kind)
@@ -1510,19 +1580,18 @@ for kind in (STREAM, SEQPACKET):
     os.unlink(root + "/gone")
 directory = os.open(root + "/after", os.O_PATH)
 bound(f"/proc/self/fd/{directory}/monitor")
-for base in ("/dev/shm", os.environ.get("XDG_RUNTIME_DIR", "")):
-    if os.access(base, os.W_OK) and "/tmp/" not in base + "/":
-        with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved.", dir=base) as outside:
-            bound(outside + "/stale")
-        break
-else:
+if not bases:
     print("SKIP: a vanished socket name outside /tmp (no writable directory for it)")
-bound(root + "/stale").close()
-clean(root + "/live", root + "/stale", **denied)
-if not os.path.exists(root + "/live"):
-    sys.exit("FAIL: a listener that is found under its name should stay")
-if os.path.exists(root + "/stale"):
-    sys.exit("FAIL: a stale socket should go unless a live one can have moved in /tmp")
+for base in bases[:1]:
+    with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved.", dir=base) as outside:
+        bound(outside + "/stale")
+for lookup in ({}, denied(root + "/gone"), {**denied(root + "/live"), "STAT_SHIM_VERIFY_ROOT_ONLY": "1"}):
+    bound(root + "/stale").close()
+    clean(root + "/live", root + "/stale", **lookup)
+    if not os.path.exists(root + "/live"):
+        sys.exit("FAIL: a listener that is found under its name should stay")
+    if os.path.exists(root + "/stale"):
+        sys.exit("FAIL: a stale socket should go unless a live one can have moved in /tmp")
 PY
 	rm -rf "$moved_root" "$cfg/moved.conf"
 
@@ -7529,7 +7598,7 @@ printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.moun
 shell_signal_line='^(Segmentation fault|Killed)( \(core dumped\))?$'
 for mode in --check --check0; do
 	for check_case in exact ancestor descendant alias unsafe unexplained unrelated max-depth max-depth-cut \
-		mounted mount-parent mount-sibling missing mount-unrelated \
+		loader mounted mount-parent mount-sibling missing mount-unrelated \
 		noncanon-dotdot noncanon-dot noncanon-slash noncanon-trailing \
 		prefixed-info prefixed-unsafe restore-time empty-fail empty-73 \
 		empty-128 signal-empty signal-partial; do
@@ -7565,6 +7634,11 @@ Detected unsafe path transition during canonicalization of $target."
 				# The backend cuts a message after 2047 bytes.
 				target=$readable/fresh
 				diagnostic="$diagnostic$nl$(printf 'Reached max depth on "%s/%02047d' "$readable" 0 | cut -c1-2047)"
+				expected_status=1
+				;;
+			loader)
+				target=$readable/fresh
+				diagnostic="ERROR: ld.so: object '/no/lib.so' from /etc/ld.so.preload cannot be preloaded (cannot open shared object file): ignored.$nl$diagnostic"
 				expected_status=1
 				;;
 			mounted) mount_info=$cfg/check-denied.mounts; target=$blocked/file; expected_status=1 ;;
@@ -19540,9 +19614,12 @@ finish_scan_worker() {
 	forget_pid "$worker"
 	exec 7>&-
 }
-for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied ''; do
+# In the case fd-foreign only the target denies the look, such as a FUSE mount of another
+# user. The scan could read the links of the worker, so nothing is unseen.
+for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied fd-foreign ''; do
 	affected=
 	case "$scanwalk" in
+		fd-foreign) start_scan_worker ;;
 		*-denied)
 			start_scan_worker
 			affected=$worker_task
@@ -19555,15 +19632,16 @@ for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied '
 			TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
 			TMPCLEANER_METRICS="$cfg/complete-scan.prom"
 		case "$scanwalk" in
-			fd-denied) set -- "$@" STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied ;;
+			fd-denied) set -- "$@" STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied FIND_SHIM_DENIED_LINKS="$worker" ;;
+			fd-foreign) set -- "$@" STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied ;;
 			tasks-denied) set -- "$@" FIND_SHIM_DENIED_DIR="/proc/$worker/task" ;;
 			fds-denied) set -- "$@" FIND_SHIM_DENIED_DIR="$worker_task/fd" ;;
 		esac
 		[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
 		expected_status=0
 		expected_partial=0
-		[ -z "$scanwalk" ] || expected_partial=1
-		if [ "$complete_scan" = 1 ] && [ -n "$scanwalk" ]; then expected_status=2; fi
+		case "$scanwalk" in ''|fd-foreign) ;; *) expected_partial=1 ;; esac
+		if [ "$complete_scan$expected_partial" = 11 ]; then expected_status=2; fi
 		printf 'preview sentinel\n' > "$cfg/complete-scan.prom"
 		status=0
 		check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
@@ -19595,6 +19673,10 @@ for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied '
 			echo "FAIL: a denied live worker must report partial visibility ($scanwalk, complete=$complete_scan)"
 			fail=1
 		fi
+		if [ "$scanwalk" = fd-foreign ] && grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+			echo "FAIL: a target that only its owner may look at must not count as partial visibility (complete=$complete_scan)"
+			fail=1
+		fi
 		if ! grep -Fxq "tmpcleaner_partial_protection_walk $expected_partial" "$cfg/complete-scan.prom"; then
 			echo "FAIL: partial protection walk metric ($scanwalk, complete=$complete_scan)"
 			fail=1
@@ -19620,17 +19702,44 @@ for scanwalk in walk-partial markers-partial fd-denied tasks-denied fds-denied '
 		touch "$fresh/held"
 		exec 9< "$fresh/held"
 	done
-	[ -z "$affected" ] || finish_scan_worker
+	case "$scanwalk" in *-denied|fd-foreign) finish_scan_worker ;; esac
 done
+# A scan that runs out of descriptors or memory has failed, whatever it was looking at.
+start_scan_worker
+for exhausted in 'Too many open files' 'Too many open files in system' 'Cannot allocate memory'; do
+	touch "$fresh/old"
+	old "$fresh/old" "$fresh/held"
+	status=0
+	env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied STAT_SHIM_VERIFY_REASON="$exhausted" \
+		TMPCLEANER_CONF="$cfg/complete-scan.conf" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+	if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -e "$fresh/worker-held" ] ||
+		! grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+		echo "FAIL: a scan without descriptors or memory must stop the run ($exhausted)"
+		fail=1
+	fi
+	touch "$fresh/worker-held"
+	old "$fresh/worker-held"
+done
+# A target that fails for another reason could be a file of /tmp, so it still counts.
+env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY=denied STAT_SHIM_VERIFY_REASON='Input/output error' \
+	TMPCLEANER_CONF="$cfg/complete-scan.conf" sh "$here/tmpcleaner" --check "$fresh/old" > /dev/null 2> "$cfg/complete-scan.err" || :
+if ! grep -Fxq "tmpcleaner: incomplete visibility into live processes ($worker_task)" "$cfg/complete-scan.err"; then
+	echo 'FAIL: a descriptor that cannot be read for another reason than a denial must report partial visibility'
+	fail=1
+fi
+finish_scan_worker
 # Drop the descriptor after enumeration. A denial recorded before the worker
 # exits must also be discarded when the scan rechecks that worker.
 for visibility in closed exited denied-exited; do
 	start_scan_worker
+	denied_links=
+	[ "$visibility" != denied-exited ] || denied_links=$worker
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
 	rm -f "$cfg/complete-scan.prom"
 	status=0
 	env STAT_SHIM_WORKER="$worker" STAT_SHIM_VISIBILITY="$visibility" STAT_SHIM_COMMAND="$cfg/worker-command" \
+		FIND_SHIM_DENIED_LINKS="$denied_links" \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -L "$worker_task/fd/8" ] || [ -e "$fresh/worker-held" ] || [ -e "$fresh/old" ] ||
@@ -19787,22 +19896,27 @@ mkdir -p "$fake_proc/999999001" "$fake_proc/999999002" "$fake_proc/999999003/tas
 printf 'Name:\tzombie1\nState:\tZ (zombie)\nTgid:\t999999001\nPid:\t999999001\nThreads:\t1\n' > "$fake_proc/999999001/status"
 printf 'Name:\tzombie2\nState:\tZ (zombie)\nTgid:\t999999002\nPid:\t999999002\nThreads:\t2\n' > "$fake_proc/999999002/status"
 printf 'Name:\tzworker\nState:\tZ (zombie)\nTgid:\t999999003\nPid:\t999999004\nThreads:\t2\n' > "$fake_proc/999999003/task/999999004/status"
-# A worker that still exists without a root has already closed its descriptors.
-mkdir -p "$fake_proc/999999005/task/999999006" "$fake_proc/999999002/task/999999002"
+# A worker that still exists without a root has already closed its descriptors. One whose
+# root only its owner may look at is not hidden either while the scan may follow its links.
+mkdir -p "$fake_proc/999999005/task/999999006/ns" "$fake_proc/999999002/task/999999002"
 printf 'Name:\tending\nState:\tZ (zombie)\nTgid:\t999999005\nPid:\t999999005\nThreads:\t2\n' > "$fake_proc/999999005/status"
 printf 'Name:\tending\nState:\tR (running)\nTgid:\t999999005\nPid:\t999999006\nThreads:\t2\n' > "$fake_proc/999999005/task/999999006/status"
 cp "$fake_proc/999999002/status" "$fake_proc/999999002/task/999999002/status"
-for zombie_case in leader-single worker leader-ending; do
-	ended_tasks=
+ln -s /proc/self/ns/mnt "$fake_proc/999999005/task/999999006/ns/mnt"
+printf '%s\0' /proc/999999005/task/999999006/root /mnt/container > "$cfg/foreign-links"
+for zombie_case in leader-single worker leader-ending leader-foreign; do
+	ended_tasks='' foreign_links='' foreign_root=''
 	case "$zombie_case" in
 		leader-single) zombie_denied=/proc/999999001/task ;;
 		worker) zombie_denied=/proc/999999003/task/999999004/fd ;;
-		leader-ending) zombie_denied=/proc/999999005/task ended_tasks=/proc/999999005/task/999999006 ;;
+		leader-ending|leader-foreign) zombie_denied=/proc/999999005/task ended_tasks=/proc/999999005/task/999999006 ;;
 	esac
+	[ "$zombie_case" != leader-foreign ] || foreign_links=$cfg/foreign-links foreign_root=$ended_tasks/root
 	touch "$fresh/old"
 	old "$fresh/old" "$fresh/held"
 	status=0
 	check_out=$(env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" FIND_SHIM_ENDED_TASKS="$ended_tasks" \
+		FIND_SHIM_EXTRA_LINKS="$foreign_links" STAT_SHIM_WORKER="${foreign_root:+999999005}" STAT_SHIM_WORKER_LINK="$foreign_root" STAT_SHIM_VISIBILITY=denied \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
 	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $fresh/old" ] || [ ! -e "$fresh/old" ] ||
@@ -19813,6 +19927,7 @@ for zombie_case in leader-single worker leader-ending; do
 	rm -f "$cfg/complete-scan.prom"
 	status=0
 	env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR="$zombie_denied" FIND_SHIM_ENDED_TASKS="$ended_tasks" \
+		FIND_SHIM_EXTRA_LINKS="$foreign_links" STAT_SHIM_WORKER="${foreign_root:+999999005}" STAT_SHIM_WORKER_LINK="$foreign_root" STAT_SHIM_VISIBILITY=denied \
 		TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 		TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
 	if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
@@ -19822,6 +19937,21 @@ for zombie_case in leader-single worker leader-ending; do
 		fail=1
 	fi
 done
+# A worker that changes its user after its links were read denies everything from then on.
+touch "$fresh/old"
+old "$fresh/old" "$fresh/held"
+status=0
+env PROC_SHIM_ROOT="$fake_proc" FIND_SHIM_DENIED_DIR=/proc/999999005/task FIND_SHIM_ENDED_TASKS=/proc/999999005/task/999999006 \
+	FIND_SHIM_EXTRA_LINKS="$cfg/foreign-links" STAT_SHIM_WORKER=999999005 STAT_SHIM_WORKER_LINK=/proc/999999005/task/999999006/root \
+	STAT_SHIM_VISIBILITY=denied STAT_SHIM_LOST="$fake_proc/999999005/task/999999006/ns/mnt" \
+	TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/complete-scan.conf" \
+	sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] ||
+	! grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+	echo 'FAIL: a task that can no longer be inspected must report partial visibility'
+	fail=1
+fi
+rm -f "$cfg/foreign-links"
 # The leader itself and a worker that has gone do not account for the live worker.
 for complete_scan in 1 unset ''; do
 	touch "$fresh/old"
@@ -20183,6 +20313,16 @@ for complete_scan in 1 unset ''; do
 		fail=1
 	fi
 done
+touch "$fresh/old"
+old "$fresh/old" "$fresh/held"
+status=0
+env PROC_SHIM_ROOT="$fake_proc" PROC_SHIM_ERRNO='Too many open files' FIND_SHIM_EXTRA_LINKS="$cfg/extra-links" \
+	TMPCLEANER_CONF="$cfg/complete-scan.conf" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] ||
+	! grep -Fxq 'tmpcleaner: cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
+	echo 'FAIL: a /proc file that cannot be read for want of descriptors must stop the run'
+	fail=1
+fi
 rm -rf "$fake_proc" "$cfg/extra-links" "$fresh/netns-fallback.sock"
 # Verification batches for TMPDIR and Unix sockets must distinguish vanished
 # targets, denied live candidates, and sentinel-only batch truncation.
@@ -20373,6 +20513,38 @@ for vanished_case in enoent enotdir double-quoted escaped-squote ansi-c-ctrl ans
 	finish_tmpdir_verify_worker
 done
 rm -f "$fresh/loop"
+# The loader names a missing preload library before every program, which then works. That
+# must neither stop a run nor pass for the diagnostic of a tool that failed silently.
+if LD_PRELOAD=$cfg/missing.so sh -c : 2>&1 | grep -q '^ERROR: ld\.so: '; then
+	mkdir -p "$fresh/glob/job/keep"
+	{ cat "$cfg/complete-scan.conf"; printf 'X %s/*/keep\n' "$fresh/glob"; } > "$cfg/preload.conf"
+	start_tmpdir_verify_worker "$fresh/missing-tmpdir"
+	for preload_case in STAT_SHIM_FAIL=silent FIND_SHIM_PROC_STATUS=1 --check --dry-run clean; do
+		touch "$fresh/old"
+		old "$fresh/old" "$fresh/held"
+		set -- env LD_PRELOAD="$cfg/missing.so" TMPCLEANER_PROTECT_TMPDIR=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_CONF="$cfg/preload.conf"
+		expected_status=0 expected_old=kept
+		case "$preload_case" in
+			*=*) set -- "$@" "$preload_case" sh "$here/tmpcleaner"; expected_status=1 ;;
+			--check) set -- "$@" sh "$here/tmpcleaner" --check "$fresh/old" ;;
+			--dry-run) set -- "$@" sh "$here/tmpcleaner" --dry-run ;;
+			clean) set -- "$@" sh "$here/tmpcleaner"; expected_old=gone ;;
+		esac
+		status=0
+		"$@" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
+		preload_old=gone
+		[ ! -e "$fresh/old" ] || preload_old=kept
+		if [ "$status" -ne "$expected_status" ] || [ "$preload_old" != "$expected_old" ] || [ ! -e "$fresh/held" ]; then
+			echo "FAIL: a missing preload library must change no answer ($preload_case: exit $status, old file $preload_old)"
+			grep -v '^ERROR: ld\.so: ' "$cfg/complete-scan.err" | sed 's/^/  stderr: /'
+			fail=1
+		fi
+	done
+	finish_tmpdir_verify_worker
+	rm -rf "$fresh/glob" "$cfg/preload.conf"
+else
+	echo 'SKIP: a missing preload library (the loader does not report it)'
+fi
 # Also cover literal characters and \\/\"/\' escapes inside $'...' plus prefixed non-statx diagnostics.
 verify_ansi_tmpdir=$fresh'/ansi-\"'"'"'x'
 start_tmpdir_verify_worker "$verify_ansi_tmpdir"
@@ -20408,7 +20580,6 @@ signal.pause()
 	) </dev/null >/dev/null 2>&1 9<&- &
 	sock_worker=$!
 	pids="$pids $sock_worker"
-	sock_task=/proc/$sock_worker/task/$sock_worker
 	wait_until 'socket verification worker did not bind' [ -S "$fresh/worker.sock" ]
 	touch -h -d '13 hours ago' "$fresh/worker.sock"
 	# Denying only the holder root view while the unconfined host view succeeds stays complete.
@@ -20435,51 +20606,29 @@ signal.pause()
 		echo 'FAIL: strict cleanup must succeed when another applicable view inspects the live socket'
 		fail=1
 	fi
-	# Denying every applicable view of the live socket marks the scan partial and blocks strict cleanup.
+	# A live socket that no applicable view may look up stays, and nothing is unseen: the scan
+	# has read its descriptor, so a directory on the way denied the lookup.
 	for complete_scan in 1 unset ''; do
 		touch "$fresh/old"
 		old "$fresh/old" "$fresh/held"
+		touch -h -d '13 hours ago' "$fresh/worker.sock"
 		set -- env STAT_SHIM_VERIFY_WORKER="$sock_worker" STAT_SHIM_VERIFY_DENY="$fresh/worker.sock" \
-			TMPCLEANER_CONF="$cfg/complete-scan.conf" \
-			CLEAN_SHIM_MARKER="$cfg/complete-scan.called" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
+			TMPCLEANER_CONF="$cfg/complete-scan.conf" TMPCLEANER_METRICS="$cfg/complete-scan.prom"
 		[ "$complete_scan" = unset ] || set -- "$@" TMPCLEANER_REQUIRE_COMPLETE_SCAN="$complete_scan"
-		expected_status=0
-		if [ "$complete_scan" = 1 ]; then expected_status=2; fi
 		status=0
-		check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/old" 2> "$cfg/complete-scan.err") || status=$?
-		if [ "$status" -ne "$expected_status" ] || [ ! -e "$fresh/old" ] ||
-			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err"; then
-			echo "FAIL: denied live socket check must report partial visibility (complete=$complete_scan)"
+		check_out=$(env "$@" sh "$here/tmpcleaner" --check "$fresh/worker.sock" 2> "$cfg/complete-scan.err") || status=$?
+		if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $fresh/worker.sock" ] ||
+			grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+			echo "FAIL: --check must keep a live socket that cannot be looked up (complete=$complete_scan)"
 			fail=1
 		fi
-		if [ "$expected_status" = 2 ]; then
-			if [ -n "$check_out" ] || ! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
-				echo 'FAIL: strict denied live socket check must refuse without a verdict'
-				fail=1
-			fi
-			expected_status=1
-		elif [ "$check_out" != "would be removed: $fresh/old" ]; then
-			echo 'FAIL: tolerated denied live socket check must retain the usual verdict'
-			fail=1
-		fi
-		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+		rm -f "$cfg/complete-scan.prom"
 		status=0
 		env "$@" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
-		if [ "$status" -ne "$expected_status" ] ||
-			! grep -Fq "incomplete visibility into live processes ($sock_task)" "$cfg/complete-scan.err" ||
-			! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom"; then
-			echo "FAIL: denied live socket cleanup must mark the scan partial (complete=$complete_scan)"
-			fail=1
-		fi
-		if [ "$expected_status" = 1 ]; then
-			if [ ! -e "$fresh/old" ] || [ ! -S "$fresh/worker.sock" ] || [ -e "$cfg/complete-scan.called" ] ||
-				! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom" ||
-				! grep -Fq 'cannot scan processes in use; nothing was removed' "$cfg/complete-scan.err"; then
-				echo 'FAIL: strict denied live socket cleanup must remove nothing'
-				fail=1
-			fi
-		elif [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ]; then
-			echo 'FAIL: tolerated denied live socket cleanup must clean old files and keep held files'
+		if [ "$status" -ne 0 ] || [ ! -S "$fresh/worker.sock" ] || [ -e "$fresh/old" ] || [ ! -e "$fresh/held" ] ||
+			! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+			grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+			echo "FAIL: cleanup must keep a live socket that cannot be looked up and remove old files (complete=$complete_scan)"
 			fail=1
 		fi
 	done
@@ -20517,7 +20666,7 @@ signal.pause()
 	kill "$sock_worker" 2>/dev/null || :
 	wait "$sock_worker" 2>/dev/null || :
 	forget_pid "$sock_worker"
-	# A chrooted socket denied inside its jail while absent outside cannot be inspected.
+	# A chrooted socket denied inside its jail while absent outside stays in the same way.
 	if unshare -rmn true 2>/dev/null; then
 		jail_sock=/tmp/verify-jail-$$.sock
 		mkdir -p "$fresh/verify-jail/tmp"
@@ -20539,7 +20688,6 @@ signal.pause()
 ' "$fresh/verify-jail" "$jail_sock" </dev/null >/dev/null 2>&1 9<&- &
 		jail_worker=$!
 		pids="$pids $jail_worker"
-		jail_task=/proc/$jail_worker/task/$jail_worker
 		jail_worker_ready() {
 			[ -S "$fresh/verify-jail$jail_sock" ] &&
 				[ "$(readlink "/proc/$jail_worker/root" 2>/dev/null)" = "$fresh/verify-jail" ]
@@ -20548,18 +20696,16 @@ signal.pause()
 		touch -h -d '13 hours ago' "$fresh/verify-jail$jail_sock"
 		touch "$fresh/old"
 		old "$fresh/old" "$fresh/held"
-		rm -f "$cfg/complete-scan.called" "$cfg/complete-scan.prom"
+		rm -f "$cfg/complete-scan.prom"
 		status=0
 		env STAT_SHIM_VERIFY_WORKER="$jail_worker" STAT_SHIM_VERIFY_DENY="$jail_sock" \
 			STAT_SHIM_VERIFY_ROOT_ONLY=1 TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 \
-			TMPCLEANER_CONF="$cfg/complete-scan.conf" CLEAN_SHIM_MARKER="$cfg/complete-scan.called" \
+			TMPCLEANER_CONF="$cfg/complete-scan.conf" \
 			TMPCLEANER_METRICS="$cfg/complete-scan.prom" sh "$here/tmpcleaner" > /dev/null 2> "$cfg/complete-scan.err" || status=$?
-		if [ "$status" -ne 1 ] || [ ! -e "$fresh/old" ] || [ ! -S "$fresh/verify-jail$jail_sock" ] ||
-			[ -e "$cfg/complete-scan.called" ] ||
-			! grep -Fq "incomplete visibility into live processes ($jail_task)" "$cfg/complete-scan.err" ||
-			! grep -Fxq 'tmpcleaner_partial_protection_walk 1' "$cfg/complete-scan.prom" ||
-			! grep -Fxq 'tmpcleaner_last_failure{category="protection"} 1' "$cfg/complete-scan.prom"; then
-			echo 'FAIL: chrooted socket denied inside its jail must block strict cleanup'
+		if [ "$status" -ne 0 ] || [ -e "$fresh/old" ] || [ ! -S "$fresh/verify-jail$jail_sock" ] ||
+			! grep -Fxq 'tmpcleaner_partial_protection_walk 0' "$cfg/complete-scan.prom" ||
+			grep -Fq 'incomplete visibility into live processes' "$cfg/complete-scan.err"; then
+			echo 'FAIL: strict cleanup must keep a chrooted socket denied inside its jail and remove old files'
 			fail=1
 		fi
 		kill "$jail_worker" 2>/dev/null || :

@@ -1957,7 +1957,8 @@ mount_pattern() {
 }
 
 # Check each batch's sentinel in awk. Only an ordinary tool exit with per-entry
-# diagnostics can be a race. Tell xargs to stop on a silent failure or signal.
+# diagnostics can be a race. Tell xargs to stop on a silent failure or signal. A
+# line of the loader about a missing preload library is no diagnostic of the tool.
 proc_batch() {
 	LC_ALL=C xargs -0 sh -c '
 		kind=$1 errors=$2
@@ -1974,7 +1975,7 @@ proc_batch() {
 		if [ -s "$errors" ]; then cat "$errors" >&2 || exit 255; fi
 		case "$status" in
 			0) ;;
-			1) [ -s "$errors" ] || exit 255 ;;
+			1) grep -qv "^ERROR: ld\.so: " "$errors" || exit 255 ;;
 			*) exit 255 ;;
 		esac
 	' sh "$1" "$scratch/proc-batch-errors" < "$scratch/proc-$1" 2>> "$scratch/proc-errors"
@@ -2061,7 +2062,7 @@ in_use() {
 		[ "$walk_status" -gt 128 ] || break
 	done
 	report_backend_signal "$walk_status" "find /proc"
-	[ "$walk_status" -eq 0 ] || { [ "$walk_status" -eq 1 ] && [ -s "$scratch/proc-errors" ]; } || return 1
+	[ "$walk_status" -eq 0 ] || { [ "$walk_status" -eq 1 ] && grep -qv '^ERROR: ld\.so: ' "$scratch/proc-errors"; } || return 1
 	[ -s "$scratch/proc-status" ] || return 1
 	{
 		proc_batch links || printf 'fail\0fail\0'
@@ -2147,7 +2148,12 @@ in_use() {
 			out["reason"] = substr(line, i + 2)
 			return out["reason"] != ""
 		}
+		# Without descriptors or memory the scan itself fails, whatever it was looking at.
+		function exhausted(reason) {
+			return reason ~ /(^|: )(Too many open files( in system)?|Cannot allocate memory)$/
+		}
 		function read_error(result) {
+			if (result < 0 && exhausted(ERRNO)) failed = 1
 			return result < 0 && !vanished(ERRNO)
 		}
 		# A denial in one subtree leaves sibling directory listings usable. Only
@@ -2186,19 +2192,36 @@ in_use() {
 		function workers_seen(status, pid, threads) {
 			return match(status, /\nThreads:[ \t]+([0-9]+)\n/, threads) && threads[1] <= workers[pid] + 1
 		}
+		# Opening this link needs the permission that reading and following every other link
+		# of a task needs. It leads to no file of anybody, so only the read after it fails.
+		function inspectable(task, file, line) {
+			if (!(task in may_inspect)) {
+				file = task "/ns/mnt"
+				may_inspect[task] = (getline line < file) < 0 && ERRNO == "Invalid argument"
+				close(file)
+			}
+			return may_inspect[task]
+		}
 		function check_visibility(file, line, got, task, gone, self, rootless, parts) {
 			# These batches take only numeric proc paths and fixed field names.
-			# A closed fd or exited task yields ENOENT or ESRCH in the C locale.
+			# A closed fd or exited task yields ENOENT or ESRCH in the C locale. The loader
+			# names a missing preload library before every program, which then works.
 			file = ENVIRON["PROC_ERRORS"]
 			RS = "\n"
 			while ((got = getline line < file) > 0) {
-				if (line ~ /: (No such file or directory|No such process)$/) {
+				if (exhausted(line)) { failed = 1; continue }
+				task = match(line, /\/proc\/[0-9]+(\/task\/[0-9]+)?/) ? substr(line, RSTART, RLENGTH) : ""
+				# Reading a link of a task and following it need the same permission. If the scan
+				# read the links and still may, the target denied the look, such as a FUSE mount
+				# of another user. systemd-tmpfiles may not look at that file either. A task that
+				# changed its user in between denies both now.
+				if (line ~ /: (No such file or directory|No such process)$/ ||
+					(rootlink[task] != "" && line ~ /^([^:]+\/)?stat: .*: Permission denied$/ && inspectable(task))) {
 					if (match(line, /\/proc\/[0-9]+\/task\/[0-9]+\/root/)) rootless[substr(line, RSTART, RLENGTH - 5)] = 1
 					continue
 				}
-				if (match(line, /\/proc\/[0-9]+(\/task\/[0-9]+)?/))
-					unreadable[substr(line, RSTART, RLENGTH)] = 1
-				else failed = 1
+				if (task != "") unreadable[task] = 1
+				else if (line !~ /^ERROR: ld\.so: /) failed = 1
 			}
 			if (got < 0) failed = 1
 			close(file)
@@ -2226,8 +2249,9 @@ in_use() {
 				report_partial("/proc has " hidepid " and this run lacks CAP_SYS_PTRACE")
 				return
 			}
-			# An ending thread closes its descriptors before it gives up its root. A
-			# worker without a root that still exists therefore holds nothing unseen.
+			# An ending thread closes its descriptors before it gives up its root. A worker
+			# that still exists without a root, or with one that only its owner may look at,
+			# therefore holds nothing unseen.
 			for (task in rootless) {
 				split(task, parts, "/")
 				if (parts[5] == parts[3]) continue
@@ -2569,7 +2593,10 @@ in_use() {
 		# connected sockets, which no new client can reach through a file. A
 		# name through /proc/self/fd is never found, although it may have led to
 		# another place than /tmp: keep only the sockets with its last component.
-		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, matched, sock_inode, unviewed, chk_view, chk_path, chk_task, chk_via, view_ok, view_direct_missing, nchecks, saved, ns, path, unconf_path, via, root, view_ns, v, st, i, real, got, fields, connected, lost) {
+		# A name that this run may not follow, as below a container root on FUSE, can
+		# lead into /tmp whatever it looks like, so it always counts. For a record without
+		# a holder, such as a socket in flight, go by the last component alone.
+		function sockets(task, file, line, n, k, inode, name, who, count, h, args, queued, batch, outcome, sock_outcome, matched, sock_inode, unviewed, chk_record, chk_path, chk_task, found, nchecks, saved, ns, path, unconf_path, i, real, got, fields, connected, lost) {
 			file = task "/net/unix"
 			saved = RS
 			RS = "\n"
@@ -2611,30 +2638,20 @@ in_use() {
 					batch[++queued] = path
 					args = args " " quote(path)
 					ns = namespace[who[h]]
-					if (real) {
-						view_ns = (ns != "" ? ns : who[h])
-						root = (rootlink[who[h]] != "" ? rootlink[who[h]] : who[h])
-						chk_view[++nchecks] = k SUBSEP view_ns SUBSEP root
-						chk_path[nchecks] = path
-						chk_task[nchecks] = who[h]
-						chk_via[nchecks] = who[h]
-					}
+					chk_record[++nchecks] = k
+					chk_path[nchecks] = path
+					chk_task[nchecks] = real ? who[h] : ""
 					# A socket may have been bound before its holder chrooted.
 					unconf_path = ""
-					via = ""
 					if (ns != "") {
 						if (ns == namespace["/proc/self"]) unconf_path = name[k]
-						else if (ns in unconfined) {
-							unconf_path = unconfined[ns] "/root" name[k]
-							via = unconfined[ns]
-						}
+						else if (ns in unconfined) unconf_path = unconfined[ns] "/root" name[k]
 					}
 					if (unconf_path != "") {
-						if (real && unconf_path != path) {
-							chk_view[++nchecks] = k SUBSEP ns SUBSEP "/"
+						if (unconf_path != path) {
+							chk_record[++nchecks] = k
 							chk_path[nchecks] = unconf_path
-							chk_task[nchecks] = who[h]
-							chk_via[nchecks] = via
+							chk_task[nchecks] = real ? who[h] : ""
 						}
 						if (!((inode[k], ns) in unviewed)) {
 							unviewed[inode[k], ns] = 1
@@ -2658,20 +2675,20 @@ in_use() {
 				merge_outcomes(batch, queued, outcome, sock_outcome, matched, sock_inode)
 			}
 			if (failed) return 1
-			# A view starts with the number of its record.
 			for (i = 1; i <= nchecks; i++) {
-				if (chk_path[i] in sock_inode) want(sock_inode[chk_path[i]], group_pid(chk_task[i]))
-				st = sock_outcome[chk_path[i]]
-				v = chk_view[i]
-				if (st == "ok") { view_ok[v] = 1; delete lost[v + 0] }
-				else if (st == "missing" && chk_via[i] == "") view_direct_missing[v] = 1
+				path = chk_path[i]
+				k = chk_record[i]
+				if (path in sock_inode) { want(sock_inode[path], group_pid(chk_task[i])); found[k] = 1 }
+				if (sock_outcome[path] == "ok") delete lost[k]
 			}
+			# Another view settles a denied name only with a socket of /tmp. A file that merely
+			# has the same name there tells nothing.
 			for (i = 1; i <= nchecks; i++) {
-				v = chk_view[i]
-				if (sock_outcome[chk_path[i]] == "denied" && !(v in view_ok) && !(v in view_direct_missing)) { unreadable[chk_task[i]] = 1; delete lost[v + 0] }
+				k = chk_record[i]
+				if (sock_outcome[chk_path[i]] == "denied" && !(k in found) && !connected[k]) lost[k] = (inode[k] in holders)
 			}
 			for (k in lost) {
-				if (name[k] ~ /\/tmp\//) keep_sockets = 1
+				if (lost[k] && name[k] ~ /\/tmp\//) keep_sockets = 1
 				else keep_basename(name[k])
 			}
 			return got == 0
@@ -2761,6 +2778,7 @@ in_use() {
 			err_total = 0
 			err_bad = 0
 			while ((egot = (getline line < err_file)) > 0) {
+				if (line ~ /^ERROR: ld\.so: /) continue
 				if (RT != "\n" || !parse_stat_error(line, parsed)) {
 					err_bad = 1
 					break
@@ -3451,7 +3469,7 @@ filter_rules() {
 			saved = RS; RS = "\n"
 			lines = 0; out = ""
 			while ((got = (cmd | getline line)) > 0) {
-				if (++lines == 1) out = line
+				if (line !~ /^ERROR: ld\.so: / && ++lines == 1) out = line
 			}
 			status = close(cmd); RS = saved
 			if (status == 0 && got == 0 && lines == 1 && out != "") {
@@ -5553,6 +5571,8 @@ unrelated_check_denials() {
 			return 0
 		}
 		!length(targets) { exit }
+		# The loader names a missing preload library before the backend starts.
+		/^ERROR: ld\.so: / { next }
 		{
 			# Each line of an informational message has severity 6, even across a newline in a name.
 			if (match($0, /^<([0-9]+)>/, priority)) {

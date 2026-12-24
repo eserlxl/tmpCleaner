@@ -106,6 +106,16 @@ same for a held socket whose name begins with `/proc/`, does not contain `/tmp/`
 and leads nowhere. Programs bind through `/proc/self/fd` to get around the length
 limit of a socket name, and the table does not tell which directory that was.
 
+A held socket whose absolute name the run may not look up is also kept in this
+way. That happens in a rootless container whose root directory is a FUSE mount,
+such as one of `fuse-overlayfs`, if it has a network namespace of its own. The
+container can have all of `/tmp` under another name, such as `/data`. If the name
+does not contain `/tmp/`, tmpcleaner therefore keeps the sockets under `/tmp`
+whose filename matches its last component. A socket that was renamed after the
+program bound it is not recognized by such a name. tmpcleaner also goes by the
+last component for a listening socket that no process holds because it is being
+passed to another one.
+
 ### Limits
 
 - A running program is protected through what it holds open, has mapped, works

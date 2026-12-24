@@ -607,6 +607,17 @@ reports `cannot apply path protections; nothing was removed`. Strict cleanup
 and previews exit 1, or 2 for `--check` and `--check0`. A task exiting, a
 descriptor closing or a directory entry disappearing during the walk is routine.
 
+A process that uses a file, a working directory or a program on another user's
+FUSE mount, such as one of `sshfs` or `rclone`, does not make the scan partial.
+Only the owner may look at such a mount, but what lies there is not on the
+filesystem of `/tmp`. If the mount point itself is in `/tmp`, as for a running
+AppImage, the walk of `/tmp` cannot look at it, and this setting refuses.
+`--print-removable0` then exits 1 without this setting too, because its snapshot
+of `/tmp` is incomplete.
+
+If the scan of the processes runs out of file descriptors or memory, every run
+refuses, with this setting or without it.
+
 A walk of `/tmp` ends early if a directory is moved to another one while the
 walk is four or more levels below it. tmpcleaner then repeats the walk, five
 walks at most. If none of them is complete, every run refuses, with this setting
