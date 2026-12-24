@@ -1957,6 +1957,11 @@ path_helpers_awk='
 		return word "\047"
 	}
 	function under(path, prefix) { return prefix == "/" || path == prefix || index(path, prefix "/") == 1 }
+	# The directory above a path. A regular expression takes far longer for a long one.
+	function parent_dir(path, parts, n) {
+		n = split(path, parts, "/")
+		return substr(path, 1, length(path) - length(parts[n]) - 1)
+	}
 '
 possible_component_awk='
 	# Literal text on either side of a wildcard can prove names disjoint
@@ -2313,11 +2318,6 @@ in_use() {
 		}
 		function report_cuts(place) {
 			printf "%stmpcleaner: five walks of /tmp ended early, as when a directory is moved meanwhile%s\n", ENVIRON["ERR_TAG"], place > "/dev/stderr"
-		}
-		# The directory above a path. A regular expression takes far longer for a long one.
-		function parent_dir(path, parts, n) {
-			n = split(path, parts, "/")
-			return substr(path, 1, length(path) - length(parts[n]) - 1)
 		}
 		# Container engines name a layer through links, such as l/ID -> ../LAYER/diff.
 		# Follow each name as the kernel does, and keep the links on the way and the
@@ -3485,7 +3485,7 @@ filter_rules() {
 				if (RT != "\0") setup_failed("cannot read symlink paths")
 				if (point == "/tmp") { links_scanned = 1; continue }
 				if (sub(/^!/, "", point)) { unscanned[point] = 1; continue }
-				parent = point; sub(/\/[^/]*$/, "", parent)
+				parent = parent_dir(point)
 				links[parent][substr(point, length(parent) + 2)] = 1
 			}
 			if (got < 0 || close(link_file) != 0) setup_failed("cannot read symlink paths")
