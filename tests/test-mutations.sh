@@ -29,7 +29,7 @@ capture-write	} | cat > "$capture_file" && IFS=	} | cat > "$capture_file"; IFS=	
 capture-status-write	IFS= read -r capture_status < "$scratch/capture-status"	{ IFS= read -r capture_status < "$scratch/capture-status" || capture_status=0; }	FAIL: a run must refuse when a scratch file cannot be written (capture-status, exit 0
 capture-status-lost	{ capture_status=1; return 1; }	return 1	FAIL: a marker walk whose exit status cannot be stored must be repeated
 expired-markers-write	-printf 'expired %p\0'	-fprint0 "$expired_markers"	FAIL: a run must refuse when a scratch file cannot be written (expired-markers, exit 0
-capture-status-open	true > "$scratch/capture-status" || return 1	: > "$scratch/capture-status" || return 1	FAIL: --check must exit 2 when a scratch file cannot be created (exit 1)
+capture-status-open	true > "$scratch/capture-status" || return 1	: > "$scratch/capture-status" || return 1	FAIL: --check must exit 2 with a message when a scratch file cannot be created
 cat-config-status	parsed_tmpfiles "$@" && [ "$capture_status" -eq 0 ] || return 1	parsed_tmpfiles "$@" || return 1	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (CAT_SHIM_FAIL=1)
 status-cat-config-status	parsed_tmpfiles --cat-config 2>/dev/null && [ "$capture_status" -eq 0 ] &&	parsed_tmpfiles --cat-config 2>/dev/null &&	FAIL: --status on systemd 255 must report an unknown distribution cleaner with exit 0 when --cat-config fails
 status-age-write	if (fflush() != 0) exit 1  # A plain exit would hide a write error.	# A plain exit would hide a write error.	FAIL: --status must not take a scratch file that it cannot write for no age limit (tmp-age)

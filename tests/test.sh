@@ -3189,7 +3189,8 @@ else
 fi
 lay
 ELSEWHERE=/nonexistent/capture-status run --check /tmp/old
-[ "$rc" = 2 ] && [ ! -s out ] || { echo "FAIL: --check must exit 2 when a scratch file cannot be created (exit $rc)"; show; }
+[ "$rc" = 2 ] && [ ! -s out ] && grep -Fq 'nothing was removed' err || {
+	echo "FAIL: --check must exit 2 with a message when a scratch file cannot be created (exit $rc)"; show; }
 for mode in --dry-run '--dry-run --summary-only' --print-removable0; do
 	# shellcheck disable=SC2086 # two options
 	ELSEWHERE=$base/full/stderr run $mode
