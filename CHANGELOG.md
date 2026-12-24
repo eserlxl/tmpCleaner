@@ -135,6 +135,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - The removal counts and lists no longer count a file twice that two rules reach through a symlink, no longer include files that other programs delete outside `--prefix`, and no longer miss what a rule with a quoted type removes, or an `X` rule where no directory rule applies.
 - `tmpcleaner_last_success_timestamp_seconds` no longer goes back when a failed run overlaps a successful one.
 - `--check` names the rule that keeps a path also when the rule contains `%T` or `%b`.
+- `--check` and `--check0` no longer call a path longer than about 2,000 bytes, or a directory above it, `kept` when the run would remove it. 1.4.0 did, because `systemd-tmpfiles` cuts long preview lines. `--print-removable0` still leaves such paths out, but now warns about it.
 - `--exclude-from0` and `--check0` are much faster with long lists: 2,000 excluded paths took 24 seconds in one measurement and now take 2.
 - `gawk` is now called by that name. 1.4.0 called `awk` and failed where that is another program.
 - `TMPCLEANER_CONF` now works with a relative name that starts with `-`, and with one that contains `=` also under an age override.

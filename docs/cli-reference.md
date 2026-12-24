@@ -13,7 +13,7 @@ Every `tmpcleaner` option, what `--check` reports, and its exit statuses.
 - `--print-in-use0`: Export unique in-use `/tmp` paths, including each directory or file that is mounted elsewhere or is a mount point in another mount namespace, the layers of mounted overlays, the symbolic links that lead to them, mounted image files and Btrfs subvolumes, byte-sorted in the C locale and terminated by NUL, preserving filename bytes. This standalone option rejects every extra argument (exit 2). Run it as root (`sudo tmpcleaner --print-in-use0`): without root, files held by other users' processes and paths under root-only directories are left out and the exit status is still 0 unless `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`, which turns that partial walk into exit 1 as in a real run.
 - `--print-markers0`: Export unique marker-protected `/tmp` directories (directories one or two levels below `/tmp`, or up to `TMPCLEANER_MARKER_DEPTH` levels when set, holding an unexpired regular `.tmpcleaner-keep` file), byte-sorted in the C locale and terminated by NUL, without deleting anything or writing metrics (`sudo tmpcleaner --print-markers0`). This standalone option rejects every extra argument (exit 2) and honors `TMPCLEANER_MARKER_AGE` and `TMPCLEANER_REQUIRE_COMPLETE_SCAN` like a real run.
 - `--print-expired-markers0`: Export unique expired regular `.tmpcleaner-keep` file paths (one or two directory levels below `/tmp`, or up to `TMPCLEANER_MARKER_DEPTH` levels when set, skipping symlinks and nested mounts), byte-sorted in the C locale and terminated by NUL, without deleting anything, writing metrics or JSON, or emitting the capped stderr warning (for example `sudo env TMPCLEANER_MARKER_AGE=1h tmpcleaner --print-expired-markers0 | xargs -0 -r stat --`). When `TMPCLEANER_MARKER_AGE` is unset, it runs the same configuration and protection checks, prints nothing to stdout, and exits 0. This standalone option rejects every extra argument (exit 2), honors `TMPCLEANER_MARKER_AGE`, `TMPCLEANER_MARKER_DEPTH`, and `TMPCLEANER_REQUIRE_COMPLETE_SCAN` like a real run, and exits 1 with empty stdout if sorting fails.
-- `--print-removable0` exports removal candidates from the cleanup preview without deleting anything or writing metrics (`sudo tmpcleaner --print-removable0`). Stdout contains one NUL-terminated record (`PATH\0`) per unique `/tmp` path, byte-sorted in the C locale. It accepts trailing `--prefix=PATH`, `--exclude-prefix=PATH`, `--exclude-from0=FILE`, `--env-file=FILE` and repeatable `--drop-in=[NAME=]FILE` like `--dry-run`.
+- `--print-removable0` exports removal candidates from the cleanup preview without deleting anything or writing metrics (`sudo tmpcleaner --print-removable0`). Stdout contains one NUL-terminated record (`PATH\0`) per unique `/tmp` path, byte-sorted in the C locale. It accepts trailing `--prefix=PATH`, `--exclude-prefix=PATH`, `--exclude-from0=FILE`, `--env-file=FILE` and repeatable `--drop-in=[NAME=]FILE` like `--dry-run`. `systemd-tmpfiles` cuts long preview lines, so the list leaves out paths longer than about 2,000 bytes and the directories above them, although a run can remove them. A warning on stderr then gives the number of lines that were skipped.
   A path must exist in the pre-preview snapshot and appear in a complete `Would remove "..."`, `Would remove file "..."`, or `Would remove directory "..."` message. The closing quote may be followed by a period, as it is for direct removals by aged `r` and `R` rules. The export omits directories that keep an entry. If a line could come from a name containing a carriage return (CR) or newline (LF) seen in either snapshot, the command skips the line and warns on stderr.
   An incomplete walk before or after the preview, or an error reading either snapshot or the preview, exits `1` with empty stdout. With complete snapshots, backend status `0` or `73` permits an export and is returned to the caller. Other backend failures return the backend's status with empty stdout. Backend diagnostics go to stderr.
   Every export warns on stderr that the list is advisory. Concurrent changes can affect which paths appear with any age selector, including the shipped `abcmBCM:` selector. An old tree can move into the cleanup root between snapshots, and a zero retention period lets newly created entries meet the age threshold. Never use the list as input to a deletion command.
@@ -137,10 +137,12 @@ applies when `--check` previews again without an exclusion to explain a kept pat
 
 Exit 1 always means "kept". The checker reads the preview's text, which a
 crafted file name can imitate, so it may raise a false "would be removed" but
-never a false "kept". Both check modes reject newlines (LF) and carriage returns
-(CR) in the supplied path before resolving it. They also exit 2 if the resolved
-path contains either byte, a checked directory holds such names, or a directory
-needed for the check cannot be read.
+never a false "kept". `systemd-tmpfiles` cuts long preview lines, so a path longer
+than about 2,000 bytes gets "would be removed" as soon as the run would remove any
+path that begins with the same 2,000 bytes. Both check modes reject newlines (LF)
+and carriage returns (CR) in the supplied path before resolving it. They also exit
+2 if the resolved path contains either byte, a checked directory holds such names,
+or a directory needed for the check cannot be read.
 
 `--check0` reads NUL-terminated paths from standard input, validates every one
 with the same rules as `--check` (any invalid path exits 2 naming it, before any
@@ -302,9 +304,12 @@ snapshot counts as `<count> with an unknown owner`; ties order owners by name,
 with the unknown-owner group last, and with `TMPCLEANER_TOP=bytes` a tie on
 bytes goes to the group with more entries first). Control bytes in `<path>`
 and `<user>` are printed as `?`. A directory that keeps an entry the preview does not remove is
-announced by the preview but left out of the counts. Run it as root: without
-root, other users' `/proc` entries and root-only directories are omitted, and
-`--dry-run` exits `73` if any directory cannot be opened. With
+announced by the preview but left out of the counts. `systemd-tmpfiles` cuts long
+preview lines, so the counts also leave out the directories above a path longer
+than about 2,000 bytes, although a run can remove them. Such a path itself is
+counted in the first line only, without its bytes; the groups below leave it out.
+Run it as root: without root, other users' `/proc` entries and root-only
+directories are omitted, and `--dry-run` exits `73` if any directory cannot be opened. With
 `TMPCLEANER_MARKER_AGE` set, `--dry-run` and real runs also warn
 `tmpcleaner: .tmpcleaner-keep expired under TMPCLEANER_MARKER_AGE: PATH` for up
 to five expired markers, then `tmpcleaner: ... and N more`.

@@ -8602,6 +8602,110 @@ for dup_case in rules shim; do
 	fi
 done
 rm -rf "$dup_root" "$cfg/check-dup-early.conf" "$cfg/check.err" "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
+# The backend cuts a message after 2047 bytes, so the line of a directory path above 2022 bytes
+# or a file path above 2032 bytes ends inside the name. Its removal must count all the same.
+long_root=$(mktemp -d "$dir/check-long.XXXXXX")
+printf 'd "%s" - - - mM:12h\n' "$long_root" > "$cfg/check-long.conf"
+touch "$long_root/fresh" "$long_root/plain"
+old "$long_root/plain"
+for long_case in directory:2022 directory:2023 file:2032 file:2033 file:3900 equal:0 quote:0; do
+	rm -rf "$long_root/job"
+	mkdir "$long_root/job"
+	touch "$long_root/job/result"
+	# Build a chain of directories whose deepest path has the wanted length.
+	long_path=$long_root/job
+	case "$long_case" in
+		directory:*) long_size=${long_case#*:} ;;
+		# The directory of the file must be short enough for a complete line of its own.
+		file:*) long_size=$((${long_case#*:} - 21)) ;;
+		*) long_size=1900 ;;
+	esac
+	while [ "${#long_path}" -lt "$long_size" ]; do
+		long_name=$((long_size - ${#long_path} - 1))
+		[ "$long_name" -le 201 ] || long_name=200
+		long_path=$long_path/$(printf "%0${long_name}d" 0)
+	done
+	mkdir -p "$long_path"
+	long_other=
+	case "$long_case" in
+		file:*)
+			long_path=$long_path/$(printf '%020d' 0)
+			touch "$long_path"
+			;;
+		equal:*)
+			# The lines of these two files are the same after the cut.
+			long_path=$long_path/$(printf '%0200d' 0)
+			long_other=${long_path}2
+			long_path=${long_path}1
+			touch "$long_path" "$long_other"
+			;;
+		quote:*)
+			# Here the last byte before the cut is a quote inside the names.
+			long_path=$long_path/$(printf '%0121d' 0)\"
+			long_other=${long_path}2
+			long_path=${long_path}1
+			mkdir "$long_path" "$long_other"
+			;;
+	esac
+	find "$long_root/job" -depth -exec touch -d '13 hours ago' {} +
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-long.conf sh "$here/tmpcleaner" --check "$long_root/job" 2>"$cfg/check.err") || status=$?
+	if [ "$status" -ne 0 ] || [ "$check_out" != "would be removed: $long_root/job" ] || [ -s "$cfg/check.err" ]; then
+		echo "FAIL: --check must not call a directory kept because the preview cut a name below it ($long_case)"
+		fail=1
+	fi
+	status=0
+	printf '%s\0' "$long_root/job" "$long_path" "$long_root/fresh" "$long_root/plain" |
+		TMPCLEANER_CONF=$cfg/check-long.conf sh "$here/tmpcleaner" --check0 --require-kept > "$cfg/check0.out" 2> "$cfg/check0.err" || status=$?
+	printf '%s\0' removed "$long_root/job" removed "$long_path" kept "$long_root/fresh" removed "$long_root/plain" > "$cfg/check0.expected"
+	if [ "$status" -ne 1 ] || ! cmp -s "$cfg/check0.expected" "$cfg/check0.out" || [ -s "$cfg/check0.err" ]; then
+		echo "FAIL: --check0 must judge a path whose name the preview cut, its parents and unrelated paths ($long_case)"
+		fail=1
+	fi
+	status=0
+	# A short line for a path that the snapshot does not hold gives no warning.
+	CLEAN_SHIM_STDERR="Would remove \"$long_root/gone\"" TMPCLEANER_CONF=$cfg/check-long.conf \
+		sh "$here/tmpcleaner" --print-removable0 > "$cfg/check-long.out" 2> "$cfg/check.err" || status=$?
+	long_cut=$(grep -c '^tmpcleaner: --print-removable0 skipped [0-9]* preview line(s) whose path could not be verified' "$cfg/check.err") || :
+	case "$long_case" in
+		directory:2022|file:2032)
+			if [ "$status" -ne 0 ] || [ "$long_cut" -ne 0 ] ||
+				! tr '\0' '\n' < "$cfg/check-long.out" | grep -Fxq "$long_path" ||
+				! tr '\0' '\n' < "$cfg/check-long.out" | grep -Fxq "$long_root/job"; then
+				echo "FAIL: --print-removable0 must list the longest path that the preview names in full ($long_case)"
+				fail=1
+			fi
+			;;
+		*)
+			if [ "$status" -ne 0 ] || [ "$long_cut" -ne 1 ]; then
+				echo "FAIL: --print-removable0 must warn when the preview cut a name ($long_case)"
+				fail=1
+			fi
+			;;
+	esac
+	# An entry that stays keeps its parents, and the reason must not blame the path that goes.
+	long_parent=$long_root/job
+	long_young=$long_parent/young
+	case "$long_case" in
+		directory:2022)
+			long_parent=$long_path
+			long_young=$long_path/young
+			;;
+		equal:*) long_young=$long_other ;;
+	esac
+	touch "$long_young"
+	old "$long_parent"
+	status=0
+	check_out=$(TMPCLEANER_CONF=$cfg/check-long.conf sh "$here/tmpcleaner" --check "$long_parent" 2>"$cfg/check.err") || status=$?
+	# The reason cannot name one of two entries that look the same after the cut.
+	if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $long_parent" ] ||
+		{ [ "$long_case" != equal:0 ] &&
+			[ "$(cat "$cfg/check.err")" != "tmpcleaner: kept because it still holds an entry that stays: $long_young" ]; }; then
+		echo "FAIL: --check must keep a directory that holds a young entry beside a path whose name the preview cut ($long_case)"
+		fail=1
+	fi
+done
+rm -rf "$long_root" "$cfg/check-long.conf" "$cfg/check-long.out" "$cfg/check.err" "$cfg/check0.out" "$cfg/check0.err" "$cfg/check0.expected"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/open a%b.txt" "$dir/olddir/f" |
 	TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 "--exclude-prefix=$dir/olddir/f" \

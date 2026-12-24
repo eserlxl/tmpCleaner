@@ -5347,17 +5347,29 @@ preview_diagnostics() {
 
 judge_check() {
 	if [ "$check_status" -eq 73 ]; then unrelated_check_denials || refuse_check; fi
+	# The backend cuts a message after 2047 bytes, mostly inside a long name. Such a line
+	# stands for any path that begins with what is left, and equal lines for several paths.
+	# A quote at the end does not prove that the name is complete: it can be part of it.
 	CHECK0=$check0 REQUIRE_KEPT=$require_kept CHECK_RESULT=$scratch/check-result DESCENDANTS=$scratch/check-descendants-sorted \
 		MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$mask_awk$preview_message_awk$nul_set_awk"'
+		function add_cut_match(path, size) {
+			for (size in cut_size) if (substr(path, 1, size) in cut) files[path] = 1
+		}
 		BEGINFILE { if (ERRNO != "") { failed = 1; exit 2 } }
 		FILENAME == ARGV[1] {
 			sub(/^<[0-9]+>/, "")
-			if (!parse_removal($0, entry) || !entry["closed"]) next
+			maybe_cut = (length($0) >= 2047)
+			if (!parse_removal($0, entry) || !(entry["closed"] || maybe_cut)) next
 			path = entry["path"]
+			if (maybe_cut) {
+				name = substr($0, index($0, "\"") + 1)
+				cut[name] = 1
+				cut_size[length(name)] = 1
+			}
 			if (entry["directory"]) directories[path] = 1
 			else files[path] = 1
 			# Count each distinct announced path once for each ancestor.
-			if (seen[path]++) next
+			if (!maybe_cut && seen[path]++) next
 			while (sub(/\/[^/]*$/, "", path)) inside[path]++
 			next
 		}
@@ -5369,6 +5381,7 @@ judge_check() {
 			nested = (entries == "nested")
 			if (nested) checked_nested = 1
 			contains_mount = (entries == "contains-mount")
+			add_cut_match(checked_path)
 			removed = !nested && !contains_mount && ((path in files) || ((path in directories) && inside[path] >= entries + 0))
 			if (ENVIRON["CHECK0"] != "") printf "%s%c%s%c", removed ? "removed" : "kept", 0, requested, 0
 			if (removed) any_removed = 1
@@ -5386,6 +5399,7 @@ judge_check() {
 				while ((got = (getline path < desc_file)) > 0) {
 					if (RT != "\0") exit 2
 					if (kept_desc != "") continue
+					add_cut_match(path)
 					if (!(path in mounts) && ((path in files) || (path in directories))) continue
 					kept_desc = path
 				}
@@ -6235,10 +6249,10 @@ $0 in forged {
 }
 parse_removal($0, entry) {
 	path = entry["path"]
-	if (!entry["closed"]) {
-		if (suggesting) unverified++
-	} else if (!(path in before)) {
-		if (suggesting && !on_mount(path) && !on_mount(stable_path(path))) unverified++
+	if (!entry["closed"]) unverified++
+	else if (!(path in before)) {
+		# The quote that closes a cut line can be a byte of the name.
+		if ((suggesting || length($0) >= 2047) && !on_mount(path) && !on_mount(stable_path(path))) unverified++
 	} else {
 		key = stable_path(path)
 		if (entry["directory"]) {
