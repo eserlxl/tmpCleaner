@@ -4704,7 +4704,7 @@ EOF
 
 	load_unit tmpcleaner.timer
 	status_record_unit timer
-	status_timer_target=
+	status_timer_target='' status_timer_idle=''
 	case "$unit_load:$unit_target" in
 		loaded:|loaded:n/a|loaded:unknown) ;;
 		loaded:*)
@@ -4743,6 +4743,7 @@ EOF
 				case "$unit_next_boot" in
 					''|n/a|0|infinity)
 						status_line 'timer next run' 'not scheduled'
+						status_timer_idle=1
 						# systemd names no next run while the timer's own run is in progress.
 						[ -z "$require_ready" ] || [ "$unit_sub" = running ] || status_exit=1
 						;;
@@ -4761,6 +4762,8 @@ EOF
 	# Only a loaded service reports its unit file state and sub state.
 	[ "$unit_load" = loaded ] || unit_file='' unit_sub=''
 	status_record_unit service
+	# With RemainAfterExit=yes the service stays active after its run, and the timer never starts it again.
+	[ -z "$require_ready" ] || [ -z "$status_timer_idle" ] || [ "$unit_sub" != exited ] || status_exit=1
 	if [ "$unit_load" != loaded ]; then
 		status_line service "tmpcleaner.service $unit_state"
 		[ -z "$require_ready" ] || exit 1

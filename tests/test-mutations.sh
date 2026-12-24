@@ -380,6 +380,7 @@ status-ready-systemd	[ "$status_config" != valid ] || [ "$status_systemd" != 1 ]
 status-ready-timer-load	[ "$unit_load" != loaded ] || [ -n "$status_hint" ]	[ -n "$status_hint" ]	FAIL: --status --require-ready must exit 1 and preserve the report (masked-timer, prose)
 status-ready-timer-hint	[ "$unit_load" != loaded ] || [ -n "$status_hint" ]	[ "$unit_load" != loaded ]	FAIL: --status --require-ready must exit 1 and preserve the report (timer-hint, prose)
 status-ready-schedule	[ -z "$require_ready" ] || [ "$unit_sub" = running ] || status_exit=1	:	FAIL: --status --require-ready must exit 1 and preserve the report (unscheduled-timer, prose)
+status-ready-service-exited	[ -z "$status_timer_idle" ] || [ "$unit_sub" != exited ] || status_exit=1	:	FAIL: --status --require-ready must exit 1 and preserve the report (remaining-service, prose)
 status-ready-timer-running	[ "$unit_sub" = running ] || status_exit=1	status_exit=1	FAIL: --status --require-ready must exit 0 and preserve the report (running-timer, prose)
 status-ready-service-load	[ -z "$require_ready" ] || exit 1	:	FAIL: --status --require-ready must exit 1 and preserve the report (masked-service, prose)
 status-ready-rehearsal	[ "$status_rehearsal" != off ] || [ "$status_warned" = 1 ]	[ "$status_warned" = 1 ]	FAIL: --status --require-ready must exit 1 and preserve the report (rehearsal-on, prose)
