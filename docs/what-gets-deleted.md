@@ -69,7 +69,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 |----------|----------|----------------|
 | Files in use | Executables of running processes, files a running process holds open, memory-mapped files such as loaded libraries | Each one gets its own exclusion, read from `/proc` just before the run |
 | Directories in use | Everything inside a directory a running process works in (its current directory) or uses as its root directory (chrooted or containerized processes), including files and directories reached through bind mounts | Same scan; a process working in `/tmp` itself does not keep all of `/tmp` |
-| Directories and files that are mounted elsewhere, overlay layers and loop device files | The source of a container volume, such as `/tmp/data` mounted at `/data` in a container, every layer of a mounted overlay with its upper and work directory, and everything below them; the image file behind an attached loop device | The scan also reads the mounts that each running process sees and the files that `/sys/block` shows for loop devices; after the unmount or the detach these paths age like everything else. A mount of all of `/tmp` keeps nothing |
+| Directories and files that are mounted elsewhere or are mount points, overlay layers and mounted image files | The source of a container volume, such as `/tmp/data` mounted at `/data` in a container, a directory that is a mount point only in a container or sandbox that shares `/tmp`, every layer of a mounted overlay with its upper and work directory, and everything below them; the image file behind an attached loop device, or one that the kernel mounts without a loop device | The scan also reads the mounts that each running process sees and the files that `/sys/block` shows for loop devices; after the unmount or the detach these paths age like everything else. A mount of all of `/tmp` keeps nothing |
 | Live processes' TMPDIR directories (opt-in) | A directory strictly below `/tmp` named by a live process's absolute `TMPDIR`, owned by that process's real UID, and everything below it | With `TMPCLEANER_PROTECT_TMPDIR=1`, readable process environments are scanned and directories resolved inside each process's root; directories owned by another UID, bare `/tmp`, relative paths, paths escaping `/tmp` and non-directories add no protection ([configuration](configuration.md#protect-live-jobs-tmpdir-directories)) |
 | Unix sockets that are still in use | Filesystem sockets where a service listens, including services in other network namespaces | A server may sit idle on its socket longer than the age limit |
 | Marked job directories | `/tmp/<a>` or `/tmp/<a>/<b>` (or up to `TMPCLEANER_MARKER_DEPTH` levels below `/tmp`, at most 5) holding a regular `.tmpcleaner-keep` file | Scanned before each run; kept until the marker is removed or its modification age reaches the opt-in `TMPCLEANER_MARKER_AGE` (symlinks are ignored; a regular marker directly in `/tmp` or in a directory deeper than the configured level keeps nothing, and markers found up to file depth 6, or file depth 7 when `TMPCLEANER_MARKER_DEPTH=5`, warn `tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: PATH` on stderr for up to 5 paths, then `tmpcleaner: ... and N more`) |
@@ -152,36 +152,45 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   btrfs, all subvolumes of that file system share the listed device. A file
   mapped from another subvolume then keeps a `/tmp` entry with the same inode
   number while the mapping lives, and `--check` names that process.
-- The source of a mount is protected only if the scan finds the mount in the
-  mount table of a running process. It misses a mount in a namespace without a
-  process or in one whose table it may not read, a mount that no process of its
-  namespace can reach from its root directory, and a mount made after the scan.
-  A cleaner in a `chroot` can also miss a mount outside its root directory. If
-  that root is not a mount point and its `/tmp` is not one either, it cannot tell
-  which mounts come from its `/tmp`: it keeps no source and gives no warning, not
-  even with `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`. The same holds for a `/tmp` on
-  NFS, because the mount table does not name the mounted directory there.
-- The source of a mount can stay longer than expected. A namespace with private
-  propagation keeps its own copy of a mount that the host has unmounted, so the
-  source stays while a process of that namespace lives. A directory below `/tmp`
-  that another namespace uses as its whole `/tmp`, such as the one of a running
-  service with `PrivateTmp=` or of a login session, is kept entirely.
-- Overlay layers and loop device files are found by the path that the kernel
+- The source of a mount, a mount point in another mount namespace and an image
+  file mounted without a loop device are protected only if the scan finds the
+  mount in the mount table of a running process. It misses a mount in a
+  namespace without a process or in one whose table it may not read, a mount
+  that no process of its namespace can reach from its root directory, and a
+  mount made after the scan. A mount point is also missed if only processes in a
+  `chroot` see the mounts on or below it, and their root directory lies deeper or
+  is that mount point under another path than the cleaner sees. A cleaner in a
+  `chroot` can also miss a mount outside its root directory. If that root is not
+  a mount point and its `/tmp` is not one either, it cannot tell which mounts use
+  its `/tmp`: it keeps no source and no mount point and gives no warning, not
+  even with `TMPCLEANER_REQUIRE_COMPLETE_SCAN=1`. The same holds for the source
+  of a mount if `/tmp` is on NFS, because the mount table does not name the
+  mounted directory there, and for a mount point below such a source.
+- The source of a mount and a mount point can stay longer than expected. A
+  namespace with private propagation keeps its own copy of a mount that the host
+  has unmounted, so both stay while a process of that namespace lives. A
+  directory below `/tmp` that another namespace uses as its whole `/tmp`, such
+  as the one of a running service with `PrivateTmp=` or of a login session, is
+  kept entirely.
+- Overlay layers and mounted image files are found by the path that the kernel
   shows. The path of a layer can lead through symbolic links, as container
   engines name image layers. The links in `/tmp` on the way are kept too. Layers
   are read from the same mount tables as the source of a mount and are missed in
   the same cases, and also after a lazy unmount (`umount -l`) while a process
   still uses the overlay. The scan also misses a layer that was mounted with a
-  relative path, as container engines do when the options would be too long, by a
-  file descriptor (`/proc/self/fd/N`), as bubblewrap does, or with a path through
-  a symbolic link that is outside the filesystem of `/tmp` or below a mount point
-  in `/tmp`, and a layer or loop file that was used through another path of its
-  directory, such as a bind mount that is gone. Protect these with a
-  `.tmpcleaner-keep` marker or an exclusion.
-- A process can have another directory as its `/tmp`. If an overlay there names
-  a layer `/tmp/data`, whatever that path leads to in the real `/tmp` is kept too
-  while the process lives. Any local user can cause this in a private namespace;
-  it only keeps entries, as holding them open does.
+  relative path, as container engines do when the options would be too long, by
+  a file descriptor (`/proc/self/fd/N`), as bubblewrap does, or with a path
+  through a symbolic link that is outside the filesystem of `/tmp` or below a
+  mount point in `/tmp`, and a layer or image file that was used through another
+  path of its directory, such as a bind mount that is gone. It also misses an
+  image file mounted without a loop device if the mount names it by a relative
+  path or through a symbolic link. Protect these with a `.tmpcleaner-keep`
+  marker or an exclusion.
+- A process can have another directory as its `/tmp`. If a mount there names a
+  layer or an image file `/tmp/data`, or if the process has the mount point
+  `/tmp/data` as its root directory, whatever that path leads to in the real
+  `/tmp` is kept too while the process lives. Any local user can cause this in a
+  private namespace; it only keeps entries, as holding them open does.
 - Socket protection can miss a socket whose own name forges a line of
   `/proc/net/unix` or whose absolute name no process can reach any more (bound,
   then chrooted away, by the last process of a private mount namespace).

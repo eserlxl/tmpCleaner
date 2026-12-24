@@ -23016,7 +23016,8 @@ if [ "$bind_running" = 1 ]; then
 	[ -z "$map_pid" ] || held_by work/mapped "$bind_map_pid"
 	# No process holds this one, but its directory is mounted elsewhere.
 	kept work/unused
-	# Aliases at /tmp paths and nested binds must protect only the backing file.
+	# Aliases at /tmp paths and nested binds must name only the backing file as held.
+	# The directory below the alias at a /tmp path is a mount point, which stays.
 	for mode in direct nested; do
 		mkdir -p "$dir/held" "$dir/big"
 		touch "$dir/held/f" "$dir/big/f"
@@ -23043,9 +23044,14 @@ if [ "$bind_running" = 1 ]; then
 		alias_fd_ready() { [ "$(readlink "/proc/$alias_pid/fd/0" 2>/dev/null)" = "$alias_path" ]; }
 		wait_until "timed out waiting for $mode bind-mounted process" alias_fd_ready
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" 2> "$cfg/alias.err"
-		gone big/f; kept held/f
+		kept held/f
+		if [ "$mode" = direct ]; then kept big; else gone big/f; fi
+		mkdir -p "$dir/big"
+		touch "$dir/big/f"
 		TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-holders0 > "$cfg/bind.holders" || fail=1
 		held_by held/f "$alias_pid"
+		! tr '\0' '\n' < "$cfg/bind.holders" | grep -Fxq "$dir/big/f" ||
+			{ echo "FAIL: only the backing file of a $mode bind mount may have a holder"; fail=1; }
 		kill "$alias_pid"
 		wait "$alias_pid" 2>/dev/null || :
 		forget_pid "$alias_pid"
@@ -23141,6 +23147,84 @@ wait "$holder" 2>/dev/null
 run
 for path in /tmp/dir/old /tmp/file "$odd/old"; do
 	[ "$rc" = 0 ] && [ ! -e "$path" ] || { echo "FAIL: cleanup must remove the source of a mount after the unmount ($layout: $path)"; bad=1; }
+done
+# Removing a mount point ends the mount on it in another namespace, where a file of
+# /tmp can be one too. The table there lists the moved mount before the one below it.
+# The kernel can also mount an image file without a loop device; the source name of
+# a tmpfs stands in for one.
+point='/tmp/points/a name\dir' image='/tmp/points/disk \image'
+mkdir -p "$point" /tmp/points/moved /tmp/points/tree/sub /tmp/points/own /tmp/points/idle at/image at/first at/tree volume
+touch /tmp/points/file "$image"
+echo volume > volume/data
+find /tmp -mindepth 1 -exec touch -d '2 days ago' {} +
+mount -t tmpfs "$image" at/image
+mount -t tmpfs tmpfs /tmp/points/own
+rm ready
+unshare -m sh -c '
+	mount -t tmpfs tmpfs "$1" && echo point > "$1/data" &&
+	mount --bind volume/data /tmp/points/file &&
+	mount -t tmpfs tmpfs at/first && echo moved > at/first/data &&
+	mount --bind /tmp at/all && mount --move at/first at/all/points/moved &&
+	mount --bind /tmp/points/tree at/tree && mount -t tmpfs tmpfs at/tree/sub && echo tree > at/tree/sub/data &&
+	: > ready && exec sleep infinity' sh "$point" &
+holder=$!
+tries=0
+until [ -e ready ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 1000 ] || { echo "FAIL: timed out waiting for the mounts of another namespace ($layout)"; exit 1; }
+	sleep 0.01
+done
+[ "$(gawk '$5 ~ /moved$/ { up = $2 } $5 ~ /\/at\/all$/ { print up == $1 }' "/proc/$holder/mountinfo")" = 1 ] ||
+	echo "SKIP: a moved mount before the one below it with /tmp as a $layout (the kernel lists it after that one)"
+run --print-in-use0
+printf '%s\0' "$point" "$image" /tmp/points/file /tmp/points/moved /tmp/points/tree /tmp/points/tree/sub > want
+cmp -s want out || {
+	echo "FAIL: --print-in-use0 must list the mount points of other namespaces and mounted image files ($layout, exit $rc)"
+	tr '\0' '\n' < out | sed 's/^/  /'
+	bad=1
+}
+run
+[ "$rc" = 0 ] && [ ! -e /tmp/points/idle ] || { echo "FAIL: cleanup must remove a directory that is no mount point ($layout, exit $rc)"; bad=1; }
+[ -e "$image" ] || { echo "FAIL: cleanup must keep a mounted image file ($layout)"; bad=1; }
+for path in "$point/data=point" /tmp/points/file=volume /work/at/all/points/moved/data=moved /work/at/tree/sub/data=tree; do
+	[ "$(cat "/proc/$holder/root${path%=*}" 2>/dev/null)" = "${path##*=}" ] ||
+		{ printf '%s\n' "FAIL: a mount of another namespace must outlive cleanup ($layout: ${path%=*})"; bad=1; }
+done
+umount at/image /tmp/points/own
+kill "$holder"
+wait "$holder" 2>/dev/null
+[ ! -e /tmp/points ] || find /tmp/points -exec touch -d '2 days ago' {} +
+run
+[ "$rc" = 0 ] && [ ! -e /tmp/points ] || { echo "FAIL: cleanup must remove former mount points and image files ($layout, exit $rc)"; bad=1; }
+# The table of a process in a chroot leaves out the mount below its root directory.
+# That one is a mount in /tmp, /tmp itself or a directory at another place.
+cp -R jail /opt
+for root in '/tmp/a\040jail' /tmp /opt/jail; do
+	mkdir -p "$root" /tmp/in /tmp/moved /tmp/jail/in
+	find /tmp -exec touch -d '2 days ago' {} +
+	unshare -m sh -c '
+		case $1 in /tmp/*) mount -t tmpfs tmpfs "$1" ;; esac &&
+		{ [ "$1" = /opt/jail ] || cp -R jail/. "$1"; } &&
+		mkdir -p "$1/in" "$1/at" && mount -t tmpfs tmpfs "$1/in" && echo in > "$1/in/data" &&
+		mount -t tmpfs tmpfs at/first && echo moved > at/first/data &&
+		mount --bind /tmp "$1/at" && mount --move at/first "$1/at/moved" &&
+		exec chroot "$1" /usr/bin/sleep infinity' sh "$root" &
+	holder=$!
+	tries=0
+	until [ "$(readlink "/proc/$holder/root")" = "$root" ]; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 1000 ] || { printf '%s\n' "FAIL: timed out waiting for the process in a chroot ($layout: $root)"; exit 1; }
+		sleep 0.01
+	done
+	run
+	for path in in at/moved; do
+		[ "$rc" = 0 ] && [ "$(cat "/proc/$holder/root/$path/data" 2>/dev/null)" = "${path#at/}" ] ||
+			{ printf '%s\n' "FAIL: a mount that only a process in a chroot sees must outlive cleanup ($layout, exit $rc: $root, $path)"; bad=1; }
+	done
+	[ ! -e /tmp/jail ] || { printf '%s\n' "FAIL: cleanup must remove a directory with the name of a mount point in a chroot ($layout: $root)"; bad=1; }
+	kill "$holder"
+	wait "$holder" 2>/dev/null
+	find /tmp -mindepth 1 -delete
 done
 # The kernel uses the layers of an overlay and the file behind a loop device while
 # no process holds them, and no mount table shows them as the root of a mount.
@@ -23365,7 +23449,9 @@ for layout in mount directory; do
 		done
 		[ "$layout" != mount ] || mount -t tmpfs tmpfs "$root/tmp" || exit 77
 		cp "$3" "$root/work/bin/find" && cp "$4" "$root/work/cases" && cp "$5" "$root/work/tmpcleaner" || exit 1
-		exec chroot "$root" /bin/sh /work/cases "$layout" "$path"
+		# A chroot would lengthen the root links of processes in other namespaces.
+		cd "$root" && mkdir old && pivot_root . old && umount -l /old && rmdir /old || exit 77
+		exec /bin/sh /work/cases "$layout" "$path"
 	' sh "$cfg/mount-sources" "$layout" "$cfg/proc-find" "$cfg/mount-sources.sh" "$here/tmpcleaner" "$(shimless_path)" < /dev/null || status=$?
 	case "$status" in
 		0) ;;

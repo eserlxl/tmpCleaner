@@ -2284,26 +2284,65 @@ in_use() {
 				}
 			}
 		}
-		# Find the mounts of a directory or file below /tmp. An empty table is no
-		# error: kernel threads have one, and so can a process in a chroot.
-		function mount_sources(task, view, file, line, saved, readable, got, root, n) {
+		# Note the entry that a mount sits on, if the mount below shows the filesystem of
+		# /tmp: the directory shown there and the rest of the mount point.
+		function mount_point(line, shown, skip, used, parts, path) {
+			split(line, parts, " ")
+			if (!(parts[2] in shown)) return
+			path = shown[parts[2]] "/" substr(parts[5], skip[parts[2]] + 1)
+			gsub(/\/+/, "/", path)
+			sub(/\/$/, "", path)
+			if (!(path in used)) used[path] = path
+		}
+		# Find the directories and files below /tmp that a mount shows or sits on.
+		# Removing a mount point ends the mounts on it in every other namespace. An
+		# empty table is no error: kernel threads have one, and so can a process in a
+		# chroot.
+		function mount_sources(task, view, file, line, saved, readable, got, root, n, seen, late, i, shown, skip, path, used) {
 			root = ENVIRON["TMP_ROOT"]
 			file = task "/mountinfo"
 			saved = RS
 			RS = "\n"
 			while ((got = getline line < file) > 0) {
 				readable = 1
+				# The first two fields are the IDs of the mount and of the one below it. A
+				# moved mount can stand before that one, so it waits for the end of the table.
+				n = index(line, " ")
+				seen[substr(line, 1, n - 1)] = 1
+				n = substr(line, n + 1, 10) + 0
+				if (n in shown) {
+					# A mount of the whole filesystem carries many mounts that are not in /tmp.
+					if (shown[n] != "/" || index(line, root "/")) mount_point(line, shown, skip, used)
+				} else if (!(n in seen)) late[++i] = line
 				# Cheap pre-check, then the device field itself: a mount can have any source
 				# name. An overlay has a device of its own.
-				if (!index(line, " " sbdev " ") && !index(line, " - overlay ")) continue
+				if (!index(line, " " sbdev " ") && !index(line, " /tmp/") && !index(line, " - overlay ")) continue
 				n = split(line, fields, " ")
 				# An escaping backslash can stand inside /tmp/ too.
 				if ((index(fields[n], "/tmp/") || index(fields[n], "\\134")) && index(line, " - overlay ")) keep_layers(fields[n])
-				# A mount of all of /tmp would keep everything. The kernel shows a removed
-				# source as PATH//deleted, which must not keep an entry PATH/deleted.
-				if (fields[3] == sbdev && index(fields[4], root "/") == 1 && length(fields[4]) > length(root) + 1 && fields[4] !~ /\/\/deleted$/)
-					keep_mounted("/tmp" substr(fields[4], length(root) + 1))
+				# The kernel can mount an image file without a loop device.
+				if (index(fields[n - 1], "/tmp/") == 1) keep_mounted(fields[n - 1])
+				# The kernel shows a removed source as PATH//deleted, which must not keep an
+				# entry PATH/deleted.
+				if (fields[3] == sbdev && fields[4] !~ /\/\/deleted$/) {
+					# The copies of one path share its memory.
+					if (!(fields[4] in used)) used[fields[4]] = fields[4]
+					shown[fields[1]] = used[fields[4]]
+					skip[fields[1]] = length(fields[5])
+				}
 			}
+			# The table of a process in a chroot leaves out the mount below its root
+			# directory. The link to that directory is not escaped.
+			path = rootlink[task]
+			gsub(/\\/, "\\134", path)
+			for (; i; i--) {
+				split(late[i], fields, " ")
+				if (index(path, "/tmp") == 1 && !(fields[2] in seen)) shown[fields[2]] = root substr(path, 5)
+				mount_point(late[i], shown, skip, used)
+			}
+			# All of /tmp would keep everything.
+			for (path in used)
+				if (index(path, root "/") == 1 && length(path) > length(root) + 1) keep_mounted("/tmp" substr(path, length(root) + 1))
 			if (read_error(got)) mounts_error[task] = view
 			close(file)
 			RS = saved
