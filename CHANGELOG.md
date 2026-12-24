@@ -130,7 +130,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 
 ### Fixed
 
-- A preview or `--print-expired-markers0` stops when its scratch directory is full, instead of listing too few files.
+- A preview stops when its scratch directory is full, instead of listing too few files.
 - `TMPCLEANER_FULL_PERCENT` no longer stops the run when `df` prints `-` as the block usage, as it does for a `/tmp` without a size limit.
 - `TMPCLEANER_AGE` and the pressure age work with a partly quoted age, such as `mM:"1h 30m"`; 1.4.0 dropped the rule and exited 65. They no longer print `age override skipped` for a rule that has no age.
 - `make install` no longer replaces an edited `tmpcleaner.conf` when the checksum commands fail. It also puts the new file in place in one step, so a timer run during the installation never reads half of it.
