@@ -74,6 +74,17 @@ mount-point-chroot-listed	 && !(fields[2] in seen)) shown	) shown	FAIL: a mount 
 mount-point-chroot-escape	gsub(/\\/, "\\134", path)	0	FAIL: a mount that only a process in a chroot sees must outlive cleanup (mount, exit 0: /tmp/a\040jail, in)
 mount-image-file	if (index(fields[n - 1], "/tmp/") == 1) keep	if (0) keep	FAIL: cleanup must keep a mounted image file (mount)
 mount-image-line-precheck	 && !index(line, " /tmp/")	 && 1	FAIL: cleanup must keep a mounted image file (mount)
+walk-pattern-other-filesystems	if (device == "" || index(devices[point], " " device " ")) printf	if (1) printf	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (many mounts
+walk-pattern-tmp-filesystem	device == "" || index(devices[point], " " device " ")	device == ""	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
+walk-pattern-without-mount-line	device == "" || index(devices[point]	index(devices[point]	FAIL: the inode walk must prune a same-device mount and retain its literal sibling
+walk-pattern-covered-mount	devices[point] = devices[point] " " mount[3]	devices[point] = " " mount[3]	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (few mounts
+walk-pattern-in-use	MOUNT_PATTERN=$walk_re	MOUNT_PATTERN=$mount_re	FAIL: --print-in-use0 must not depend on other filesystems mounted below /tmp (many mounts
+walk-pattern-markers	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$walk_re"	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re"	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (many mounts
+walk-pattern-deep-markers	-maxdepth "$warn_depth" -regextype posix-extended -regex "$walk_re"	-maxdepth "$warn_depth" -regextype posix-extended -regex "$mount_re"	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (many mounts
+mount-point-in-use	if (path in nested) continue	0	FAIL: --print-in-use0 must list the mount points of other namespaces and mounted image files (mount
+mount-point-marker	!(($0 "/.tmpcleaner-keep") in nested)	1	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (few mounts
+mount-point-expired-marker	{ if (!($0 in nested)) print > expired; next }	{ print > expired; next }	FAIL: --print-expired-markers0 must not depend on other filesystems mounted below /tmp (few mounts
+mount-point-deep-marker	!($0 in nested) {	1 {	FAIL: --print-markers0 must not depend on other filesystems mounted below /tmp (few mounts
 mount-source-plain-tmp	$4 == "/" ? "" : $4, $5 == "/" ? "/tmp" : ""	$4 == "/" ? "" : $4, ""	FAIL: cleanup must keep the source of a mount below /tmp (directory: /tmp/dir/old)
 mount-source-octal	while (match(path, /\\[0-7]{3}/)) {	while (0 && match(path, /\\[0-7]{3}/)) {	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/odd name\dir/old)
 mount-source-empty-table	if (read_error(got)) mounts_error[task] = view	if (read_error(got) || !readable) mounts_error[task] = view	FAIL: strict cleanup must accept an empty mount table and count three sources of mounts (mount, exit 1)
@@ -129,7 +140,7 @@ quoted-target-refusal	if (length(path) >= path_max) refuse(label " exceeds the t
 check-denial-scope	|| affected(path)) { uncertain = 1; exit }	|| 0) { uncertain = 1; exit }	FAIL: --check must judge only paths unaffected by a partial preview (exact)
 stat-batch-count	if (seen_total != queued) {	if (0) {	FAIL: --print-rules should exit 1 with empty stdout when the scan fails (STAT_SHIM_FAIL=verify-short)
 marker-depth-walk	-xdev -maxdepth "$((marker_depth + 1))" -regextype	-xdev -maxdepth 3 -regextype	FAIL: --check must name a child .tmpcleaner-keep marker for its parent directory
-expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: both marker walks must prune the literal bind mount and scan its sibling
+expired-marker-mount-prune	-maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$walk_re" -prune -o \	-maxdepth "$((marker_depth + 1))" -regextype posix-extended \	FAIL: both marker walks must prune the literal bind mount and scan its sibling
 marker-age-format	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1	if (!finite_timespan(span) || timespan_usec <= 0) exit 1	FAIL: --check-config age validation for TMPCLEANER_MARKER_AGE=1s
 marker-age-positive	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span) || timespan_usec <= 0) exit 1	if (span !~ /^[0-9]{1,6}(m|min|h|d|w)$/ || !finite_timespan(span)) exit 1	FAIL: --check-config age validation for TMPCLEANER_MARKER_AGE=0h
 marker-age-day	printf "%.0f", timespan_usec / 6e7	printf "%.0f", timespan_usec / (span ~ /d$/ ? 24 * 6e7 : 6e7)	FAIL: --check must keep a 23-hour-old marker under a 1d expiry

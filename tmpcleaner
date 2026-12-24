@@ -1858,13 +1858,20 @@ fi
 # Without /proc no in-use file could be protected; --status protects nothing.
 [ "${1:-}" = --status ] || [ -e /proc/self/mountinfo ] || { echo "${err_tag}tmpcleaner: /proc is not available" >&2; exit "$errstatus"; }
 
+# List the mount points below /tmp in nested-mounts, and those of them that show the
+# filesystem of /tmp in tmp-mounts. Compare devices only within the mount table: on
+# Btrfs and overlay stat reports other numbers. Without a line for the mount that
+# holds /tmp, as in a chroot, tmp-mounts gets every mount point.
 read_mounts() {
-	ERR_TAG=$err_tag LC_ALL=C gawk '
+	TMP_MOUNTS=$scratch/tmp-mounts ERR_TAG=$err_tag LC_ALL=C gawk '
 		function refuse(reason) {
 			print ENVIRON["ERR_TAG"] "tmpcleaner: " reason ": /proc/self/mountinfo" > "/dev/stderr"
 			exit 1
 		}
 		BEGIN {
+			cmd = "exec 2>/dev/null; cat /proc/self/fdinfo/0 < /tmp"
+			while ((cmd | getline) > 0) if ($1 == "mnt_id:") id = $2
+			close(cmd)
 			# The kernel escapes only space, tab, newline and backslash, so other raw
 			# control bytes are legitimate names. A raw tab would split fields apart
 			# from the space-only shape checks, so it alone stays malformed.
@@ -1881,9 +1888,17 @@ read_mounts() {
 				if (index(encoded, "\\")) refuse("invalid mountinfo path")
 				gsub(/\\040/, " ", point); gsub(/\\011/, "\t", point); gsub(/\\012/, "\n", point)
 				gsub(/\\134/, "\\", point)
-				if (index(point, "/tmp/") == 1 && !seen[point]++) printf "%s%c", point, 0
+				if (mount[1] == id) device = mount[3]
+				if (index(point, "/tmp/") == 1) {
+					if (!(point in devices)) printf "%s%c", point, 0
+					devices[point] = devices[point] " " mount[3] " "
+				}
 				records++
 			}
+			tmp_mounts = ENVIRON["TMP_MOUNTS"]
+			printf "" > tmp_mounts
+			for (point in devices)
+				if (device == "" || index(devices[point], " " device " ")) printf "%s%c", point, 0 > tmp_mounts
 			if (fflush() != 0) exit 1  # The close() below would drop a write error.
 			if (got < 0 || !records || close("/proc/self/mountinfo") != 0) refuse("cannot read mountinfo")
 		}' > "$scratch/nested-mounts"
@@ -1917,6 +1932,7 @@ tmp_mount_ro() {
 
 # find -regex matches the whole path. Quote every ERE metacharacter and close
 # each alternative with ')' so command substitution preserves trailing newlines.
+# $3 is the list of mount points, by default all of them below /tmp.
 mount_pattern() {
 	WALK_ROOT=$1 REAL_ROOT=$2 LC_ALL=C gawk '
 		BEGIN { RS = "\0"; root = ENVIRON["REAL_ROOT"] }
@@ -1930,7 +1946,7 @@ mount_pattern() {
 			printf "%s(%s)", separator, point
 			separator = "|"
 		}
-		END { if (failed || fflush() != 0) exit 1 }' "$scratch/nested-mounts"
+		END { if (failed || fflush() != 0) exit 1 }' "${3:-$scratch/nested-mounts}"
 }
 
 # Check each batch's sentinel in awk. Only an ordinary tool exit with per-entry
@@ -2051,12 +2067,13 @@ in_use() {
 		cat "$scratch/proc-status" || printf 'fail\0fail\0'
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks LAYER_LINKS=$scratch/layer-links WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
-		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v overlay="$overlay" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk"'
+		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$walk_re MOUNTS=$scratch/nested-mounts ATIME_WALK=$atime_walk \
+		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v overlay="$overlay" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk$nul_set_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
 			printf "" > link_file
+			load_nul_set(ENVIRON["MOUNTS"], nested)
 		}
 		function group_pid(path, parts) {
 			split(path, parts, "/")
@@ -2360,7 +2377,9 @@ in_use() {
 			RS = saved
 			return readable && got == 0
 		}
-		# Walk the filesystem of /tmp without the mounts below it. A directory that is
+		# Walk the filesystem of /tmp without the mounts below it. The pattern names only the
+		# mounts that -xdev does not stop at, because one argument has at most 128 KiB. find
+		# prints the other mount points, so skip the paths in nested. A directory that is
 		# moved while find is deep in it makes find give up all of /tmp that it has not
 		# seen yet, with the same status as an unreadable directory. It then skips its
 		# second starting point too, so that one proves a full walk.
@@ -2888,6 +2907,7 @@ in_use() {
 					path = substr(line, n + 3)
 					if (path == "/tmp") walked = 1
 					if (path == "/proc/self") { complete = 1; continue }
+					if (path in nested) continue
 					if (kind == "l") printf "%s%c", path, 0 > link_file
 					# The inode of a file on any layer, as want() keeps it for a mapped file. A
 					# directory is never mapped, and an overlay can number it like a file.
@@ -3238,11 +3258,14 @@ EOF
 }
 
 # Warn about the NUL-separated paths on stdin as "PREFIX: path", naming at
-# most five and summing up the rest.
+# most five and summing up the rest. Leave out mount points: they are no markers.
 warn_capped_paths() {
-	WARN_PREFIX=$1 WARN_TAG=$warn_tag LC_ALL=C gawk "$mask_awk"'
-		BEGIN { RS = "\0"; warn_tag = ENVIRON["WARN_TAG"]; prefix = ENVIRON["WARN_PREFIX"] }
-		{
+	WARN_PREFIX=$1 WARN_TAG=$warn_tag MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$mask_awk$nul_set_awk"'
+		BEGIN {
+			RS = "\0"; warn_tag = ENVIRON["WARN_TAG"]; prefix = ENVIRON["WARN_PREFIX"]
+			load_nul_set(ENVIRON["MOUNTS"], nested)
+		}
+		!($0 in nested) {
 			if (++count <= 5)
 				print warn_tag "tmpcleaner: " prefix ": " masked($0) > "/dev/stderr"
 		}
@@ -3297,15 +3320,19 @@ rules() {
 	# the list it also shows that the list was written to its end.
 	for _ in 1 2 3 4 5; do
 		walk_ended=1
-		capture "$scratch/marker-walk" out walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$mount_re" -prune -o \
+		capture "$scratch/marker-walk" out walk_command env LC_ALL=C find /tmp /proc/self -ignore_readdir_race -xdev -maxdepth "$((marker_depth + 1))" -regextype posix-extended -regex "$walk_re" -prune -o \
 			-path /proc/self -print0 -o \
 			! -path /tmp/.tmpcleaner-keep -name .tmpcleaner-keep -type f \( "$@" -printf '%h\0' -o -printf 'expired %p\0' \) \
 			2>/dev/null &&
-			EXPIRED=$expired_markers LC_ALL=C gawk '
-				BEGIN { RS = ORS = "\0"; expired = ENVIRON["EXPIRED"]; printf "" > expired }
+			EXPIRED=$expired_markers MOUNTS=$scratch/nested-mounts LC_ALL=C gawk "$nul_set_awk"'
+				BEGIN {
+					RS = ORS = "\0"; expired = ENVIRON["EXPIRED"]; printf "" > expired
+					load_nul_set(ENVIRON["MOUNTS"], nested)
+				}
 				$0 == "/proc/self" { ended = 1; next }
-				sub(/^expired /, "") { print > expired; next }
-				{ print }
+				# A file of another filesystem that is mounted here is no marker.
+				sub(/^expired /, "") { if (!($0 in nested)) print > expired; next }
+				!(($0 "/.tmpcleaner-keep") in nested)
 				END { if (!ended || fflush() != 0) exit 1 }
 			' "$scratch/marker-walk" > "$scratch/markers" || walk_ended=
 		[ "$capture_status" -le 1 ] && [ -z "$walk_ended" ] || break
@@ -3337,7 +3364,7 @@ rules() {
 	done
 	warn_depth=$((marker_depth + 2))
 	[ "$warn_depth" -ge 6 ] || warn_depth=6
-	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$warn_depth" -regextype posix-extended -regex "$mount_re" -prune -o -name .tmpcleaner-keep -type f \
+	walk_command env LC_ALL=C find /tmp -ignore_readdir_race -xdev -maxdepth "$warn_depth" -regextype posix-extended -regex "$walk_re" -prune -o -name .tmpcleaner-keep -type f \
 		\( -path /tmp/.tmpcleaner-keep -o -path "$deep_marker/.tmpcleaner-keep" \) -print0 2>/dev/null |
 		LC_ALL=C sort -zu -T "$scratch" 2>/dev/null |
 		warn_capped_paths 'ignored .tmpcleaner-keep at unsupported depth' || :
@@ -3835,7 +3862,8 @@ generate_rules() {
 	}
 	probe_backend
 	failure=protection
-	read_mounts && mount_re=$(mount_pattern /tmp /tmp) || protection_failed
+	read_mounts && mount_re=$(mount_pattern /tmp /tmp) &&
+		walk_re=$(mount_pattern /tmp /tmp "$scratch/tmp-mounts") || protection_failed
 	scan_failed='' walk_incomplete=''
 	rules || {
 		if [ "$walk_incomplete" = 1 ]; then

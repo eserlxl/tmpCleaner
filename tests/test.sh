@@ -24227,10 +24227,84 @@ for path in /tmp/idle /tmp/low-idle /tmp/twin /tmp/stale /tmp/dir/old; do
 done
 exit "$bad"
 OTHER_DEVICES
+cat > "$cfg/many-mounts.sh" <<'MANY_MOUNTS'
+# find gets only the mounts that show the filesystem of /tmp as a pattern, because one
+# argument has at most 128 KiB. It prints the other mount points below /tmp, which must
+# not change what a run lists, beside a few mounts and beside many at long paths.
+layout=$1
+export PATH=/work/bin:$2 TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 TMPCLEANER_MARKER_AGE=1d FIND_SHIM_TEST_PID=$$
+cd /work
+printf 'd /tmp - - - mM:12h\n' > conf
+bad=0
+mkdir other && mount -t tmpfs tmpfs other && mount -t tmpfs tmpfs /tmp || exit 1
+odd=$(printf '/tmp/odd [a]*\nname')
+long=/tmp/user
+for i in $(seq 15); do long=$long/$(printf '%0240d' 0); done
+mkdir -p /tmp/source /tmp/alias /tmp/disk "$odd" /tmp/marked /tmp/near /tmp/stale /tmp/a/b/c /tmp/a/b/d "$long" other/moved
+echo x | tee other/file other/active other/expired /tmp/file /tmp/near/.tmpcleaner-keep /tmp/stale/.tmpcleaner-keep \
+	/tmp/a/b/c/.tmpcleaner-keep /tmp/a/b/d/.tmpcleaner-keep /tmp/marked/.tmpcleaner-keep /tmp/marked/old /tmp/near/old /tmp/a/b/c/old \
+	/tmp/held /tmp/idle /tmp/source/held /tmp/source/old > /dev/null
+find /tmp other -mindepth 1 -exec touch -d '2 days ago' {} +
+touch other/active /tmp/marked/.tmpcleaner-keep
+# The kernel lists this mount before the one that it covers.
+mount --bind /tmp/source other/moved
+mount -t tmpfs tmpfs /tmp/alias
+mount --move other/moved /tmp/alias
+mount --bind other/file /tmp/file
+mount --bind other/active /tmp/near/.tmpcleaner-keep
+mount --bind other/active /tmp/a/b/c/.tmpcleaner-keep
+mount --bind other/expired /tmp/stale/.tmpcleaner-keep
+mount -t tmpfs tmpfs "$odd"
+mount -t tmpfs tmpfs /tmp/disk
+echo x > /tmp/disk/held
+touch -d '2 days ago' /tmp/disk/held
+sleep infinity < /tmp/held 3< /tmp/alias/held 4< /tmp/file 5< /tmp/disk/held & holder=$!
+trap 'kill "$holder" 2>/dev/null' EXIT
+tries=0
+until [ "/proc/$holder/fd/5" -ef /tmp/disk/held ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 1000 ] || { echo 'FAIL: timed out waiting for the holder of files beside many mounts'; exit 1; }
+	sleep 0.01
+done
+warning='tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: /tmp/a/b/d/.tmpcleaner-keep'
+# Compare the output of one mode with the paths in the other arguments.
+lists() {
+	mode=$1
+	shift
+	: > want
+	[ "$#" = 0 ] || printf '%s\0' "$@" > want
+	rc=0
+	timeout 60 sh tmpcleaner "$mode" > out 2> err || rc=$?
+	[ "$rc" = 0 ] && cmp -s want out && [ "$(cat err)" = "$warning" ] || {
+		echo "FAIL: $mode must not depend on other filesystems mounted below /tmp ($number mounts, exit $rc)"
+		tr '\0' '\n' < out | cat - err | cut -c1-200 | sed 's/^/  /'
+		bad=1
+	}
+}
+for number in few many; do
+	[ "$number" = few ] || for i in $(seq 40); do
+		mkdir "$long/$i" && mount -t tmpfs tmpfs "$long/$i" && echo x > "$long/$i/old" && touch -d '2 days ago' "$long/$i/old" || exit 1
+	done
+	lists --print-in-use0 /tmp/held /tmp/source /tmp/source/held
+	lists --print-holders0 /tmp/held "$holder" /tmp/source/held "$holder"
+	lists --print-markers0 /tmp/marked
+	lists --print-expired-markers0
+done
+rc=0
+timeout 60 sh tmpcleaner > out 2> err || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL: cleanup must succeed beside many mounts at long paths (exit $rc)"; cut -c1-200 err | sed 's/^/  /'; bad=1; }
+for path in /tmp/idle /tmp/near/old /tmp/a/b/c/old; do
+	[ ! -e "$path" ] || { echo "FAIL: cleanup must remove an old file beside many mounts at long paths ($path)"; bad=1; }
+done
+for path in /tmp/held /tmp/source/held /tmp/source/old /tmp/marked/old /tmp/disk/held "$long/1/old" "$long/40/old"; do
+	[ -e "$path" ] || { echo "FAIL: cleanup must keep protected files beside many mounts at long paths (${path##*00/})"; bad=1; }
+done
+exit "$bad"
+MANY_MOUNTS
 mkdir "$cfg/mount-sources"
-for layout in mount directory overlay chroot tmpfs subvolume; do
+for layout in mount directory overlay chroot tmpfs subvolume many; do
 	cases=$cfg/other-devices.sh
-	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; esac
+	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; many) cases=$cfg/many-mounts.sh ;; esac
 	status=0
 	unshare -rm true 2>/dev/null || status=77
 	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
@@ -24267,7 +24341,7 @@ for layout in mount directory overlay chroot tmpfs subvolume; do
 		*) echo "FAIL: mount source fixture ($layout, exit $status)"; fail=1 ;;
 	esac
 done
-rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh" "$cfg/other-devices.sh"
+rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh" "$cfg/other-devices.sh" "$cfg/many-mounts.sh"
 
 # A regular .tmpcleaner-keep file one or two levels below /tmp keeps its
 # directory until the marker is deleted, while a symlinked marker does not.
@@ -24987,7 +25061,9 @@ fi
 mkdir "$expiry_root/mounted-dir"
 touch -m -d '2 hours ago' "$expiry_root/mounted-dir/.tmpcleaner-keep"
 cp "$cfg/mount.expiry" "$cfg/mount.expiry.export"
-printf '998 1 0:97 /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$expiry_root" >> "$cfg/mount.expiry.export"
+tmp_device=$(gawk 'BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 } $1 == id { print $3 }' \
+	/proc/self/mountinfo < /tmp) # find -xdev enters the directory, which is no real mount, if the line names another device
+printf '998 1 %s /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "${tmp_device:-0:97}" "$expiry_root" >> "$cfg/mount.expiry.export"
 status=0
 env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
