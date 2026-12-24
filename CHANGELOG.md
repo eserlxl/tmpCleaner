@@ -57,6 +57,7 @@ These changes can remove files or directories **sooner** than 1.4.0:
 - **Sooner:** an override no longer replaces an age that `systemd-tmpfiles` cannot read, such as a typing error or a number that is too large. That rule is dropped and the run exits 65. The directory then follows the rule of the directory above it, at the override age if that rule takes one, and can itself be removed; without such a rule it is left alone. 1.4.0 exited 0, cleaned the directory at the override age and kept the directory itself.
 - **Sooner:** a protected path longer than 1000 bytes usually no longer protects its neighbours. 1.4.0 kept a whole parent directory instead of the path.
 - **Sooner:** rules that age directories by access time, which includes every age without a selector such as `10d`, now remove idle empty directories. In 1.4.0 the scan itself could renew that time before each run, so they stayed.
+- **Sooner:** rules with an age above one day that look at the access time of files, such as `10d` or `abcmBCM:3d`, now remove idle symbolic links directly in `/tmp`, though not what they point to. In 1.4.0 each run could renew that time, so they stayed. To keep a link, exclude it, for example with `x /tmp/current`.
 
 #### Runs that now stop or work again
 
@@ -68,12 +69,13 @@ A run that stops removes nothing. It exits with status 1, or 2 for `--check` and
 - A `--prefix` that is relative or contains `.` or `..` exits 2. 1.4.0 did nothing and exited 0.
 - A real run during which the configuration file or a drop-in changes before the cleanup starts.
 - A real run on a read-only `/tmp`, where 1.4.0 could remove nothing either.
-- Rules that 1.4.0 accepted: a cleanup path with `.` or `..` below a protected directory; an `X` rule outside `/tmp`, even without an age; an `X` rule, or an `x` rule with its own age, that contains braces, escapes or a specifier other than `%T`, `%b` and `%%`.
+- Rules that 1.4.0 accepted: a cleanup path with `.` or `..` below a protected directory; an `X` rule outside `/tmp`, even without an age; an `X` rule, or an `x` rule with its own age, that contains a `.` or `..` component, braces, escapes or a specifier other than `%T`, `%b` and `%%`; any other rule with braces in its path, also one that cleans nothing, such as `z`, except the types `d`, `D`, `v`, `q`, `Q`, `C` and an `x` rule without an age.
+- `--check` and `--check0` only, for every path: an `X` rule, or an `x` rule with its own age, that is written with a trailing or double slash or through a symlinked directory, such as `X /tmp/jobs/`, also if a package brings it in `tmpfiles.d`. Write the [path without it](docs/cli-reference.md#cleanup-rule-paths-and-globs). Runs, previews and `--check-config` accept such a rule.
 - An exclusion with a slash after a symlink, such as `--exclude-prefix=/tmp/link/`, if the link points outside `/tmp`; the same holds for `--exclude-from0`.
 - A wildcard `X` rule beside a directory rule for one of its matches, such as `X /tmp/job-*` beside `d /tmp/job-1 - - - 1h`, if a match is a mount point or is itself protected. For a pattern that goes on behind the wildcard, such as `X /tmp/job-*/tmp`, a directory rule with an age for a match or for a directory above it, such as the same `d /tmp/job-1`, is enough.
 - A configuration with a NUL byte, or with a stray carriage return at the very end of the file.
 - `TMPCLEANER_AGE` or `TMPCLEANER_FULL_AGE` above `14880952w`, which is about 285,000 years.
-- Rules that age directories by access time, if tmpcleaner lacks the rights to keep its own scan from renewing that time. This affects previews without root, and every run in a container that may not create a mount namespace, unless `/tmp` is mounted with `noatime` or `nodiratime`. Every age without a selector, such as `d /tmp - - - 10d`, is such a rule. With systemd 262 or later the shipped rule is not, and you avoid the refusal with a selector that has uppercase letters but no `A`, such as `abcmBCM:10d`, which no longer looks at the access time of directories.
+- Rules that age directories by access time, if tmpcleaner lacks the rights to keep its own scan from renewing that time. This affects previews without root, every run in a container that may not create a mount namespace, and timer runs if a drop-in of yours takes that right from the service, such as `RestrictNamespaces=yes`, `SystemCallFilter=@system-service` or a `CapabilityBoundingSet=` without `CAP_SYS_ADMIN` (see [hardening](docs/configuration.md#harden-the-service-further)), unless `/tmp` is mounted with `noatime` or `nodiratime`. Every age without a selector, such as `d /tmp - - - 10d`, is such a rule. With systemd 262 or later the shipped rule is not, and you avoid the refusal with a selector that has uppercase letters but no `A`, such as `abcmBCM:10d`, which no longer looks at the access time of directories.
 - With systemd before 262, the same refusal affects every directory rule that has an age, the shipped rule included, and no selector avoids it. The reason is an `X` rule without an age below the directory, such as systemd's own `X /tmp/systemd-private-%b-*/tmp`, which ages directories by access time there. Mount `/tmp` with `noatime` or `nodiratime`, or give tmpcleaner the right to create a mount namespace.
 
 These runs stopped in 1.4.0. They work again and therefore **remove files**:
@@ -91,7 +93,8 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - Run `sudo tmpcleaner --check-config` to find rules that the new version refuses, then `sudo tmpcleaner --dry-run`, which also shows refusals that `--check-config` cannot see, such as those that depend on markers, open files or access times. Both need systemd 256 or later.
 - If you edited `tmpcleaner.conf`, it keeps the old directory rule until you [merge the new defaults](docs/configuration.md#merge-new-defaults-after-an-upgrade).
 - If you now use the package after an install from source, [remove the old units](docs/installation.md#migrating-from-a-source-install). A unit left in `/etc/systemd/system` takes precedence over the packaged one, lacks its new sandbox settings and still sets `TMPDIR`, so timer runs ignore `tmpfiles.d` exclusions with `%T`. The package reports it as a local override instead of printing a command that removes it, because the units have changed.
-- If you extended `tmpcleaner.service` with commands of your own, check that they still work: the unit has ten more sandbox settings, such as `MemoryDenyWriteExecute=` and `RestrictSUIDSGID=`.
+- If you made a full copy of `tmpcleaner.service`, for example with `systemctl edit --full`, the copy still hides the new unit and sets `TMPDIR`, with the same effect. Replace it by a drop-in (`systemctl edit tmpcleaner.service`) that holds only your changes, or at least delete its `Environment=TMPDIR=` line and take over the new settings. `tmpcleaner --status` warns about such a copy of the packaged unit.
+- If you extended `tmpcleaner.service` with commands of your own, check that they still work: the unit has ten more sandbox settings, such as `MemoryDenyWriteExecute=` and `RestrictSUIDSGID=`. If a drop-in of yours restricts the service, [rehearse a timer run](docs/configuration.md#rehearse-timer-runs): `--check-config` and a preview by hand do not run in its sandbox.
 - `make uninstall` now also stops a cleanup that is running. If the timer or the service stays active, it fails and removes nothing.
 
 ### Added
@@ -116,7 +119,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 
 ### Changed
 
-- `--check` and `--check0` exit 2 when they cannot write the verdict. 1.4.0 exited 1, which means "kept". They also exit 2 for a path with a slash after a file, such as `/tmp/report/`, where 1.4.0 gave a verdict; `--check0` then prints no verdict for any path of its list.
+- `--check` and `--check0` exit 2 when they cannot write the verdict. 1.4.0 exited 1, which means "kept". They also exit 2 for a path with a slash after a file, such as `/tmp/report/`, where 1.4.0 gave a verdict; `--check0` then prints no verdict for any path of its list. A slash after a symlink, such as `/tmp/link/`, now asks about the directory that the link points to, and exits 2 if there is none below `/tmp`; 1.4.0 judged the link.
 - `--print-removable0` prints nothing and exits 1 when it cannot read a directory that a rule cleans, which is common without root. 1.4.0 printed an incomplete list and exited 73. It now always warns that the list is advisory; 1.4.0 did so only for some ages.
 - `--suggest-exclusions` exits 1 when it cannot write its rules; 1.4.0 exited 0.
 - `--with-sources` needs systemd 255 or later; in 1.4.0 `--print-rules --with-sources` also worked with older versions. Previews and checks still need 256, and now say so instead of showing an error about an unknown option.
@@ -146,6 +149,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - `tmpcleaner_last_success_timestamp_seconds` no longer goes back when a failed run overlaps a successful one.
 - `--check` names the rule that keeps a path also when the rule contains `%T` or `%b`.
 - `--check` and `--check0` no longer call a path longer than about 2,000 bytes, or a directory above it, `kept` when the run would remove it. 1.4.0 did, because `systemd-tmpfiles` cuts long preview lines. `--print-removable0` still leaves such paths out, but now warns about it.
+- `--check`, `--check0`, `--print-removable0` and `--suggest-exclusions` no longer miss a file that an `r` or `R` rule with an age names, such as `r /tmp/jobs/list - - - 1d`. 1.4.0 called it `kept`, although the next run removed it, and its preview did not count it for an `R` rule.
 - `--exclude-from0` and `--check0` are much faster with long lists: 2,000 excluded paths took 24 seconds in one measurement and now take 2.
 - `--check` and `--check0` exit 2 for an error also when the error output cannot be written, as on a full disk; 1.4.0 exited 1, which means kept.
 - `gawk` is now called by that name. 1.4.0 called `awk` and failed where that is another program.

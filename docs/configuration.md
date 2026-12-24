@@ -506,11 +506,12 @@ under the `protection` [failure category](status-and-logs.md#failure-categories)
 `--check-config`, which `--status` also runs, preserves the access time where it
 can and otherwise goes on without refusing.
 
-This refusal affects previews without root and every run in a container that may
-not create a mount namespace. To avoid it, mount `/tmp` with `noatime` or
-`nodiratime`, or give tmpcleaner the right to create a mount namespace. With
-systemd 262 or later, a selector that has uppercase letters but no `A`, such as
-the shipped `abcmBCM:12h`, avoids it too.
+This refusal affects previews without root, every run in a container that may not
+create a mount namespace, and the service if
+[a drop-in takes that right from it](#harden-the-service-further). To avoid it,
+mount `/tmp` with `noatime` or `nodiratime`, or give tmpcleaner the right to
+create a mount namespace. With systemd 262 or later, a selector that has
+uppercase letters but no `A`, such as the shipped `abcmBCM:12h`, avoids it too.
 
 ## Expire abandoned markers
 
