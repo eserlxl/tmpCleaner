@@ -4693,7 +4693,8 @@ EOF
 				case "$unit_next_boot" in
 					''|n/a|0|infinity)
 						status_line 'timer next run' 'not scheduled'
-						[ -z "$require_ready" ] || status_exit=1
+						# systemd names no next run while the timer's own run is in progress.
+						[ -z "$require_ready" ] || [ "$unit_sub" = running ] || status_exit=1
 						;;
 					*) status_record timer_next "$unit_next_boot after boot"; status_line 'timer next run' "$unit_next_boot after boot" ;;
 				esac ;;

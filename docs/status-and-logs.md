@@ -73,7 +73,8 @@ for a scheduled timer:
 - `5h 15min after boot` is a time since boot. The shipped timer uses this form.
 - `Wed 2026-12-16 03:00:00 UTC` is a date. A timer with `OnCalendar=` uses this form.
 
-A timer with no next run shows `not scheduled`.
+A timer with no next run shows `not scheduled`. While the timer's own run is in
+progress, that is normal: systemd sets the next run when this one ends.
 
 `service:` has these forms:
 
@@ -122,7 +123,8 @@ option. It does not notice either when a command only reports, such as
 
 `last run:` has seven forms:
 
-- `none recorded`: systemd has no finished run on record.
+- `none recorded`: systemd has no finished run on record. It forgets a successful
+  run that was started by hand while the timer was inactive.
 - `running now`: a run is in progress.
 - `succeeded (exit status 0) at TIME`: the last run succeeded.
 - `skipped (ExecCondition=)`: an `ExecCondition=` of your own drop-in kept the
@@ -255,8 +257,10 @@ gate. Exit `0` requires a validated configuration, available systemd, a loaded,
 active and scheduled timer with no start or enable hint or reported target
 mismatch, a loaded service with rehearsal off and no failed last run, and no
 warnings from status or its configuration check. An unmet readiness condition
-exits `1` and appears in the usual report or diagnostics. The gate cannot pass on
-systemd older than 256, as [Status report](#status-report) explains.
+exits `1` and appears in the usual report or diagnostics. A timer whose own run is
+in progress counts as scheduled, so add `--max-run-age` to notice a run that hangs.
+The gate cannot pass on systemd older than 256, as [Status report](#status-report)
+explains.
 
 Use `tmpcleaner --status --max-run-age=1h` to check for stalled runs without
 Prometheus. Choose a limit that allows for the timer interval and scheduling

@@ -14421,6 +14421,9 @@ for st_ufs in linked linked-runtime; do
 done
 st_units "$cfg/st-bin/tmpcleaner" '' "$(printf '%s\nSubState=elapsed\nNextElapseUSecMonotonic=infinity' "$st_live_timer")" tmpcleaner.service
 st_ready_check unscheduled-timer 1 0 'timer next run: not scheduled'
+st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=activating\nSubState=start')" \
+	"$(printf '%s\nSubState=running\nNextElapseUSecMonotonic=infinity' "$st_live_timer")" tmpcleaner.service
+st_ready_check running-timer 0 0 'timer next run: not scheduled'
 st_units "$cfg/st-bin/tmpcleaner" '' "$st_live_timer" other.service
 st_ready_check wrong-target 1 0 'warning: tmpcleaner.timer targets other.service'
 for st_load in masked bad-setting not-found; do
