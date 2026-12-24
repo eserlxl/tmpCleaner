@@ -26899,7 +26899,7 @@ conf_race_sys_path=$(
 	done
 	printf '%s\n' "$out"
 )
-for conf_race_tool in cat chmod cksum comm cp cut date df dirname env find flock gawk grep id ln ls mkdir mktemp mv readlink realpath rm rmdir sed sh sleep sort stat systemd-tmpfiles tee timeout touch tr uname unshare wc xargs; do
+for conf_race_tool in cat chmod cksum comm cp cut date df dirname env find flock gawk grep head id ln ls mkdir mktemp mv readlink realpath rm rmdir sed sh sleep sort stat systemd-tmpfiles tee timeout touch tr uname unshare wc xargs; do
 	conf_race_tool_path=$(PATH=$conf_race_sys_path command -v "$conf_race_tool" 2>/dev/null) || {
 		echo "FAIL: missing required runtime tool for no-cmp test: $conf_race_tool"
 		fail=1
@@ -27721,7 +27721,8 @@ if [ "$status" -ne 0 ] || ! grep -Fxq "x \"$alias_esc_rule_path\"" "$cfg/alias-d
 	echo 'FAIL: a glob-over-limit aliased exclusion must match x_rule_paths escaping and warn safely'
 	fail=1
 fi
-if [ "$status" -ne 0 ] || grep -Fq "$alias_sup_root" "$cfg/alias-deep.rules" ||
+# All that is left of the suppressed root is the x rule that keeps its own name.
+if [ "$status" -ne 0 ] || [ "$(grep -F "$alias_sup_root" "$cfg/alias-deep.rules")" != "x \"$alias_sup_root\"" ] ||
 	grep -Fq "$alias_sup_root" "$cfg/alias-deep.err"; then
 	echo 'FAIL: an aliased exclusion trimming to the symlinked root must suppress that root without leaking alias rules or warnings'
 	fail=1
