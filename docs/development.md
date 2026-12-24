@@ -23,7 +23,7 @@ Each line names the skipped check and the reason.
 |------|-------------------|
 | `python3` | Sockets in the host namespace, holders of a shared socket, and a multi-threaded process with its own `TMPDIR`. The mapped-file check uses `python3` too, but can use the system `libm` instead when `/tmp` permits execution. |
 | C compiler, as `cc` | Files and directories held only by a worker thread. |
-| `unshare -rm` (unprivileged user namespaces) | Bind mounts, overlay layers, loop device files, lazy unmounts, chrooted processes, nested mounts, directory aging on `strictatime` mounts, and cleaning a full `/tmp`. |
+| `unshare -rm` (unprivileged user namespaces) | Bind mounts, mount points in other namespaces, overlay layers, `/tmp` on an overlay, mounted image files, lazy unmounts, chrooted processes, nested mounts, directory aging on `strictatime` mounts, and cleaning a full `/tmp`. |
 | `python3` with `unshare -rmn` | Sockets of chrooted processes. |
 | `python3` 3.12 or later (`os.unshare`) with `unshare -rmn` and `unshare -rn` | Sockets in other network namespaces, and a listener whose process changes its network namespace. |
 | `unshare -rmpf` with a private `/proc` | PID namespaces and `hidepid=` mounts that hide processes from a run. |

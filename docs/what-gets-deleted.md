@@ -126,6 +126,9 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
 - A PID namespace without a `/proc` of its own, started inside a private one,
   gives no warning: `/proc` then shows the outer namespace, and tmpcleaner
   cannot tell that processes outside that one are missing.
+- An open file that a process has sent through a Unix socket and that no other
+  process has received yet appears nowhere in `/proc`. If the sender has closed
+  it meanwhile, it is not protected.
 - A directory renamed while the protection walk runs is skipped, so open files
   inside it may not be protected in that run. Files elsewhere stay protected: a
   walk that a move cuts short is
