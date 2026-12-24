@@ -75,7 +75,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 | Marked job directories | `/tmp/<a>` or `/tmp/<a>/<b>` (or up to `TMPCLEANER_MARKER_DEPTH` levels below `/tmp`, at most 5) holding a regular `.tmpcleaner-keep` file | Scanned before each run; kept until the marker is removed or its modification age reaches the opt-in `TMPCLEANER_MARKER_AGE` (symlinks are ignored; a regular marker directly in `/tmp` or in a directory deeper than the configured level keeps nothing, and markers found up to file depth 6, or file depth 7 when `TMPCLEANER_MARKER_DEPTH=5`, warn `tmpcleaner: ignored .tmpcleaner-keep at unsupported depth: PATH` on stderr for up to 5 paths, then `tmpcleaner: ... and N more`) |
 | X11/ICE socket dirs and X lock files | `/tmp/.X11-unix`, `/tmp/.ICE-unix`, `/tmp/.XIM-unix`, `/tmp/.font-unix`, `/tmp/.Test-unix`, `/tmp/.X0-lock`, ... | `x` rules in `tmpcleaner.conf` |
 | Private service `/tmp` dirs | systemd `PrivateTmp` dirs (`/tmp/systemd-private-*`), `/tmp/snap-private-tmp` | `x` rules in `tmpcleaner.conf` |
-| Kerberos ticket caches | `/tmp/krb5cc_*` | MIT Kerberos keeps them here by default; they can outlive the age limit |
+| Kerberos ticket caches and grid proxy certificates | `/tmp/krb5cc_*`, `/tmp/x509up_u*` | MIT Kerberos and grid tools such as VOMS keep them here by default; they can outlive the age limit |
 | Links of Chromium-based browsers and desktop programs | `/tmp/org.chromium.Chromium.*/SingletonCookie` | `x` rules in `tmpcleaner.conf`; a second start needs the link to reach the running program, and older versions kill the running program without it |
 | Package and local `tmpfiles.d` exclusions | Any other `/tmp` exclusion (`x` or `X` rule, except a bare `/tmp`) shipped by installed packages or local overrides in `tmpfiles.d` | Read from `systemd-tmpfiles --cat-config` at every run. An `X` rule without an age keeps only the directory itself; old files in it are removed at the age of `/tmp` |
 | Your exclusions | `x` lines you add to `/etc/tmpcleaner/tmpcleaner.conf` | See [How to keep something](#how-to-keep-something) |
@@ -108,6 +108,16 @@ limit of a socket name, and the table does not tell which directory that was.
 
 ### Limits
 
+- A running program is protected through what it holds open, has mapped, works
+  in, uses as its root directory or listens on. What it will only need again
+  later is not: the other files of a program that has unpacked itself into
+  `/tmp`, such as `/tmp/_MEI*` of PyInstaller, a script that its interpreter has
+  read, an empty work, session or lock directory, a symbolic link that leads
+  other programs to it, a named pipe that a process still waits to open, or a
+  directory that is only watched for changes. These go at the age of `/tmp`. Add
+  an `x` line for them, put a `.tmpcleaner-keep` marker into the directory, or
+  start the program with a `TMPDIR` of its own and set
+  `TMPCLEANER_PROTECT_TMPDIR=1`.
 - `TMPCLEANER_PROTECT_TMPDIR=1` sees only the environment a process started
   with; a `TMPDIR` set later inside the process is not seen. Export it before
   launching the job's children, or use a `.tmpcleaner-keep` marker
@@ -140,7 +150,9 @@ limit of a socket name, and the table does not tell which directory that was.
   cannot tell that processes outside that one are missing.
 - An open file that a process has sent through a Unix socket and that no other
   process has received yet appears nowhere in `/proc`. If the sender has closed
-  it meanwhile, it is not protected.
+  it meanwhile, it is not protected. Neither is a file that a process has
+  registered with io_uring and then closed: only the entry of the ring in
+  `/proc/PID/fdinfo` names it.
 - A directory renamed while the protection walk runs is skipped, so open files
   inside it may not be protected in that run. Files elsewhere stay protected: a
   walk that a move cuts short is

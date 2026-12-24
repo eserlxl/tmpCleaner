@@ -1222,9 +1222,9 @@ failure_metrics_ok() {
 mkdir -p "$dir/emptydir" "$dir/freshdir" "$dir/olddir" "$dir/.X11-unix" "$dir/systemd-private-abc/tmp" "$dir/workdir" "$dir/quoted dir"
 touch "$dir/old.txt" "$dir/new.txt" "$dir/olddir/f" "$dir/.X11-unix/X0" \
       "$dir/.X0-lock" "$dir/systemd-private-abc/tmp/f" "$dir/open a%b.txt" \
-      "$dir/workdir/f" "$dir/krb5cc_1000" "$dir/distro-auth" "$dir/quoted dir/f"
+      "$dir/workdir/f" "$dir/krb5cc_1000" "$dir/x509up_u1000" "$dir/distro-auth" "$dir/quoted dir/f"
 old "$dir/old.txt" "$dir/olddir/f" "$dir/.X11-unix/X0" "$dir/.X0-lock" \
-    "$dir/systemd-private-abc/tmp/f" "$dir/open a%b.txt" "$dir/workdir/f" "$dir/krb5cc_1000" "$dir/distro-auth" "$dir/quoted dir/f"
+    "$dir/systemd-private-abc/tmp/f" "$dir/open a%b.txt" "$dir/workdir/f" "$dir/krb5cc_1000" "$dir/x509up_u1000" "$dir/distro-auth" "$dir/quoted dir/f"
 old "$dir/olddir" "$dir/.X11-unix" "$dir/systemd-private-abc/tmp" \
     "$dir/systemd-private-abc" "$dir/workdir" "$dir/quoted dir"
 
@@ -23594,7 +23594,7 @@ kept freshdir
 kept "*"; kept "we[i]rd?"; kept "back\\slash*"; kept "new${nl}line"
 kept 'back\slash'; gone backslash; gone 'old\backslash'
 kept "c${cr}d"; kept "t${tab}b"; kept "q\"uote"
-kept new.txt; kept krb5cc_1000; kept distro-auth; kept "quoted dir/f"; kept "quoted dir"; kept .X11-unix/X0; kept .X0-lock; kept systemd-private-abc/tmp/f
+kept new.txt; kept krb5cc_1000; kept x509up_u1000; kept distro-auth; kept "quoted dir/f"; kept "quoted dir"; kept .X11-unix/X0; kept .X0-lock; kept systemd-private-abc/tmp/f
 kept "open a%b.txt"; kept workdir/f; kept "${utf8#"$dir"/}"
 [ -z "$exe_pid" ] || kept sleep
 [ -z "$map_pid" ] || kept mapped
