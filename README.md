@@ -23,6 +23,13 @@ files that running programs still use.
 
 ## Quick start
 
+On Arch Linux, install the [AUR package](https://aur.archlinux.org/packages/linux-tmpcleaner).
+For other systems, see [Install](#install).
+
+```sh
+yay -S linux-tmpcleaner    # or: paru -S linux-tmpcleaner
+```
+
 The first preview shows what cleanup would remove. In the editor, remove
 suggestions for paths you want cleaned. The commands then preview the edited
 rules and start the timer if that preview succeeds. Cleanup can begin immediately.
