@@ -179,6 +179,10 @@ limit of a socket name, and the table does not tell which directory that was.
   or limit how long cleanup itself takes (use opt-in
   [`TMPCLEANER_CLEANUP_TIMEOUT`](configuration.md#bound-how-long-cleanup-runs)
   to bound `systemd-tmpfiles --clean` runtime).
+- Do not mount another filesystem over `/tmp` while a run is in progress. The run
+  has scanned the one below it, so open and marked files of the new one are not
+  protected. Stop `tmpcleaner.timer` and wait for a running `tmpcleaner.service`
+  first.
 - `systemd-tmpfiles` cleans 256 levels of directories below a configured root such
   as `/tmp` and leaves everything deeper. A run then prints
   `Reached max depth on "DIRECTORY".` and still exits 0.
@@ -257,10 +261,10 @@ limit of a socket name, and the table does not tell which directory that was.
   in a `tmpfiles.d` directory, so its rules apply only to tmpCleaner's runs.
   `/tmp` is not meant for long-term storage, so keep such data elsewhere.
 - Of the lines in `tmpfiles.d`, only `x` and `X` keep something from tmpCleaner.
-  The distribution's cleaner also leaves a path alone that has any other line
-  there, such as `d /tmp/app 0755 app app -`. tmpCleaner removes such a path when
-  it is old and idle, and nothing creates it again before the next boot. Add an
-  `x` line for it.
+  The distribution's cleaner also leaves a path alone that has another line there
+  without an age and without `!`, such as `d /tmp/app 0755 app app -`. tmpCleaner
+  removes such a path when it is old and idle, and nothing creates it again before
+  the next boot. Add an `x` line for it.
 
 ## How to keep something
 
