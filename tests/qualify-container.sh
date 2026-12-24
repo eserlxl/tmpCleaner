@@ -329,7 +329,9 @@ fi
 
 # (4) systemctl enable --now tmpcleaner.timer enables it, lists a next elapse,
 # and is reflected in live tmpcleaner --status and readiness JSON output.
-if ! out=$(systemctl enable --now tmpcleaner.timer 2>&1); then
+# systemd forgot the runs of check 3, because no active unit referred to the service then,
+# so one run is started while the timer is active.
+if ! out=$({ systemctl enable --now tmpcleaner.timer && systemctl start tmpcleaner.service; } 2>&1); then
 	fail_check "tmpcleaner.timer" "$out"
 else
 	enabled=$(systemctl is-enabled tmpcleaner.timer 2>/dev/null || :)
