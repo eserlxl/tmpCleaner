@@ -70,7 +70,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 | X11/ICE socket dirs and X lock files | `/tmp/.X11-unix`, `/tmp/.ICE-unix`, `/tmp/.XIM-unix`, `/tmp/.font-unix`, `/tmp/.Test-unix`, `/tmp/.X0-lock`, ... | `x` rules in `tmpcleaner.conf` |
 | Private service `/tmp` dirs | systemd `PrivateTmp` dirs (`/tmp/systemd-private-*`), `/tmp/snap-private-tmp` | `x` rules in `tmpcleaner.conf` |
 | Kerberos ticket caches | `/tmp/krb5cc_*` | MIT Kerberos keeps them here by default; they can outlive the age limit |
-| Package and local `tmpfiles.d` exclusions | Any other `/tmp` exclusion (`x` or `X` rule, except a bare `/tmp`) shipped by installed packages or local overrides in `tmpfiles.d` | Read from `systemd-tmpfiles --cat-config` at every run |
+| Package and local `tmpfiles.d` exclusions | Any other `/tmp` exclusion (`x` or `X` rule, except a bare `/tmp`) shipped by installed packages or local overrides in `tmpfiles.d` | Read from `systemd-tmpfiles --cat-config` at every run. An `X` rule without an age keeps only the directory itself; old files in it are removed at the age of `/tmp` |
 | Your exclusions | `x` lines you add to `/etc/tmpcleaner/tmpcleaner.conf` | See [How to keep something](#how-to-keep-something) |
 | Other mounts | Anything on a different mount below `/tmp` | Cleaning stays on the `/tmp` filesystem |
 
