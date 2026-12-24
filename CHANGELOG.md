@@ -57,7 +57,7 @@ These changes can remove files or directories **sooner** than 1.4.0:
 - **Sooner:** an override no longer replaces an age that `systemd-tmpfiles` cannot read, such as a typing error or a number that is too large. That rule is dropped and the run exits 65. The directory then follows the rule of the directory above it, at the override age if that rule takes one, and can itself be removed; without such a rule it is left alone. 1.4.0 exited 0, cleaned the directory at the override age and kept the directory itself.
 - **Sooner:** a protected path longer than 1000 bytes usually no longer protects its neighbours. 1.4.0 kept a whole parent directory instead of the path.
 - **Sooner:** rules that age directories by access time, which includes every age without a selector such as `10d`, now remove idle empty directories. In 1.4.0 the scan itself could renew that time before each run, so they stayed.
-- **Sooner:** rules with an age above one day that look at the access time of files, such as `10d` or `abcmBCM:3d`, now remove idle symbolic links directly in `/tmp`, though not what they point to. In 1.4.0 each run could renew that time, so they stayed. To keep a link, exclude it, for example with `x /tmp/current`.
+- **Sooner:** rules with an age above one day that look at the access time of files, such as `10d` or `abcmBCM:3d`, now remove idle symbolic links directly in `/tmp`, though not what they point to. In 1.4.0 each run could renew that time, so they stayed. They still stay with systemd 257, for example, where `systemd-tmpfiles` itself renews it if a rule has a wildcard, as the shipped ones do. To keep a link, exclude it, for example with `x /tmp/current`.
 
 #### Runs that now stop or work again
 
