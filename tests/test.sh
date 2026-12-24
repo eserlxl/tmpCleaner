@@ -8926,17 +8926,67 @@ for early_case in full-scratch-paths full-excludes-prefix full-excludes-from0; d
 done
 rm -f "$cfg/check-excl.from0"
 # Status 1 would report a kept path, so an unwritable stderr must not replace the error status.
-for early_case in full-scratch-paths no-path; do
+printf 'd /etc - - - mM:1h\n' > "$cfg/stderr-full.conf"
+for early_case in full-scratch-paths no-path wrong-option outside-rule no-conf bad-age; do
 	set -- --check "$dir/old.txt"
-	[ "$early_case" != no-path ] || set -- --check
+	early_conf=$conf early_age=
+	case "$early_case" in
+		no-path) set -- --check ;;
+		wrong-option) set -- "$@" --json ;;
+		outside-rule) early_conf=$cfg/stderr-full.conf ;;
+		no-conf) early_conf=$cfg/stderr-full-missing.conf ;;
+		bad-age) early_age=TMPCLEANER_AGE=bogus ;;
+	esac
 	status=0
-	MKTEMP_SHIM_FAIL=$early_case TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" "$@" \
+	env ${early_age:+"$early_age"} MKTEMP_SHIM_FAIL=$early_case TMPCLEANER_CONF="$early_conf" sh "$here/tmpcleaner" "$@" \
 		> "$cfg/check.out" 2> /dev/full || status=$?
 	if [ "$status" -ne 2 ] || [ -s "$cfg/check.out" ]; then
 		echo "FAIL: --check must exit 2 when stderr cannot take its diagnostic ($early_case)"
 		fail=1
 	fi
 done
+status=0
+printf '%s\0' "$dir/old.txt" | TMPCLEANER_CONF=$cfg/stderr-full.conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> /dev/full || status=$?
+if [ "$status" -ne 2 ] || [ -s "$cfg/check0.out" ]; then
+	echo 'FAIL: --check0 must exit 2 when stderr cannot take its diagnostic'
+	fail=1
+fi
+status=0
+printf '%s\0' "$dir/new.txt" | TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \
+	> "$cfg/check0.out" 2> /dev/full || status=$?
+if [ "$status" -ne 1 ] || ! printf 'kept\0%s\0' "$dir/new.txt" | cmp -s - "$cfg/check0.out"; then
+	echo 'FAIL: --check0 must still exit 1 for a kept path when stderr is full'
+	fail=1
+fi
+# The pressure messages are notes: a full stderr must change neither a verdict nor a cleanup.
+mkdir "$dir/stderr-full"
+printf 'd %s - - - mM:10d\n' "$dir/stderr-full" > "$cfg/stderr-full.conf"
+setdf ' 50%     -'
+for early_case in 'TMPCLEANER_FULL_PERCENT=40' 'TMPCLEANER_FULL_AGE=1h' \
+	'TMPCLEANER_FULL_PERCENT=60 TMPCLEANER_FULL_AGE=1h' 'TMPCLEANER_FULL_PERCENT=40 TMPCLEANER_FULL_AGE=1h'; do
+	: > "$dir/stderr-full/young"
+	: > "$dir/stderr-full/half-day"
+	: > "$dir/stderr-full/old"
+	touch -d '13 hours ago' "$dir/stderr-full/half-day"
+	touch -d '20 days ago' "$dir/stderr-full/old"
+	status=0
+	env $early_case TMPCLEANER_CONF="$cfg/stderr-full.conf" sh "$here/tmpcleaner" --check "$dir/stderr-full/old" \
+		> "$cfg/check.out" 2> /dev/full || status=$?
+	if [ "$status" -ne 0 ] || [ "$(cat "$cfg/check.out")" != "would be removed: $dir/stderr-full/old" ]; then
+		echo "FAIL: --check must give its verdict when stderr cannot take the pressure message ($early_case)"
+		fail=1
+	fi
+	early_left='half-day young'
+	[ "$early_case" != 'TMPCLEANER_FULL_PERCENT=40 TMPCLEANER_FULL_AGE=1h' ] || early_left=young
+	status=0
+	env $early_case TMPCLEANER_CONF="$cfg/stderr-full.conf" sh "$here/tmpcleaner" > /dev/null 2> /dev/full || status=$?
+	if [ "$status" -ne 0 ] || [ "$(ls "$dir/stderr-full" | tr '\n' ' ')" != "$early_left " ]; then
+		echo "FAIL: a run must clean when stderr cannot take the pressure message ($early_case)"
+		fail=1
+	fi
+done
+rm -rf "$dir/stderr-full" "$cfg/stderr-full.conf"
 mkdir "$cfg/early.d"
 printf 'x /tmp/early-drop-in\n' > "$cfg/early.d/early.conf"
 : > "$cfg/early.err"
@@ -11095,6 +11145,55 @@ if printf '%s\n' "$filter_rules" | grep -Eq '^[DevqQCRf] ' ||
 	echo "FAIL: explicit exclusions must suppress direct cleanup and preserve recursive x rules"
 	fail=1
 fi
+# systemd-tmpfiles keeps every path with a rule of its own, except under a boot-only rule. A symbolic
+# link must stay as well while its target is in use, although its rule is dropped then.
+link_root=$filter_root/links
+link_rules='d D v q Q C e r R L L+ f'
+mkdir -p "$link_root/release"
+printf 'd %s - - - mM:12h\nd! %s/boot - - - -\nd "%s/a *%%%%" - - - -\n' \
+	"$link_root" "$link_root" "$link_root" > "$cfg/root-filter.conf"
+for rule_type in $link_rules; do
+	link_argument=
+	case "$rule_type" in C|L|L+) link_argument=" $link_root/release" ;; esac
+	printf '%s %s/of-%s - - - -%s\n' "$rule_type" "$link_root" "$rule_type" "$link_argument"
+done >> "$cfg/root-filter.conf"
+for link_case in idle busy; do
+	for link_name in boot 'a *%' 'a b%'; do ln -sfn "$link_root/release" "$link_root/$link_name"; done
+	for rule_type in $link_rules; do ln -sfn "$link_root/release" "$link_root/of-$rule_type"; done
+	touch -h -d '13 hours ago' "$link_root"/*
+	touch "$link_root/release"
+	link_pid=
+	if [ "$link_case" = busy ]; then
+		(cd "$link_root/release" && exec sleep infinity) &
+		link_pid=$!
+		pids="$pids $link_pid"
+		tries=0
+		until [ "$(readlink "/proc/$link_pid/cwd")" = "$link_root/release" ] && [ "$(cat "/proc/$link_pid/comm")" = sleep ]; do
+			tries=$((tries + 1))
+			[ "$tries" -lt 3000 ] || { echo 'FAIL: timed out waiting for the holder of a link target'; exit 1; }
+			sleep 0.01
+		done
+		status=0
+		check_out=$(TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" --check "$link_root/of-L" 2>/dev/null) || status=$?
+		if [ "$status" -ne 1 ] || [ "$check_out" != "kept: $link_root/of-L" ]; then
+			echo 'FAIL: --check must report a link with a rule of its own as kept while its target is in use'
+			fail=1
+		fi
+	fi
+	status=0
+	TMPCLEANER_CONF=$cfg/root-filter.conf sh "$here/tmpcleaner" > /dev/null 2>&1 || status=$?
+	if [ "$status" -ne 0 ] || [ ! -L "$link_root/a *%" ] || [ -L "$link_root/a b%" ] || [ -L "$link_root/boot" ]; then
+		echo "FAIL: a run must keep exactly the links that have a rule of their own outside the boot ($link_case target)"
+		fail=1
+	fi
+	for rule_type in $link_rules; do
+		[ ! -L "$link_root/of-$rule_type" ] || continue
+		echo "FAIL: a run must keep a link that has a $rule_type rule of its own ($link_case target)"
+		fail=1
+	done
+	[ -z "$link_pid" ] || { kill "$link_pid" 2>/dev/null || :; wait "$link_pid" 2>/dev/null || :; forget_pid "$link_pid"; }
+done
+rm -rf "$link_root"
 brace_root="$filter_root/{keep,other}"
 mkdir "$brace_root" "$filter_root/keep"
 old "$brace_root/old" "$filter_root/keep/old"
@@ -16508,6 +16607,40 @@ if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# systemd does not mark a unit as failed when its ExecCondition= skipped the run.
+for st_condition_state in inactive failed; do
+	st_units "$cfg/st-bin/tmpcleaner" \
+		"$(printf 'ActiveState=%s\nResult=exec-condition\nExecMainPID=0\nExecMainCode=0\nExecMainStatus=0' "$st_condition_state")"
+	st_expected='last run: skipped (ExecCondition=)' st_expected_status=0
+	st_expected_reason='no successful completion is confirmed'
+	st_expected_json='"last_run":{"state":"skipped","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null}'
+	[ "$st_condition_state" = inactive ] || {
+		st_expected='last run: failed (exec-condition, main process not started)' st_expected_status=1
+		st_expected_reason='the last run failed'
+		st_expected_json='"last_run":{"state":"failed","result":"exec-condition",'
+	}
+	st_run
+	if [ "$st_status" -ne "$st_expected_status" ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! st_has "$st_expected"; then
+		echo "FAIL: --status must report a run that ExecCondition= skipped as skipped unless the unit failed ($st_condition_state)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	st_run --json
+	if [ "$st_status" -ne "$st_expected_status" ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! grep -Fq "$st_expected_json" "$cfg/st.out"; then
+		echo "FAIL: --status --json must report a run that ExecCondition= skipped as skipped unless the unit failed ($st_condition_state)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+	# A run that is always skipped is overdue.
+	st_run --max-run-age=1w
+	if [ "$st_status" -ne 1 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
+		! st_has "warning: tmpcleaner.service --max-run-age=1w check failed ($st_expected_reason)"; then
+		echo "FAIL: --status --max-run-age must not call a run that ExecCondition= skipped failed unless the unit failed ($st_condition_state)"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 st_units "$cfg/st-bin/tmpcleaner" "$(printf 'ActiveState=inactive\nResult=')"
 st_run
 if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
@@ -21908,7 +22041,7 @@ for timeout_mode in json nul prose; do
 		[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
 		[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
 		! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 1s' "$cfg/summary.err" ||
-		! grep -Fq -- '-k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+		! grep -Fq -- '--foreground -k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 		! grep -Fxq 'tmpcleaner_last_exit_status 124' "$cfg/timeout.prom" ||
 		! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom" ||
 		! grep -Fxq 'tmpcleaner_runs_total 1' "$cfg/timeout.prom" ||
@@ -21944,7 +22077,7 @@ if [ "$status" -ne 137 ] || [ -s "$cfg/timeout.out" ] || [ -e "$timeout_root/old
 	[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
 	grep -Fq 'terminated by signal' "$cfg/summary.err" ||
 	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err" ||
-	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	! grep -Fq -- '--foreground -k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 	! summary_ok 137 '"backend"' 0 0 0 false ||
 	! grep -Fxq 'tmpcleaner_removed_files 1' "$cfg/timeout.prom" ||
 	! grep -Fxq "tmpcleaner_removed_bytes $timeout_137_bytes" "$cfg/timeout.prom" ||
@@ -21952,7 +22085,7 @@ if [ "$status" -ne 137 ] || [ -s "$cfg/timeout.out" ] || [ -e "$timeout_root/old
 	! grep -Fxq 'tmpcleaner_removed_files_total 0' "$cfg/timeout.prom" ||
 	! grep -Fxq 'tmpcleaner_last_exit_status 137' "$cfg/timeout.prom" ||
 	! grep -Fxq 'tmpcleaner_last_failure{category="backend"} 1' "$cfg/timeout.prom"; then
-	echo 'FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout -k 10 with the configured limit and handle 137 escalation'
+	echo 'FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout --foreground -k 10 with the configured limit and handle 137 escalation'
 	fail=1
 fi
 # Journal-attached stderr prefixes the timeout error with <3>.
@@ -22007,7 +22140,7 @@ for timeout_setting in unset empty bounded; do
 	if [ "$status" -ne 0 ] || [ -e "$timeout_root/old" ] ||
 		[ ! -e "$timeout_root/kept-open" ] || [ ! -e "$timeout_root/kept-rule" ] ||
 		grep -Fq 'timed out after' "$cfg/summary.err" ||
-		{ [ "$timeout_setting" = bounded ] && ! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log"; } ||
+		{ [ "$timeout_setting" = bounded ] && ! grep -Fq -- '--foreground -k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log"; } ||
 		{ [ "$timeout_setting" != bounded ] && [ -e "$cfg/timeout.log" ]; }; then
 		echo "FAIL: fast cleanup must succeed under unset, empty, or bounded TMPCLEANER_CLEANUP_TIMEOUT ($timeout_setting)"
 		fail=1
@@ -22103,7 +22236,7 @@ for timeout_atime_case in timeout unshare-fail unshare-noop mount-fail mount-noo
 		[ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ] ||
 		grep -Fq 'terminated by signal' "$cfg/summary.err" ||
 		grep -Fq 'cannot preserve directory access time' "$cfg/summary.err" ||
-		! grep -Fq -- 'env LC_ALL=C timeout -k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout-atime.unshare" ||
+		! grep -Fq -- 'env LC_ALL=C timeout --foreground -k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout-atime.unshare" ||
 		! tail -n 1 "$cfg/timeout-atime.unshare" | grep -Fq ' env LC_ALL=C find ' ||
 		[ ! -s "$cfg/timeout-atime.ready" ] || grep -Fxvq 1 "$cfg/timeout-atime.ready" ||
 		! summary_ok "$expected_status" '"backend"' 0 0 0 false ||
@@ -22115,7 +22248,7 @@ for timeout_atime_case in timeout unshare-fail unshare-noop mount-fail mount-noo
 	fi
 	if [ "$timeout_atime_case" = timeout ]; then
 		if ! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 1s' "$cfg/summary.err" ||
-			! grep -Fxq -- '-k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+			! grep -Fxq -- '--foreground -k 10 1 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 			! grep -Fq -- 'remount,bind,rw,relatime,nodiratime' "$cfg/timeout-atime.mount" ||
 			! grep -Fq ',nodiratime ' "$cfg/timeout-atime.timeout-mountinfo"; then
 			timeout_atime_ok=0
@@ -22133,6 +22266,43 @@ rm -rf "$timeout_atime_bin" "$timeout_atime_state" "$cfg/timeout-atime.relatime"
 	"$cfg/timeout-atime.nodiratime" "$cfg/timeout-atime.conf" "$cfg/timeout-atime.unshare" \
 	"$cfg/timeout-atime.mount" "$cfg/timeout-atime.ready" "$cfg/timeout-atime.timeout-mountinfo" \
 	"$cfg/timeout.prom" "$cfg/summary.err" "$cfg/timeout.out" "$cfg/timeout.log"
+# Ctrl-C signals the process group of the terminal, and the time limit must not take the backend out
+# of it. The backend waits until that signal was sent; one that did not receive it goes on and cleans.
+timeout_int_bin=$(mktemp -d "$cfg/timeout-int-bin.XXXXXX")
+cat > "$timeout_int_bin/systemd-tmpfiles" <<SHIM
+#!/bin/sh
+if [ "\$*" = '--clean -' ]; then
+	trap 'exit 130' INT
+	: > "$cfg/timeout-int.marker"
+	until [ -e "$cfg/timeout-int.release" ]; do sleep 0.01; done
+fi
+exec "$(command -v systemd-tmpfiles)" "\$@"
+SHIM
+chmod +x "$timeout_int_bin/systemd-tmpfiles"
+printf 'int-old-bytes\n' > "$timeout_root/old"
+old "$timeout_root/old"
+rm -f "$cfg/timeout-int.marker" "$cfg/timeout-int.release"
+# A background job of this shell ignores INT, and its children could not trap it either.
+PATH="$timeout_int_bin:$PATH" TMPDIR="$timeout_tmp" TMPCLEANER_CLEANUP_TIMEOUT=100 TMPCLEANER_CONF=$cfg/timeout.conf \
+	env --default-signal=INT setsid sh "$here/tmpcleaner" > /dev/null 2>&1 &
+timeout_int_pid=$!
+pids="$pids $timeout_int_pid"
+tries=0
+until [ -e "$cfg/timeout-int.marker" ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 6000 ] || { echo 'FAIL: timed out waiting for the backend under a time limit'; exit 1; }
+	sleep 0.01
+done
+kill -INT "-$timeout_int_pid"
+: > "$cfg/timeout-int.release"
+status=0
+wait "$timeout_int_pid" || status=$?
+forget_pid "$timeout_int_pid"
+if [ "$status" -ne 130 ] || [ ! -e "$timeout_root/old" ] || [ -n "$(find "$timeout_tmp" -mindepth 1 -print -quit)" ]; then
+	echo 'FAIL: Ctrl-C must stop a cleanup under TMPCLEANER_CLEANUP_TIMEOUT before it removes anything'
+	fail=1
+fi
+rm -rf "$timeout_int_bin" "$cfg/timeout-int.marker" "$cfg/timeout-int.release"
 # --env-file loading applies TMPCLEANER_CLEANUP_TIMEOUT on real runs and respects caller-env precedence.
 printf 'TMPCLEANER_CLEANUP_TIMEOUT=1\n' > "$cfg/timeout.env"
 printf 'env-old-bytes\n' > "$timeout_root/old"
@@ -22289,7 +22459,7 @@ PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log CAT_SHIM_OUT=/dev/nu
 	TMPCLEANER_SUMMARY=json TMPCLEANER_METRICS=$cfg/timeout.prom TMPCLEANER_CONF=$cfg/timeout.conf \
 	sh "$here/tmpcleaner" > "$cfg/timeout.out" 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 139 ] || [ -s "$cfg/timeout.out" ] ||
-	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	! grep -Fq -- '--foreground -k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 	grep -Fq 'timed out after' "$cfg/summary.err" ||
 	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean terminated by signal 11' "$cfg/summary.err" ||
 	! summary_ok 139 '"backend"' 0 0 0 false ||
@@ -22304,7 +22474,7 @@ PATH="$timeout_bin:$PATH" TIMEOUT_SHIM_LOG=$cfg/timeout.log CAT_SHIM_OUT=/dev/nu
 	TMPDIR="$timeout_tmp" CLEAN_SHIM_SIGNAL=KILL TMPCLEANER_CLEANUP_TIMEOUT=30 \
 	TMPCLEANER_CONF=$cfg/timeout.conf sh "$here/tmpcleaner" >/dev/null 2> "$cfg/summary.err" || status=$?
 if [ "$status" -ne 137 ] ||
-	! grep -Fq -- '-k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
+	! grep -Fq -- '--foreground -k 10 30 systemd-tmpfiles --clean -' "$cfg/timeout.log" ||
 	! grep -Fxq 'tmpcleaner: systemd-tmpfiles --clean timed out after 30s' "$cfg/summary.err" ||
 	grep -Fq 'terminated by signal' "$cfg/summary.err"; then
 	echo 'FAIL: SIGKILL under TMPCLEANER_CLEANUP_TIMEOUT must keep timeout diagnostic without signal diagnostic'

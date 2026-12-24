@@ -181,6 +181,8 @@ finish() {
 	exit_status=$?
 	trap - EXIT
 	trap '' HUP INT TERM
+	# A message that stderr cannot take ends the shell with 1, which means "kept" in the check modes.
+	[ "$exit_status" -ne 1 ] || exit_status=$errstatus
 	if [ -n "$status_json" ] && ! write_status_json; then
 		printf '%stmpcleaner: cannot write the --status --json report\n' "${err_tag:-}" >&2 || :
 		[ "$exit_status" -ne 0 ] || exit_status=1
@@ -228,6 +230,8 @@ finish() {
 	[ -z "$scratch" ] || rm -rf -- "$scratch" || :
 	exit "$exit_status"
 }
+errstatus=1
+case "${1:-}" in --check|--check0) errstatus=2 ;; esac
 trap finish EXIT
 trap 'failure=signal; exit 129' HUP
 trap 'failure=signal; exit 130' INT
@@ -469,7 +473,6 @@ esac
 
 nl='
 '
-errstatus=1
 # Name a failed scratch write here: not every shell reports one from its builtin printf.
 scratch_write_failed() {
 	printf '%s\n' "${err_tag}tmpcleaner: cannot write a scratch file" >&2 || :
@@ -720,13 +723,13 @@ case "${1:-}" in
 		review_defaults=${mode#*=}
 		set -- --print-missing-exclusions "$@" ;;
 	--check)
-		errstatus=2 cr=$(printf '\r') check_one=1
+		cr=$(printf '\r') check_one=1
 		[ "$#" -ge 2 ] && [ "$2" != --with-sources ] || check_error 'requires one absolute path under /tmp'
 		requested=$2; shift 2
 		validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in' "$@"
 		canonicalize_check ;;
 	--check0)
-		errstatus=2 cr=$(printf '\r') check0=1 check_mode=--check0; shift
+		cr=$(printf '\r') check0=1 check_mode=--check0; shift
 		validate_mode_args '--with-reasons --require-kept --exclude --drop-in' "$@" ;;
 	--status)
 		mode=$1; shift
@@ -1825,6 +1828,7 @@ tmp_usage() {
 	[ "$inode_use" -le "$usage" ] || usage=$inode_use
 }
 failure=''
+# A pressure message that stderr cannot take must not end the run.
 if [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ] &&
 	{ [ "${1:-}" = --check-config ] || [ "${1:-}" = --print-missing-exclusions ]; }; then
 	# Both pressure values are valid; a configuration check never reads /tmp usage.
@@ -1837,14 +1841,14 @@ elif [ "${TMPCLEANER_FULL_PERCENT+x}" ] && [ "${TMPCLEANER_FULL_AGE+x}" ]; then
 	if [ "$usage" -ge "$TMPCLEANER_FULL_PERCENT" ]; then
 		TMPCLEANER_AGE=$TMPCLEANER_FULL_AGE
 		metric_pressure_active=1
-		printf '%s\n' "tmpcleaner: /tmp is $usage% full (blocks $block_use%, inodes $inode_use%), using age $TMPCLEANER_AGE" >&2
+		printf '%s\n' "tmpcleaner: /tmp is $usage% full (blocks $block_use%, inodes $inode_use%), using age $TMPCLEANER_AGE" >&2 || :
 	elif [ "$previewing" = 1 ]; then
-		printf '%s\n' "tmpcleaner: /tmp is $usage% full (blocks $block_use%, inodes $inode_use%), below $TMPCLEANER_FULL_PERCENT%; keeping the configured age" >&2
+		printf '%s\n' "tmpcleaner: /tmp is $usage% full (blocks $block_use%, inodes $inode_use%), below $TMPCLEANER_FULL_PERCENT%; keeping the configured age" >&2 || :
 	fi
 elif [ "${TMPCLEANER_FULL_PERCENT+x}" ]; then
-	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT" >&2
+	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_PERCENT" >&2 || :
 elif [ "${TMPCLEANER_FULL_AGE+x}" ]; then
-	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE" >&2
+	echo "${warn_tag}tmpcleaner: pressure mode needs both TMPCLEANER_FULL_PERCENT and TMPCLEANER_FULL_AGE; ignoring TMPCLEANER_FULL_AGE" >&2 || :
 fi
 
 # Without /proc no in-use file could be protected; --status protects nothing.
@@ -3645,6 +3649,8 @@ filter_rules() {
 			if (!allowed) {
 				# A protected target still keeps its own name, a symlink included, out of parent cleanup.
 				if (type ~ /^[xX]$/) emit("x " raw_field)
+				# systemd-tmpfiles keeps every path with a rule of its own, except under a boot-only rule.
+				else if (lexical != canonical && action !~ /!/) emit("x " quoted_target(lexical, "cleanup rule path"))
 				next
 			}
 			if (type ~ /^[dDvqQ]$/ && action !~ /!/ && !(lexical in active_owners))
@@ -4543,6 +4549,7 @@ EOF
 				while IFS= read -r status_age_line; do
 					case "$status_age_line" in
 						ActiveState=*) status_age_active=${status_age_line#*=} ;;
+						Result=exec-condition) status_age_result= ;; # A skipped run neither failed nor completed.
 						Result=*) status_age_result=${status_age_line#*=} ;;
 						ExecMainStartTimestamp=*) status_age_start=$status_age_line ;;
 						ExecMainExitTimestamp=*) status_age_exit=$status_age_line ;;
@@ -4827,7 +4834,11 @@ EOF
 		3) status_term="signal ${unit_status:-unknown}, core dumped" ;;
 		*) status_term='' ;;
 	esac
-	if [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then
+	if [ "$unit_active" != failed ] && [ "$unit_result" = exec-condition ]; then
+		# systemd does not count a run that ExecCondition= skipped as failed.
+		status_line 'last run' 'skipped (ExecCondition=)'
+		status_last_state=skipped
+	elif [ "$unit_active" = failed ] || { [ -n "$unit_result" ] && [ "$unit_result" != success ]; }; then
 		status_line 'last run' "failed (${unit_result:-failed}, ${status_term:-exit status ${unit_status:-unknown}})$status_when"
 		status_last_state=failed
 		status_exit=1
@@ -5634,6 +5645,7 @@ if [ -n "$check$check0" ]; then
 		else
 			cat "$scratch/verdicts" || exit 2
 		fi
+		errstatus=1 # 1 is the verdict of --check0 here.
 		exit "$verdict"
 	fi
 	nested_root=
@@ -6131,6 +6143,7 @@ if [ -n "$check$check0" ]; then
 				print_cleanup_source ''
 			fi
 			printf 'kept: %s\n' "$shown" || check_error 'cannot write the verdict'
+			errstatus=1 # 1 is the verdict of --check here.
 			exit 1
 			;;
 		*)
@@ -6878,7 +6891,8 @@ if ! config_after=$(config_checksum) || [ "$config_before" != "$config_after" ];
 	exit "$errstatus"
 fi
 if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ]; then
-	set -- env LC_ALL=C timeout -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -
+	# Without --foreground, timeout leaves the process group of the terminal and Ctrl-C misses the backend.
+	set -- env LC_ALL=C timeout --foreground -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -
 else
 	set -- env LC_ALL=C systemd-tmpfiles --clean "$@" -
 fi

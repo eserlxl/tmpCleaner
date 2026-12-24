@@ -706,16 +706,17 @@ zero, longer numbers and other values stop the run before cleaning with
 value show as `?`.
 
 For real cleanup, tmpcleaner wraps `systemd-tmpfiles --clean` with
-`timeout -k 10` inside any private `nodiratime` mount namespace. If the backend
-does not finish within the limit, `timeout` sends `SIGTERM` (exit `124`) and
-escalates to `SIGKILL` after 10 seconds if it still does not exit (exit `137`).
-tmpcleaner logs
+`timeout --foreground -k 10` inside any private `nodiratime` mount namespace.
+If the backend does not finish within the limit, `timeout` sends `SIGTERM`
+(exit `124`) and escalates to `SIGKILL` after 10 seconds if it still does not
+exit (exit `137`). tmpcleaner logs
 `tmpcleaner: systemd-tmpfiles --clean timed out after <n>s`, classifies the run
 as `failure="backend"`, and still runs post-cleanup snapshot accounting, emits
 any `TMPCLEANER_SUMMARY=json` completion record, publishes Prometheus metrics,
 and removes its scratch directory. All preview, check, export and status modes
-validate the setting without applying it. The exception is `--status` on systemd
-older than 256, which [validates no setting](status-and-logs.md#status-report).
+validate the setting without applying it. The exception is `--status` on
+systemd older than 256, which
+[validates no setting](status-and-logs.md#status-report).
 
 For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 

@@ -137,6 +137,7 @@ These runs stopped in 1.4.0. They work again and therefore **remove files**:
 - `--check` names the rule that keeps a path also when the rule contains `%T` or `%b`.
 - `--check` and `--check0` no longer call a path longer than about 2,000 bytes, or a directory above it, `kept` when the run would remove it. 1.4.0 did, because `systemd-tmpfiles` cuts long preview lines. `--print-removable0` still leaves such paths out, but now warns about it.
 - `--exclude-from0` and `--check0` are much faster with long lists: 2,000 excluded paths took 24 seconds in one measurement and now take 2.
+- `--check` and `--check0` exit 2 for an error also when the error output cannot be written, as on a full disk; 1.4.0 exited 1, which means kept. A pressure message that cannot be written no longer ends the run before it cleans. A symbolic link that a rule of its own names, such as `d /tmp/current` or `L /tmp/current`, stays while its target is in use; 1.4.0 deleted it at the age of `/tmp`.
 - `gawk` is now called by that name. 1.4.0 called `awk` and failed where that is another program.
 - `TMPCLEANER_CONF` now works with a relative name that starts with `-`, and with one that contains `=` also under an age override.
 

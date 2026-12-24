@@ -120,11 +120,14 @@ in a wrapper script, with `env TMPCLEANER_PREVIEW=1`, or through an `--env-file=
 option. It does not notice either when a command only reports, such as
 `tmpcleaner --print-rules`. Check the `service command:` line for these.
 
-`last run:` has six forms:
+`last run:` has seven forms:
 
 - `none recorded`: systemd has no finished run on record.
 - `running now`: a run is in progress.
 - `succeeded (exit status 0) at TIME`: the last run succeeded.
+- `skipped (ExecCondition=)`: an `ExecCondition=` of your own drop-in kept the
+  last run from starting. systemd does not count that as a failure, and it does
+  not change the exit status.
 - `failed (RESULT, exit status N) at TIME`: the last run failed. `RESULT` is
   systemd's name for the cause, such as `exit-code` or `timeout`.
 - `failed (RESULT, main process not started)`: systemd could not start the
@@ -231,7 +234,7 @@ The `--max-run-age` warning gives one of these reasons:
 | `the last successful run was N seconds ago` | The last run succeeded, but longer ago than the limit. |
 | `the run in progress started N seconds ago` | A run is in progress and started longer ago than the limit. |
 | `the last run failed` | The `last run:` line gives the details. |
-| `no successful completion is confirmed` | systemd did not report the result of the last run. |
+| `no successful completion is confirmed` | systemd did not report the result of the last run, or `ExecCondition=` skipped that run. |
 | `no completion timestamp is recorded` | systemd has no completed run on record, and the system has been up longer than the limit, or `/proc/uptime` cannot be read or parsed. |
 | `no start timestamp is recorded` | systemd has no start on record for the run in progress. This fails however long the system has been up. |
 | `the completion timestamp is in the future` | The run ended later than the current system time. |
@@ -324,7 +327,7 @@ values are `null`. Lists with no reported entries are `[]`.
   - `enable it with: systemctl enable tmpcleaner.timer` when the timer is active but not enabled.
   - `start it with: systemctl enable --now tmpcleaner.timer` when the timer is neither enabled nor active.
 - `rehearsal.state` is `on`, `off`, or `unknown` when an environment file is unchecked. It is `null` when systemd is unavailable or the service is not loaded. When on, `preview` is `"1"` or `"summary"`, and `source` is `"Environment"`, `"EnvironmentFile"` or `"ExecStart"`. `env_file` gives the path for `"EnvironmentFile"`. For `"ExecStart"`, which means `--dry-run` on the command line, `preview` is always `"1"`.
-- `last_run.state` is `none`, `running`, `succeeded`, or `failed`. The record carries systemd's `result` and `timestamp` where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. All three are `null` when systemd did not start the main process or when it has not ended yet. `last_run` is `null` if the service could not be inspected.
+- `last_run.state` is `none`, `running`, `succeeded`, `skipped`, or `failed`. The record carries systemd's `result` and `timestamp` where available, with a numeric `exit_code` for a normal termination or a numeric `signal` and boolean `core_dumped` for a signal termination. All three are `null` when systemd did not start the main process or when it has not ended yet; a `skipped` run has no `result` and `timestamp` either. `last_run` is `null` if the service could not be inspected.
 - `warnings` contains advisory messages in the order they appear in prose, including warnings from `--check-config`. Configuration diagnostics still go to stderr with their original severity. The JSON record escapes control bytes and encodes each malformed UTF-8 byte as `\ufffd`.
 
 ## Cleanup and rehearsal logs
