@@ -1472,7 +1472,8 @@ def clean(*aged, **env):
     sys.stderr.buffer.write(res.stderr)
     sys.stderr.flush()
     if res.returncode != 0:
-        sys.exit(f"FAIL: moved socket fixture: tmpcleaner exited {res.returncode}")
+        lines = [line for line in res.stderr.decode(errors="replace").splitlines() if line] or ["(no diagnostic)"]
+        sys.exit(f"FAIL: moved socket fixture: tmpcleaner exited {res.returncode}: {lines[-1]}")
     if os.path.exists(root + "/old"):
         sys.exit("FAIL: an old regular file beside a moved socket should be removed")
 def release():
@@ -1581,7 +1582,8 @@ bound(f"/proc/self/fd/{directory}/monitor")
 if not bases:
     print("SKIP: a vanished socket name outside /tmp (no writable directory for it)")
 for base in bases[:1]:
-    with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved.", dir=base) as outside:
+    # stat puts a name with an apostrophe between double quotes.
+    with tempfile.TemporaryDirectory(prefix="tmpcleaner-moved'.", dir=base) as outside:
         bound(outside + "/stale")
 for lookup in ({}, denied(root + "/gone"), {**denied(root + "/live"), "STAT_SHIM_VERIFY_ROOT_ONLY": "1"}):
     bound(root + "/stale").close()
@@ -18897,7 +18899,7 @@ printf 'd %s - - - amM:12h\n' "$dir" > "$cfg/mount.conf"
 : > "$cfg/mount.empty"
 head -n 1 /proc/self/mountinfo > "$cfg/mount.truncated"
 printf '1 2 0:1 / /tmp/truncated rw - tmpfs\n' >> "$cfg/mount.truncated"
-printf '1 2 0:1 / /tmp rw - tmpfs tmpfs rw\n' > "$cfg/mount.invalid"
+printf '1 0 0:1 / /tmp rw - tmpfs tmpfs rw\n' > "$cfg/mount.invalid"
 printf '%s\n' '2 1 0:1 / /tmp/bad\007mount rw - tmpfs tmpfs rw' >> "$cfg/mount.invalid"
 for mount_info in "$cfg/mount.missing" "$cfg/mount.empty" "$cfg/mount.truncated" "$cfg/mount.invalid"; do
 	for mode in real dry check rules raw; do

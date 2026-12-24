@@ -195,7 +195,7 @@ cleanup-walk-boot-only-block	/^[fFLpbcwzZhHtTaA][-=~^+$?]*$/	/^[fFLpbcwzZhHtTaA]
 marker-depth-warn-walk	warn_depth=$((marker_depth + 2))	warn_depth=6	FAIL: TMPCLEANER_MARKER_DEPTH=5 --dry-run must keep a depth-5 marked directory, warn on a depth-6 marker without protecting it, and stop before file depth 8
 age-overflow-refusal	exit !finite_timespan(span)	exit (!finite_timespan(span) && (span !~ /us$/ || span + 0 != 9e18))	FAIL: overflowing duration TMPCLEANER_AGE=9000000000000000000us should be rejected
 prefix-unselected-x-glob	if (!selected) { emit(type " " raw_field); next }	if (!selected) next	FAIL: --prefix selecting a deeper cleanup rule must keep configured x exclusions in real mode
-prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (0) emit(type " " raw_field)	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
+prefix-unselected-x-literal	if (type ~ /^[xX]$/) emit(type " " raw_field)	if (type ~ /^[xX]$/) next	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 prefix-unselected-own-rule	else if (action !~ /!/) emit("x "	else if (0) emit("x "	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 prefix-unselected-boot-only	else if (action !~ /!/) emit("x "	else emit("x "	FAIL: --prefix selecting X job-* must keep its protected children and clean only the eligible sibling
 tmpfiles-version-256	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 256 ]; then	if [ -n "$dry_run_mode" ] && [ "$tmpfiles_version" -lt 255 ]; then	FAIL: --dry-run on systemd 255 must name the version it needs before the in-use scan
@@ -204,8 +204,8 @@ check-config-every-rule	cat -- "$scratch/rules-raw" "$scratch/excl" > "$scratch/
 review-defaults-mode	--print-rules) validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in'	--print-rules) validate_mode_args '--with-sources --exclude --exclude-from0=- --drop-in --review-defaults'	FAIL: --print-rules must reject --review-defaults outside --check-config
 review-defaults-selector	--review-defaults=new|--review-defaults=pacnew)	--review-defaults=*)	FAIL: --check-config must reject an invalid --review-defaults selector
 review-defaults-repeat	if [ "$review_defaults_count" -gt 1 ]; then	if false; then	FAIL: --check-config must reject repeated --review-defaults selectors
-review-defaults-suffix	conf=$live_conf.$review_defaults	conf=$live_conf.new	FAIL: --review-defaults=pacnew must report each missing exact unaged x declaration by masked live source line
-review-defaults-pending	if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then	if false; then	FAIL: --review-defaults=pacnew must name a missing pending default copy
+review-defaults-suffix	conf=$live_conf.$review_defaults	conf=$live_conf.new	rc 1, want 1 and 'no pending default copy
+review-defaults-pending	if [ ! -e "$conf" ] && [ ! -L "$conf" ]; then	if false; then	rc 1, want 1 and 'no pending default copy
 review-defaults-live-input	[ -f "$live_conf" ] && [ -r "$live_conf" ] || {	[ -r "$live_conf" ] || {	FAIL: --review-defaults=new must reject a non-regular live main file
 review-defaults-live-dropins	conf=$live_conf.$review_defaults	conf=$live_conf.$review_defaults; conf_d=${TMPCLEANER_CONF_D:-$conf.d}	FAIL: --review-defaults=pacnew must keep the live default drop-in directory
 review-defaults-probe-copy	cat -- "$scratch/review-rules" || return 1	cat -- "$live_conf" || return 1	FAIL: --review-defaults=new must validate the pending candidate rule syntax
@@ -403,7 +403,7 @@ exclude-outside-tmp-refusal	*) printf '%stmpcleaner: %s must be under /tmp: %s\n
 from0-batched-outside-tmp	if (excl != "/tmp" && substr(excl, 1, 5) != "/tmp/") {	if (0) {	FAIL: --print-rules --exclude-from0 (outside) should be rejected with exit 1 before cleaning
 list-escape-backslash	escapes[sprintf("%c", 92)] = "\\x5c"	escapes[sprintf("%c", 92)] = "\\"	FAIL: listing should log every removed path once with newlines and backslashes escaped
 real-counts-walk-gate	if [ -z "$walk_failure" ]; then	if true; then	FAIL: incomplete snapshots must publish zero removal metrics with counts unavailable (after:0)
-real-counts-backend-gate	if [ "$backend_status" -eq 0 ]; then	if true; then	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
+real-counts-backend-gate	metric_files=$files metric_directories=$directories metric_bytes=$bytes	[ "$backend_status" -ne 0 ] || metric_files=$files metric_directories=$directories metric_bytes=$bytes	FAIL: a backend failure after complete walks must publish the observed removal gauges with unavailable counts
 status-config-invalid-exit	status_exit=1 ;;	;;	FAIL: --status must exit 1 and still report the units for an invalid configuration
 status-line-mask	printf '%s: %s\n' "$1" "$(mask_controls "$2")"	printf '%s: %s\n' "$1" "$2"	FAIL: --status must report the schedule, a rehearsal and a shadowed command, mask control bytes
 status-arg-refusal	validate_mode_args '--json --require-ready --max-run-age' "$@"	validate_mode_args '--json --require-ready --max-run-age --exclude' "$@"	rc 0, want 2 and 'unsupported argument: --exclude-prefix=/tmp/tmpcleaner-check-package'
@@ -669,7 +669,7 @@ status-path-hidden-parent	[ -d "$nearest_dir" ] && [ ! -x "$nearest_dir" ]	[ ! -
 status-path-hidden-search	[ -d "$nearest_dir" ] && [ ! -x "$nearest_dir" ]	[ -d "$nearest_dir" ]	FAIL: --status must warn when the metrics collector directory is missing or not a directory
 status-metrics-target-warning	if [ -d "$status_metrics" ]; then	if false; then	FAIL: --status must warn when the metrics .prom target is a directory or symlink to a directory
 status-metrics-lock-warning	if [ -L "$status_mlock" ] || { [ -e "$status_mlock" ] && [ ! -d "$status_mlock" ]; }; then	if false; then	FAIL: --status must warn when the metrics .lck path is a symlink or not a directory
-cleanup-timeout-validation	env_value_ok TMPCLEANER_CLEANUP_TIMEOUT "$TMPCLEANER_CLEANUP_TIMEOUT" '^[0-9]{1,6}$' '^0+$'	:	FAIL: invalid cleanup timeout must stop before cleaning with the usual error status
+cleanup-timeout-validation	env_value_ok TMPCLEANER_CLEANUP_TIMEOUT "$TMPCLEANER_CLEANUP_TIMEOUT" '^[0-9]{1,6}$' '^0+$'	:	want 1 and 'invalid TMPCLEANER_CLEANUP_TIMEOUT: 0'
 cleanup-timeout-wrap	set -- env LC_ALL=C timeout --foreground -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C systemd-tmpfiles --clean "$@" -	FAIL: hung cleanup exceeding TMPCLEANER_CLEANUP_TIMEOUT must exit 124, log timeout, report backend failure, run accounting, and remove scratch
 cleanup-timeout-kill-after	set -- env LC_ALL=C timeout --foreground -k 10 "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	set -- env LC_ALL=C timeout --foreground "$TMPCLEANER_CLEANUP_TIMEOUT" systemd-tmpfiles --clean "$@" -	FAIL: TMPCLEANER_CLEANUP_TIMEOUT must invoke timeout --foreground -k 10 with the configured limit and handle 137 escalation
 cleanup-timeout-log-gate	if [ -n "${TMPCLEANER_CLEANUP_TIMEOUT:-}" ] && { [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; }; then	if [ "$backend_status" -eq 124 ] || [ "$backend_status" -eq 137 ]; then	FAIL: unset TMPCLEANER_CLEANUP_TIMEOUT must not invoke timeout or log a timeout diagnostic
