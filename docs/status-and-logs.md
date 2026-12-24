@@ -826,6 +826,13 @@ run still reads its options and configuration, it stops with a diagnostic such a
 `tmpcleaner: cannot write a scratch file` and the same exit statuses, also before
 anything is cleaned.
 
+The scan for files in use needs the most room and time. It lists the open files
+of every thread, because a thread can have open files of its own. The cost of a
+process is its number of threads times its number of open files: about 1 second
+of processor time and 3 MB for every 100,000, so 9 seconds and 30 MB for a
+database with 200 threads and 5,000 open files. A scan that runs out of space
+stops the run, and nothing is removed.
+
 ## Timer interval
 
 Change the interval with `sudo systemctl edit tmpcleaner.timer`. Timer settings

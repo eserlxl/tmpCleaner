@@ -687,7 +687,8 @@ For the service, run `sudo systemctl edit tmpcleaner.service` and add:
 Environment=TMPCLEANER_MAX_SCAN_AGE=30
 ```
 
-Choose a limit above the usual scan and snapshot time. With
+Choose a limit above the usual scan and snapshot time, which [grows with the
+threads and open files](status-and-logs.md#scratch-directory) of the running processes. With
 `TMPCLEANER_METRICS` enabled, `tmpcleaner_scan_duration_seconds` publishes this
 exact interval on every real run (including `stale-snapshot` refusals), so you
 can observe normal scan latency and alert before it reaches
