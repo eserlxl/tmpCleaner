@@ -3412,6 +3412,9 @@ rc=0
 sh tmpcleaner --dry-run >&- 2> err || rc=$?
 [ "$rc" = 0 ] && grep -Fxq 'Would remove "/tmp/old"' err || {
 	echo "FAIL: --dry-run must work with a closed standard output (exit $rc)"; show; }
+rc=0
+sh tmpcleaner --print-rules >&- 2> err || rc=$?
+[ "$rc" = 1 ] || { echo "FAIL: --print-rules must fail with a closed standard output (exit $rc)"; show; }
 for file in cat tmp-age; do
 	ELSEWHERE=$base/full/$file run --status
 	grep -Fxq 'distribution cleaner: unknown (systemd-tmpfiles --cat-config failed)' out || {

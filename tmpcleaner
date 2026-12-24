@@ -11,6 +11,9 @@
 # enumerate matched /tmp directories). --status adds the backend, /tmp usage,
 # the distribution's /tmp age limit and the timer and service state to that check.
 set -eu
+# Standard output can be closed. dash would then lose the output of some command
+# substitutions. A write still fails, because this opens it for reading only.
+true 2> /dev/null 3>&1 || exec 1< /dev/null
 # +dev means development after that release, not the release itself.
 # tests/check-package.sh compares this with CHANGELOG.md.
 VERSION=1.4.0+dev
@@ -6839,7 +6842,6 @@ case "${1:-}" in
 			[ "${TMPCLEANER_TOP_GROUP:-}" != owner ] || owners_file=$scratch/owners
 			preview_snapshot "$arg" before "$scratch/before" "$scratch/sizes" "$scratch/before-roots" '' "$owners_file"
 			[ -z "$summary_only" ] || tmpfiles_log_target=console-prefixed
-			true 2>/dev/null 3>&1 || exec > /dev/null  # Standard output can be closed.
 			capture "$scratch/stderr" err parsed_tmpfiles --clean "$@" - < "$scratch/rules" 3>&1 || preview_not_written "$arg"
 			tmpfiles_log_target=console
 		fi

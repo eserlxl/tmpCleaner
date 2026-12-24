@@ -35,7 +35,8 @@ status-cat-config-status	parsed_tmpfiles --cat-config 2>/dev/null && [ "$capture
 status-age-write	if (fflush() != 0) exit 1  # A plain exit would hide a write error.	# A plain exit would hide a write error.	FAIL: --status must not take a scratch file that it cannot write for no age limit (tmp-age)
 dry-run-write	3>&1 || preview_not_written "$arg"	3>&1 || :	FAIL: a preview must stop when it cannot store its lines (--dry-run, exit 1)
 print-removable-write	3>&2 || preview_not_written "$arg"	3>&2 || :	FAIL: a preview must stop when it cannot store its lines (--print-removable0, exit 1)
-dry-run-closed-stdout	true 2>/dev/null 3>&1 || exec > /dev/null	:	FAIL: --dry-run must work with a closed standard output (exit 1)
+dry-run-closed-stdout	true 2> /dev/null 3>&1 || exec 1< /dev/null	:	FAIL: --dry-run must work with a closed standard output (exit 1)
+closed-stdout-readable	exec 1< /dev/null	exec 1> /dev/null	FAIL: --print-rules must fail with a closed standard output (exit 0)
 in-use-write	printf ""; if (fflush() != 0) exit 1	{}	FAIL: a run must refuse when a scratch file cannot be written (inuse, exit 0
 in-use-earlier-write	printf ""; if (fflush() != 0) exit 1	if (fflush() != 0) exit 1	FAIL: a run must refuse when a scratch file cannot be written (inuse before a socket, exit 0
 nested-mounts-write	if (fflush() != 0) exit 1  # The close() below would drop a write error.	# The close() below would drop a write error.	FAIL: a run must refuse when a scratch file cannot be written (nested-mounts, exit 0
