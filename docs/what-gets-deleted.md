@@ -34,6 +34,12 @@ entry in it stays, the directory stays too, and every removal inside it renews
 its status-change time, because systemd-tmpfiles restores its modification time.
 Such a directory goes about 12 hours after the last removal inside it.
 
+A run removes only one name of a hard-linked file, because that renews the
+status-change time of its other names. The next name goes about 12 hours later.
+Previews and `--check` judge the times before the run, so they announce all
+names. They also announce the directory of a file that an aged `r` or `R` rule
+removes, although that removal renews the directory and it stays for this run.
+
 12 hours is the shipped age. `TMPCLEANER_AGE` and the opt-in pressure mode
 change it; see [configuration.md](configuration.md).
 
@@ -193,12 +199,18 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   protection, so a kept path lasts at most that long. `tmpcleaner.conf` is not
   in a `tmpfiles.d` directory, so its rules apply only to tmpCleaner's runs.
   `/tmp` is not meant for long-term storage, so keep such data elsewhere.
+- Of the lines in `tmpfiles.d`, only `x` and `X` keep something from tmpCleaner.
+  The distribution's cleaner also leaves a path alone that has any other line
+  there, such as `d /tmp/app 0755 app app -`. tmpCleaner removes such a path when
+  it is old and idle, and nothing creates it again before the next boot. Add an
+  `x` line for it.
 
 ## How to keep something
 
 Add an `x` line to `/etc/tmpcleaner/tmpcleaner.conf`. It excludes matching paths
 and their contents while a parent cleanup rule walks the tree, whatever their
-age, and accepts shell globs:
+age, and accepts the shell globs `*`, `?` and `[...]`. Braces are not expanded, so
+write one line for each name:
 
 ```text
 x /tmp/my-long-job-*

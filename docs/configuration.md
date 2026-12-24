@@ -6,14 +6,19 @@ The exclusion list, merging new defaults after an upgrade, service environment v
 
 Anything that must survive even while no program uses it goes into the
 exclusion list in `/etc/tmpcleaner/tmpcleaner.conf` or a `*.conf` drop-in file
-in `/etc/tmpcleaner/tmpcleaner.conf.d` (format: `man tmpfiles.d`);
-the age is set there too (`x` and `X` rules for paths under `/tmp` from the
-distribution's `tmpfiles.d` files are appended automatically via
-`systemd-tmpfiles --cat-config`, except a bare `/tmp`):
+in `/etc/tmpcleaner/tmpcleaner.conf.d` (format: `man tmpfiles.d`):
 
 ```text
 x /tmp/my-long-job-*
 ```
+
+`x` and `X` rules for paths under `/tmp` from the distribution's `tmpfiles.d`
+files are appended automatically via `systemd-tmpfiles --cat-config`, except a
+bare `/tmp`.
+
+The age is on the `d /tmp` line of the main file. Change it there or with
+[`TMPCLEANER_AGE`](#override-the-age): the first line for a path wins and
+the main file is read first, so a `d /tmp` line in a drop-in changes nothing.
 
 Regular files matching `/etc/tmpcleaner/tmpcleaner.conf.d/*.conf` (or
 `$TMPCLEANER_CONF_D/*.conf` when `TMPCLEANER_CONF_D` is non-empty, else

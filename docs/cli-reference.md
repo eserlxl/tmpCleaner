@@ -330,7 +330,9 @@ rules but selects no cleanup rule, so it warns too.
 Configured and imported `x` and `X` exclusions apply whatever the prefix: an
 exclusion outside every prefix still keeps the paths it matches, so a run with
 `--prefix` never removes, previews or exports an entry that the same
-configuration keeps without it. Such an exclusion only keeps paths: an aged
+configuration keeps without it. There is one exception: when the prefix leaves
+out the directory rule above an `X` rule with an age of its own, that age
+counts, and it can be shorter. Such an exclusion only keeps paths: an aged
 `x` or `X` outside every prefix starts no cleanup walk of its own.
 
 `--exclude-prefix=PATH` keeps PATH and everything below it, in addition to the
