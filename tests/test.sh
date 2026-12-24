@@ -7498,7 +7498,7 @@ printf '1 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$blocked" > "$cfg/check-denied.moun
 # Some shells print this line of their own when a child dies from a signal.
 shell_signal_line='^(Segmentation fault|Killed)( \(core dumped\))?$'
 for mode in --check --check0; do
-	for check_case in exact ancestor descendant alias unsafe unexplained unrelated max-depth \
+	for check_case in exact ancestor descendant alias unsafe unexplained unrelated max-depth max-depth-cut \
 		mounted mount-parent mount-sibling missing mount-unrelated \
 		noncanon-dotdot noncanon-dot noncanon-slash noncanon-trailing \
 		prefixed-info prefixed-unsafe restore-time empty-fail empty-73 \
@@ -7529,6 +7529,12 @@ Detected unsafe path transition during canonicalization of $target."
 			max-depth)
 				target=$readable/fresh
 				diagnostic="$diagnostic${nl}Reached max depth on \"$readable/d/d\"."
+				expected_status=1
+				;;
+			max-depth-cut)
+				# The backend cuts a message after 2047 bytes.
+				target=$readable/fresh
+				diagnostic="$diagnostic$nl$(printf 'Reached max depth on "%s/%02047d' "$readable" 0 | cut -c1-2047)"
 				expected_status=1
 				;;
 			mounted) mount_info=$cfg/check-denied.mounts; target=$blocked/file; expected_status=1 ;;

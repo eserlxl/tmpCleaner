@@ -5552,8 +5552,9 @@ unrelated_check_denials() {
 				if (priority[1] % 8 == 6) next
 				$0 = substr($0, RLENGTH + 1)
 			} else if (is_preview_info($0)) next
-			# A cleanup stops at the same depth, so this changes no verdict.
-			if ($0 ~ /^Reached max depth on "\/tmp\/.*"\.$/) next
+			# A cleanup stops at the same depth, so this changes no verdict. The backend cuts
+			# a long line, so only its beginning counts.
+			if ($0 ~ /^Reached max depth on "\/tmp\//) next
 			if (match($0, /^Opening directory "(\/tmp\/.+)" failed, ignoring: Permission denied$/, m) ||
 				match($0, /^Failed to open directory "(\/tmp\/.+)": Permission denied$/, m) ||
 				match($0, /^Failed to open directory (\/tmp\/.+): Permission denied$/, m)) {

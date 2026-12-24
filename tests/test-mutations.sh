@@ -767,7 +767,8 @@ config-before-check	if [ "$previewing" = 0 ] && ! config_before=$(config_checksu
 config-before-preview-skip	if [ "$previewing" = 0 ] && ! config_before=$(config_checksum); then	if ! config_before=$(config_checksum); then	FAIL: read-only mode must ignore cksum failures during preparation
 check-denials-nested-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "contains-mount") next	FAIL: --check must judge only paths unaffected by a partial preview (mounted)
 check-denials-contains-mount-skip	if (entries == "nested" || entries == "contains-mount") next	if (entries == "nested") next	FAIL: --check must judge only paths unaffected by a partial preview (mount-parent)
-check-denials-max-depth	if ($0 ~ /^Reached max depth on "\/tmp\/.*"\.$/) next	if (0) next	FAIL: --check must judge only paths unaffected by a partial preview (max-depth)
+check-denials-max-depth	if ($0 ~ /^Reached max depth on "\/tmp\//) next	if (0) next	FAIL: --check must judge only paths unaffected by a partial preview (max-depth)
+check-denials-max-depth-cut	if ($0 ~ /^Reached max depth on "\/tmp\//) next	if ($0 ~ /^Reached max depth on "\/tmp\/.*"\.$/) next	FAIL: --check must judge only paths unaffected by a partial preview (max-depth-cut)
 check-refusal-info-lines	reason=$(preview_diagnostics "$scratch/preview") || reason=$preview	reason=$preview	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-unsafe)
 check-denials-sev6-filter	if (priority[1] % 8 == 6) next	if (priority[1] == 6) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-info)
 check-denials-sev6-warn-skip	if (priority[1] % 8 == 6) next	if (priority[1] % 8 > 3) next	FAIL: --check must judge only paths unaffected by a partial preview (prefixed-unsafe)
