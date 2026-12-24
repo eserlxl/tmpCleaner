@@ -198,7 +198,7 @@ expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-co
 expect 1 'invalid TMPCLEANER_METRICS (expected absolute *.prom path)' --check-config TMPCLEANER_CONF="$here/tmpcleaner.conf" TMPCLEANER_METRICS="$home/metrics.txt"
 # Export mode accepts staged inputs but requires a pending copy before probing.
 printf 'x /tmp/keep\n' > "$home/live.conf"
-printf 'TMPCLEANER_CONF=%s/live.conf\n' "$home" > "$home/export.env"
+printf 'TMPCLEANER_CONF="%s/live.conf"\n' "$home" > "$home/export.env"
 extra_arg="--env-file=$home/export.env"
 expect 1 "no pending default copy: $home/live.conf.pacnew" --print-missing-exclusions=pacnew
 extra_arg="--drop-in=50-missing.conf=$home/missing.conf"

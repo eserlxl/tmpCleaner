@@ -934,6 +934,13 @@ status-no-ptrace-test	*' cap_sys_ptrace '*) ;;	'') ;;	FAIL: --status --require-r
 early-write-message	tmpcleaner: cannot write a scratch file	tmpcleaner:	FAIL: --check must exit 2 with empty stdout when early scratch write fails (full-scratch-paths)
 check-verdict-removed-write	printf 'would be removed: %s\n' "$shown" || check_error 'cannot write the verdict'	printf 'would be removed: %s\n' "$shown" || exit 2	FAIL: --check must exit 2 when it cannot publish the verdict for
 check-verdict-kept-write	printf 'kept: %s\n' "$shown" || check_error 'cannot write the verdict'	printf 'kept: %s\n' "$shown" || exit 2	FAIL: --check must exit 2 when it cannot publish the verdict for
+in-use-list-write	cat "$scratch/export-sorted"	cat "$scratch/export-sorted" || :	FAIL: --print-in-use0 must exit 1 when it cannot write its list
+markers-list-write	cat "$scratch/markers-sorted"	cat "$scratch/markers-sorted" || :	FAIL: --print-markers0 must exit 1 when it cannot write its list
+expired-markers-list-write	cat "$scratch/expired-markers-sorted"	cat "$scratch/expired-markers-sorted" || :	FAIL: --print-expired-markers0 must exit 1 when it cannot write its list
+holders-list-write	cat "$scratch/holders-sorted"	cat "$scratch/holders-sorted" || :	FAIL: --print-holders0 must exit 1 when it cannot write its list
+rules-list-write	cat "$scratch/rules"	cat "$scratch/rules" || :	FAIL: --print-rules must exit 1 when it cannot write its list
+removable-list-write	cat "$scratch/removable"	cat "$scratch/removable" || :	FAIL: --print-removable0 must exit 1 when it cannot write its list
+reasons-list-write	cat "$scratch/reasons" || exit 2	cat "$scratch/reasons" || :	FAIL: --check0 --with-reasons must exit 2 when it cannot write its list
 status-record-write	"$scratch/status-records" || scratch_write_failed	"$scratch/status-records" || exit 1	FAIL: --status --json must exit 1 and name the failed scratch write when its records cannot be stored
 status-report-write	cannot write the --status report	cannot write	FAIL: --status must exit 1 and name the failed report write when stdout is full
 finish-unwritable-stderr	[ "$exit_status" -ne 1 ] || exit_status=$errstatus	:	FAIL: --check must exit 2 when stderr cannot take its diagnostic (no-conf)

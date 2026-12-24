@@ -5,7 +5,7 @@
 # keeps the rest as configured. Fixtures for unrelated features select directory
 # timestamps explicitly so they can also run without private mount privileges.
 set -eu
-unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY
+unset TMPCLEANER_CONF TMPCLEANER_CONF_D TMPCLEANER_AGE TMPCLEANER_MARKER_AGE TMPCLEANER_MARKER_DEPTH TMPCLEANER_PROTECT_TMPDIR TMPCLEANER_REQUIRE_COMPLETE_SCAN TMPCLEANER_PREVIEW TMPCLEANER_MAX_SCAN_AGE TMPCLEANER_CLEANUP_TIMEOUT TMPCLEANER_FULL_PERCENT TMPCLEANER_FULL_AGE TMPCLEANER_LIST TMPCLEANER_TOP TMPCLEANER_TOP_DEPTH TMPCLEANER_TOP_GROUP TMPCLEANER_SUMMARY TMPCLEANER_METRICS TMPCLEANER_INSTALL_ROOT JOURNAL_STREAM RUNTIME_DIRECTORY QUOTING_STYLE
 here=$(cd "$(dirname "$0")/.." && pwd -P)
 # As PID 1 the suite and its children are all that a scan can see, so each run would warn.
 if [ "$$" -eq 1 ]; then
@@ -24,6 +24,7 @@ if ! cat /proc/1/status > /dev/null 2>&1 || LC_ALL=C gawk '
 	echo 'FAIL: the suite needs a /proc that shows every process (hidepid= hides them from this user)'
 	exit 1
 fi
+[ "$(id -u)" -ne 0 ] || echo 'SKIP: checks of files and directories that the caller may not read (root can read them all)'
 dir=
 cfg=
 dir2=
@@ -3214,7 +3215,8 @@ mount -t tmpfs -o size=8m,mode=1777 tmpfs /tmp && mount -t tmpfs tmpfs /run &&
 	mount -t tmpfs -o "size=$page,mode=755" tmpfs full &&
 	mount -t tmpfs -o "size=$page,mode=755" tmpfs page || exit 97
 mv find bin/find
-cat > bin/mktemp <<MKTEMP
+# The here-document comes first so that command -v mktemp cannot find the new file.
+cat <<MKTEMP > bin/mktemp
 #!/bin/sh
 d=\$("$(command -v mktemp)" "\$@") || exit 1
 [ -z "\${ELSEWHERE:-}" ] || ln -s "\$ELSEWHERE" "\$d/\${ELSEWHERE##*/}" || exit 1
@@ -3517,7 +3519,7 @@ SHIM
 	rm -rf "$cfg/ro-mktemp-bin"
 fi
 chmod 0700 "$noscratch_ro_probe"
-rmdir "$noscratch_ro_probe"
+rm -rf "$noscratch_ro_probe"
 rm -rf "$noscratch" "$cfg/noscratch.conf" "$cfg/noscratch.out" "$cfg/noscratch.err" "$cfg/partial"
 # The test config ends without a newline, so its last rule must still parse.
 age_rules=$(TMPCLEANER_AGE=8h TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --print-rules) || {
@@ -9213,6 +9215,41 @@ if [ "$status" -ne 2 ]; then
 	echo 'FAIL: --check0 must exit 2 when it cannot publish an all-removable batch'
 	fail=1
 fi
+# A list that could not be written in full must not look complete to the script that reads it.
+# shellcheck disable=SC2217 # sleep holds the file open
+sleep infinity < "$dir/old.txt" & full_pid=$!
+pids="$pids $full_pid"
+mkdir "$dir/full-marked" "$dir/full-expired"
+touch "$dir/full-marked/.tmpcleaner-keep"
+touch -d '3 days ago' "$dir/full-expired/.tmpcleaner-keep"
+full_ready() { [ "/proc/$full_pid/fd/0" -ef "$dir/old.txt" ]; }
+wait_until 'timed out waiting for the holder of the full output checks' full_ready
+for mode in --print-in-use0 --print-markers0 --print-expired-markers0 --print-holders0 --print-rules \
+	--print-removable0 '--check0 --with-reasons'; do
+	want=1
+	[ "$mode" != '--check0 --with-reasons' ] || want=2
+	for out in "$cfg/full.out" /dev/full; do
+		status=0
+		# shellcheck disable=SC2086 # one mode is two words
+		printf '%s\0' "$dir/old.txt" |
+			TMPCLEANER_MARKER_AGE=1d TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" $mode \
+			> "$out" 2> "$cfg/full.err" || status=$?
+		if [ "$out" != /dev/full ]; then
+			# An empty list exits 0 on /dev/full too and would prove nothing.
+			if [ "$status" -ge "$want" ] || [ ! -s "$out" ]; then
+				echo "FAIL: $mode must print a list for the full output check (exit $status)"
+				fail=1
+			fi
+		elif [ "$status" -ne "$want" ]; then
+			echo "FAIL: $mode must exit $want when it cannot write its list (exit $status)"
+			fail=1
+		fi
+	done
+done
+kill "$full_pid"
+wait "$full_pid" 2>/dev/null || :
+forget_pid "$full_pid"
+rm -rf "$dir/full-marked" "$dir/full-expired" "$cfg/full.out" "$cfg/full.err"
 status=0
 printf '%s\0' "$dir/old.txt" "$dir/new.txt" |
 	AWK_SHIM_FULL_VERDICTS=1 TMPCLEANER_CONF=$conf sh "$here/tmpcleaner" --check0 \

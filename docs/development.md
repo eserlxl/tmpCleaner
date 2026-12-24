@@ -33,6 +33,7 @@ Each line names the skipped check and the reason.
 
 A `SKIP` line can also come from the host itself:
 
+- The suite runs as root, who can read files and directories that the checks make unreadable.
 - `/tmp` does not permit execution.
 - A tmpfs cannot be mounted over `/tmp` in a user namespace.
 - The kernel does not report `scm_fds` in `fdinfo`.
