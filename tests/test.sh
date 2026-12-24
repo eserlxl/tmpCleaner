@@ -23432,14 +23432,185 @@ done
 ! grep -E 'loop|/sys' err || { echo "FAIL: a system without loop devices must print nothing about them ($layout)"; bad=1; }
 exit "$bad"
 MOUNT_SOURCES
+cat > "$cfg/other-devices.sh" <<'OTHER_DEVICES'
+# Entries of /tmp can report another device number than /tmp itself: the files of an
+# overlay, and a Btrfs subvolume. The overlay and the tmpfs must give equal results,
+# also when the root directory is on the overlay and no mount table shows it.
+layout=$1
+export PATH=/work/bin:$2 TMPDIR=/work TMPCLEANER_CONF=/work/conf TMPCLEANER_REQUIRE_COMPLETE_SCAN=1 FIND_SHIM_TEST_PID=$$
+cd /work
+printf 'd /tmp - - - mM:12h\n' > conf
+bad=0 holders=''
+trap 'kill $holders 2>/dev/null' EXIT
+# Run the program and compare its output with the file want.
+run() {
+	message=$1
+	shift
+	rc=0
+	timeout 60 sh tmpcleaner "$@" > out 2> err || rc=$?
+	[ "$rc" != 0 ] || ! cmp -s want out || [ -s err ] || return 0
+	echo "FAIL: $message ($layout, exit $rc)"
+	tr '\0' '\n' < out | cat - err | sed 's/^/  /'
+	bad=1
+}
+cleanup() {
+	rc=0
+	timeout 60 sh tmpcleaner > out 2> err || rc=$?
+	[ "$rc" = 0 ] || { echo "FAIL: cleanup must succeed ($layout, exit $rc)"; sed 's/^/  /' err; bad=1; }
+}
+if [ "$layout" = subvolume ]; then
+	# A stand-in for Btrfs: find reports another device for the subvolume and does not
+	# enter it with -xdev. No mount table shows it, so systemd-tmpfiles cleans it.
+	mv bin/find bin/proc-find
+	cat > bin/find <<'FIND'
+#!/bin/sh
+sub=/tmp/dir/sub
+if [ "$1" = /tmp ]; then
+	for last do :; done
+	if [ "$last" = '%D:%i %y %p\0' ]; then
+		shift 2
+		set -- /tmp /proc/self -nowarn -path "$sub" -prune -printf "$(($(stat -c %d /tmp) + 1)):%i %y %p\0" -o "$@"
+	else
+		for arg do
+			shift
+			set -- "$@" "$arg"
+			[ "$arg" != -xdev ] || set -- "$@" -nowarn '(' ! -path "$sub" -o -prune ')'
+		done
+	fi
+fi
+exec /work/bin/proc-find "$@"
+FIND
+	chmod +x bin/find
+	mount -t tmpfs tmpfs /tmp || exit 1
+	mkdir -p /tmp/dir/sub/marked
+	touch /tmp/dir/old /tmp/dir/sub/old /tmp/dir/sub/marked/old /tmp/dir/sub/marked/.tmpcleaner-keep
+	find /tmp -mindepth 1 -exec touch -d '2 days ago' {} +
+	# No process uses /tmp here, so the scan has nothing else to look for.
+	printf '%s\0' /tmp/dir/sub > want
+	run '--print-in-use0 must list a subvolume below /tmp and nothing else' --print-in-use0
+	printf '%s\0' /tmp/dir/sub /tmp/dir/sub/old /tmp/dir/old > paths
+	printf 'kept\0/tmp/dir/sub\0in-use\0kept\0/tmp/dir/sub/old\0inside-in-use\0removed\0/tmp/dir/old\0\0' > want
+	timeout 60 sh tmpcleaner --check0 --with-reasons < paths > out 2> err
+	cmp -s want out || { echo 'FAIL: --check0 must keep a subvolume with its contents'; bad=1; }
+	cleanup
+	for path in /tmp/dir/sub/old /tmp/dir/sub/marked/old; do
+		[ -e "$path" ] || { echo "FAIL: cleanup must keep a subvolume below /tmp whole ($path)"; bad=1; }
+	done
+	[ ! -e /tmp/dir/old ] || { echo 'FAIL: cleanup must remove a file beside a subvolume'; bad=1; }
+	exit "$bad"
+fi
+mkdir other && mount -t tmpfs tmpfs other || exit 1
+if [ "$layout" != chroot ]; then
+	mkdir low top && mount -t tmpfs tmpfs low && mount -t tmpfs tmpfs top && mkdir top/up top/work || exit 1
+	# Touching these in the overlay would copy them to the upper layer.
+	touch -d '2 days ago' low/low-held low/low-idle
+	if [ "$layout" = tmpfs ]; then
+		mount -t tmpfs tmpfs /tmp && cp -p low/* /tmp || exit 1
+	elif ! mount -t overlay overlay -o userxattr,xino=off,lowerdir=/work/low,upperdir=/work/top/up,workdir=/work/top/work /tmp 2>/dev/null; then
+		echo 'SKIP: files in use with /tmp as an overlay (an overlay mount in a user namespace is refused)'
+		exit 0
+	fi
+fi
+mkdir /tmp/cwd
+for name in cwd/old held idle mapped shared twin; do echo x > "/tmp/$name"; done
+cp /usr/bin/sleep /tmp/prog
+if [ "$layout" != tmpfs ] && [ "$(stat -c %d /tmp /tmp/held /tmp/low-held | sort -u | grep -c .)" != 3 ]; then
+	echo "SKIP: files in use with /tmp as an overlay ($layout: its layers have no device numbers of their own)"
+	exit 0
+fi
+# An overlay counts its directories apart, so one can have the inode number of a file.
+tries=0
+while mkdir /tmp/dir && [ "$layout" != tmpfs ] && [ "$(stat -c %i /tmp/dir)" != "$(stat -c %i /tmp/mapped)" ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 200 ] || { echo "SKIP: a directory with the inode number of a mapped file ($layout: none in $tries)"; break; }
+	rmdir /tmp/dir
+done
+echo x > /tmp/dir/old
+# A file on another filesystem with the inode number of an idle one in /tmp.
+twin=other/0
+while : > "$twin" && [ "$(stat -c %i "$twin")" != "$(stat -c %i /tmp/twin)" ]; do
+	twin=other/$((${twin#*/} + 1))
+	[ "$twin" != other/1000 ] || { echo 'FAIL: cannot make a file with the inode number of /tmp/twin'; exit 1; }
+done
+sleep infinity < /tmp/held 3< /tmp/low-held 4< /tmp/shared 5< "$twin" & held=$!
+/tmp/prog infinity & prog=$!
+(cd /tmp/cwd && exec sleep infinity) & cwd=$!
+holders="$held $prog $cwd"
+server=''
+if command -v python3 >/dev/null; then
+	# systemd-tmpfiles keeps only the sockets of its own network namespace. The socket
+	# table shows the abstract name like a relative one, which can mean /tmp/named.
+	unshare -n python3 -c '
+import mmap, os, signal, socket
+regions = []
+for name in ("/tmp/mapped", "/tmp/shared"):
+    with open(name, "rb") as source:
+        regions.append(mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ))
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+device = os.stat("/tmp").st_dev
+shown = " %02x:%02x " % (os.major(device), os.minor(device))
+with open("/proc/self/maps") as maps:
+    if not any(shown in line and line.endswith(" /tmp/mapped\n") for line in maps):
+        open("/work/layer-in-maps", "w").close()
+bound = {}
+for name in ("/tmp/socket", "\0dir/named", "/tmp/named", "/tmp/stale"):
+    bound[name] = socket.socket(socket.AF_UNIX)
+    bound[name].bind(name)
+    bound[name].listen()
+bound["/tmp/named"].close()
+bound["/tmp/stale"].close()
+open("/work/ready", "w").close()
+signal.pause()' & server=$!
+	holders="$holders $server"
+else
+	echo "SKIP: mapped files and sockets with /tmp as a $layout (python3 is unavailable)"
+	: > ready
+fi
+tries=0
+until [ -e ready ] && [ "/proc/$held/fd/5" -ef "$twin" ] && [ "/proc/$prog/exe" -ef /tmp/prog ] && [ "/proc/$cwd/cwd" -ef /tmp/cwd ]; do
+	tries=$((tries + 1))
+	[ "$tries" -lt 1000 ] || { echo "FAIL: timed out waiting for the holders of files ($layout)"; exit 1; }
+	sleep 0.01
+done
+# The guide names this limit: such a kernel gives no way to find a file that is only mapped.
+mapped=$server
+if [ -e layer-in-maps ]; then
+	echo "SKIP: files that are only mapped with /tmp as an overlay ($layout: /proc/PID/maps names the device of a layer)"
+	mapped=''
+fi
+find /tmp -mindepth 1 ! -name 'low-*' -exec touch -d '2 days ago' {} +
+printf '%s\0' /tmp/cwd /tmp/held /tmp/low-held ${mapped:+/tmp/mapped} ${server:+/tmp/named} /tmp/prog /tmp/shared ${server:+/tmp/socket} > want
+run '--print-in-use0 must list the files in use and nothing else' --print-in-use0
+printf '%s\0' /tmp/cwd "$cwd" /tmp/held "$held" /tmp/low-held "$held" ${mapped:+/tmp/mapped "$server"} \
+	/tmp/prog "$prog" /tmp/shared "${mapped:+$server }$held" ${server:+/tmp/socket "$server"} > want
+run '--print-holders0 must name each holder of a file once' --print-holders0
+cleanup
+for path in /tmp/cwd/old /tmp/held /tmp/low-held /tmp/prog /tmp/shared ${mapped:+/tmp/mapped} ${server:+/tmp/named /tmp/socket}; do
+	[ -e "$path" ] || { echo "FAIL: cleanup must keep a file in use ($layout: $path)"; bad=1; }
+done
+for path in /tmp/idle /tmp/low-idle /tmp/twin /tmp/stale /tmp/dir/old; do
+	[ ! -e "$path" ] || { echo "FAIL: cleanup must remove a file that nothing uses ($layout: $path)"; bad=1; }
+done
+exit "$bad"
+OTHER_DEVICES
 mkdir "$cfg/mount-sources"
-for layout in mount directory; do
+for layout in mount directory overlay chroot tmpfs subvolume; do
+	cases=$cfg/other-devices.sh
+	case "$layout" in mount|directory) cases=$cfg/mount-sources.sh ;; esac
 	status=0
 	unshare -rm true 2>/dev/null || status=77
 	# shellcheck disable=SC2016 # arguments are expanded by the inner sh
 	[ "$status" = 77 ] || unshare -rm sh -c '
 		root=$1 layout=$2 path=$6
-		mount -t tmpfs tmpfs "$root" 2>/dev/null && mkdir "$root/tmp" "$root/work" "$root/work/bin" || exit 77
+		mount -t tmpfs tmpfs "$root" 2>/dev/null || exit 77
+		if [ "$layout" = chroot ]; then
+			mkdir "$root/low" "$root/top" "$root/all" && mount -t tmpfs tmpfs "$root/low" && mount -t tmpfs tmpfs "$root/top" &&
+				mkdir -p "$root/low/root/tmp" "$root/top/up" "$root/top/work" &&
+				touch -d "2 days ago" "$root/low/root/tmp/low-held" "$root/low/root/tmp/low-idle" || exit 1
+			mount -t overlay overlay -o "userxattr,xino=off,lowerdir=$root/low,upperdir=$root/top/up,workdir=$root/top/work" "$root/all" 2>/dev/null || exit 77
+			root=$root/all/root
+		fi
+		mkdir -p "$root/tmp" "$root/work/bin" || exit 77
 		for name in bin sbin lib lib64 usr etc dev proc; do
 			if [ -L "/$name" ]; then
 				cp -P "/$name" "$root" || exit 77
@@ -23450,16 +23621,19 @@ for layout in mount directory; do
 		[ "$layout" != mount ] || mount -t tmpfs tmpfs "$root/tmp" || exit 77
 		cp "$3" "$root/work/bin/find" && cp "$4" "$root/work/cases" && cp "$5" "$root/work/tmpcleaner" || exit 1
 		# A chroot would lengthen the root links of processes in other namespaces.
-		cd "$root" && mkdir old && pivot_root . old && umount -l /old && rmdir /old || exit 77
-		exec /bin/sh /work/cases "$layout" "$path"
-	' sh "$cfg/mount-sources" "$layout" "$cfg/proc-find" "$cfg/mount-sources.sh" "$here/tmpcleaner" "$(shimless_path)" < /dev/null || status=$?
+		if [ "$layout" != chroot ]; then
+			cd "$root" && mkdir old && pivot_root . old && umount -l /old && rmdir /old || exit 77
+			root=/
+		fi
+		exec chroot "$root" /bin/sh /work/cases "$layout" "$path"
+	' sh "$cfg/mount-sources" "$layout" "$cfg/proc-find" "$cases" "$here/tmpcleaner" "$(shimless_path)" < /dev/null || status=$?
 	case "$status" in
 		0) ;;
-		77) echo "SKIP: mount sources with /tmp as a $layout (unshare -rm with a private root is not permitted or unavailable)" ;;
+		77) echo "SKIP: files in use and mounts with /tmp as a $layout (unshare -rm with a private root is not permitted or unavailable)" ;;
 		*) echo "FAIL: mount source fixture ($layout, exit $status)"; fail=1 ;;
 	esac
 done
-rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh"
+rm -rf "$cfg/mount-sources" "$cfg/mount-sources.sh" "$cfg/other-devices.sh"
 
 # A regular .tmpcleaner-keep file one or two levels below /tmp keeps its
 # directory until the marker is deleted, while a symlinked marker does not.

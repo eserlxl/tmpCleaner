@@ -9,8 +9,8 @@ tab=$(printf '\t')
 
 cases() {
 	cat <<'EOF'
-in-use-open-file	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "fd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker fd must report the process PID once (live leader)
-in-use-cwd	if (id[1] == tmpdev) want(id[2], pid)	if (id[1] == tmpdev && (parts[6] != "cwd" || parts[5] == pid)) want(id[2], pid)	FAIL: worker cwd must report the process PID once (live leader)
+in-use-open-file	if (id[1] == tmpdev || overlay) want(id[1] ":" id[2], pid)	if ((id[1] == tmpdev || overlay) && (parts[6] != "fd" || parts[5] == pid)) want(id[1] ":" id[2], pid)	FAIL: worker fd must report the process PID once (live leader)
+in-use-cwd	if (id[1] == tmpdev || overlay) want(id[1] ":" id[2], pid)	if ((id[1] == tmpdev || overlay) && (parts[6] != "cwd" || parts[5] == pid)) want(id[1] ":" id[2], pid)	FAIL: worker cwd must report the process PID once (live leader)
 marker-protection	-type f \( "$@" -printf '%h\0' -o	-type f \( "$@" -printf '' -o	FAIL: the find shim must walk the fixture tree by default and the host /tmp only on request (default)
 x-rule-import	import_keep_action($0) {	0 {	FAIL: --print-rules should import /tmp X rules from --cat-config
 strict-scan-refusal	(status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	(0 && status == 1 && ENVIRON["TMPCLEANER_REQUIRE_COMPLETE_SCAN"] == "1")) exit 1	FAIL: strict partial-walk cleanup must remove nothing and never invoke cleanup
@@ -26,7 +26,18 @@ walk-cut-raw-name	the last one near " masked(path))	the last one near " path)	FA
 marker-walk-cut-not-repeated	[ "$walk_status" -eq 1 ] && [ ! -s "$scratch/marker-walk-end" ] || break	break	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 1 moves: exit 1)
 marker-walk-cut-never-refused	[ -s "$scratch/marker-walk-end" ] && [ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	[ "${TMPCLEANER_REQUIRE_COMPLETE_SCAN:-}" != 1 ] ||	FAIL: a walk that a moved directory cut short must be repeated or stop the run (marker, 9 moves: exit 0)
 in-use-device	key = substr(line, 1, n - 1)	key = tmpdev substr(line, index(line, ":"), n - index(line, ":"))	FAIL: a matching inode on another device must not acquire the held path or PID
-in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)	if (fields[4] == devhex) want(fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
+in-use-maps-device	if (fields[4] == devhex || fields[4] == sbhex) want((overlay ? "" : tmpdev) ":" fields[5], pid)	if (fields[4] == devhex) want((overlay ? "" : tmpdev) ":" fields[5], pid)	FAIL: --print-rules must protect mappings on the /tmp superblock device and no other device
+overlay-descriptor-device	if (id[1] == tmpdev || overlay) want(	if (id[1] == tmpdev) want(	FAIL: cleanup must keep a file in use (overlay: /tmp/low-held)
+overlay-descriptor-inode	|| overlay) want(id[1] ":" id[2], pid)	|| overlay) want((overlay ? "" : tmpdev) ":" id[2], pid)	FAIL: cleanup must remove a file that nothing uses (overlay: /tmp/twin)
+overlay-maps	want((overlay ? "" : tmpdev) ":" fields[5], pid)	want(tmpdev ":" fields[5], pid)	FAIL: cleanup must keep a file in use (overlay: /tmp/mapped)
+overlay-maps-walk	|| layered in wanted ||	||	FAIL: cleanup must keep a file in use (overlay: /tmp/mapped)
+overlay-maps-holders	(who = file_holders[layered] " " file_holders[key])	(who = " " file_holders[key])	--print-holders0 must name each holder of a file once
+overlay-maps-directory	overlay && kind != "d" ? substr(key	overlay ? substr(key	FAIL: cleanup must remove a file that nothing uses (overlay: /tmp/dir/old)
+overlay-without-mount-line	overlay=$(stat -f -c %T /tmp) || return 1	overlay=$(! grep -q ' - overlay ' /proc/self/mountinfo || echo overlayfs)	FAIL: cleanup must keep a file in use (chroot: /tmp/held)
+overlay-socket-path	if ((id[1] == tmpdev || overlay) && id[3] == type) {	if (id[1] == tmpdev && id[3] == type) {	FAIL: cleanup must keep a file in use (overlay: /tmp/socket)
+overlay-socket-fallback	else if (kind == "s") {	else if (kind == "s" && index(key, tmpdev ":") == 1) {	FAIL: cleanup must keep a file in use (overlay: /tmp/named)
+subvolume-kept	(kind == "d" && index(key, tmpdev ":") != 1)	0	FAIL: cleanup must keep a subvolume below /tmp whole (/tmp/dir/sub/old)
+subvolume-without-use	cmd = walk_tmp("-printf	n = 0; for (key in wanted) n++; for (key in mounted) n++; if (!n) exit; cmd = walk_tmp("-printf	FAIL: cleanup must keep a subvolume below /tmp whole (/tmp/dir/sub/old)
 mount-source-filesystem	if (fields[3] == sbdev && fields[4] !~	if (fields[4] !~	FAIL: cleanup must remove a file that no mount uses (mount: /tmp/foreign/old)
 mount-source-below-tmp	if (index(path, root "/") == 1 && length(path) > 	if (length(path) > 	FAIL: cleanup must remove a file that no mount uses (directory: /tmp/dir2/old)
 mount-point	"/" substr(parts[5], skip[parts[2]] + 1)	""	FAIL: a mount of another namespace must outlive cleanup (mount: /tmp/points/a name\dir/data)
@@ -43,8 +54,7 @@ mount-image-line-precheck	 && !index(line, " /tmp/")	 && 1	FAIL: cleanup must ke
 mount-source-plain-tmp	$4 == "/" ? "" : $4, $5 == "/" ? "/tmp" : ""	$4 == "/" ? "" : $4, ""	FAIL: cleanup must keep the source of a mount below /tmp (directory: /tmp/dir/old)
 mount-source-octal	while (match(path, /\\[0-7]{3}/)) {	while (0 && match(path, /\\[0-7]{3}/)) {	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/odd name\dir/old)
 mount-source-empty-table	if (read_error(got)) mounts_error[task] = view	if (read_error(got) || !readable) mounts_error[task] = view	FAIL: strict cleanup must accept an empty mount table and count three sources of mounts (mount, exit 1)
-mount-source-early-exit	!length(ambiguous_basename) && !length(mounted)) exit	!length(ambiguous_basename)) exit	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/dir/old)
-mount-source-emit	if (key in wanted || path in mounted) emit(path, key)	if (key in wanted) emit(path, key)	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/dir/old)
+mount-source-emit	layered in wanted || path in mounted ||	layered in wanted ||	FAIL: cleanup must keep the source of a mount below /tmp (mount: /tmp/dir/old)
 mount-source-second-table	if (!have_mounts[view]) have_mounts[view] = mount_sources(task, view)	if (!(view in have_mounts)) have_mounts[view] = mount_sources(task, view)	FAIL: only a view without any readable mount table is partial (fallback, complete=1, exit 1)
 mount-source-unreadable-table	if (!have_mounts[mounts_error[task]]) unreadable[task] = 1	if (0 && !have_mounts[mounts_error[task]]) unreadable[task] = 1	FAIL: strict cleanup without a readable mount table must remove nothing
 mount-source-unknown-namespace	view = (namespace[task] != "" ? namespace[task] : pid) SUBSEP $0	view = namespace[task] SUBSEP $0	FAIL: cleanup must keep the sources from each readable mount table (unknown-namespace: 999999401)
@@ -114,7 +124,7 @@ held-name-glob-escape	if (path ~ /[[*?]/) gsub(	if (0) gsub(	FAIL: environment p
 x-glob-owner-refusal	refuse("cannot narrow X glob across a directory age rule")	0	FAIL: first-wins aged strict-ancestor duplicate d must still refuse narrowing X glob
 check-cleanup-rule-deepest	|| length(root) <= length(cleanup_root)) return	|| (cleanup_root != "" && length(root) >= length(cleanup_root))) return	FAIL: --check --with-sources must name the cleanup rule and source behind a fallback verdict (an unaged X and the d rule it inherits from)
 top-group-unknown-owner	key = (path in owners) ? "o" owners[path] : "u"	key = (path in owners) ? "o" owners[path] : "o"	FAIL: TMPCLEANER_TOP_GROUP=owner should group a preview path missing from the owner snapshot with an unknown owner
-socket-path-match	if (id[1] == tmpdev && id[3] == type) {	if (id[1] == tmpdev && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
+socket-path-match	if ((id[1] == tmpdev || overlay) && id[3] == type) {	if ((id[1] == tmpdev || overlay) && id[3] == type && type != "socket") {	FAIL: --print-holders0 should name PID
 json-pressure-active	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=true	[ "${metric_pressure_active:-0}" != 1 ] || pressure_json=false	FAIL: the JSON run record must report pressure_active true like the metrics gauge (95%|true|1)
 json-preview-counts-gating	if [ "$preview_counts" != true ] || { [ "$exit_status" -ne 0 ] && [ "$exit_status" -ne 73 ]; }; then	if [ "$preview_counts" != true ] || [ "$exit_status" -ne 0 ]; then	FAIL: backend status 73 in dry must keep the partial removal summary, exit 73, write no metrics, and report the counts in a backend preview record
 check0-reasons-holds-marker	else if ((path in markers) || (path in holds_marker) || inside(path, markers)) reason = "marker"	else if ((path in markers) || inside(path, markers)) reason = "marker"	FAIL: --check0 --with-reasons must yield marker for a parent directory of a marked subdirectory

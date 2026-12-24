@@ -1993,6 +1993,10 @@ in_use() {
 	tmproot=${tmpmount##* }
 	sbdev=${tmpmount#* }
 	sbdev=${sbdev% *}
+	# The files of an overlay can report the devices of its layers instead of its own.
+	# In a chroot the mount line of the overlay can be missing, so ask for the type.
+	overlay=$(stat -f -c %T /tmp) || return 1
+	[ "$overlay" = overlayfs ] || overlay=
 	# Keep a hidepid= mode that leaves processes out of /proc without a diagnostic.
 	hidepid=$(LC_ALL=C gawk '
 		BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 }
@@ -2039,7 +2043,7 @@ in_use() {
 	# POSIX leaves export of assignments before a function call unspecified.
 	} | HOLDERS=$holders_file SYMLINKS=$scratch/symlinks LAYER_LINKS=$scratch/layer-links WALK_ERRORS=$scratch/walk-errors PARTIAL_WALK=$scratch/partial-protection-walk \
 		PROC_ERRORS=$scratch/proc-errors VERIFY_ERRORS=$scratch/verify-errors MOUNT_PATTERN=$mount_re ATIME_WALK=$atime_walk \
-		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk"'
+		TMP_ROOT=$tmproot ERR_TAG=$err_tag WARN_TAG=$warn_tag LC_ALL=C gawk -v tmpdev="$tmpdev" -v overlay="$overlay" -v devhex="$devhex" -v sbhex="$sbhex" -v sbdev="$sbdev" -v hidepid="$hidepid" -v run="$$" "$mask_awk$path_helpers_awk"'
 		BEGIN {
 			RS = "\0"
 			link_file = ENVIRON["SYMLINKS"]
@@ -2211,30 +2215,29 @@ in_use() {
 				break
 			}
 		}
-		function want(inode, holder, key) {
-			if (inode !~ /^[0-9]+$/) return
-			key = tmpdev ":" inode
-			if (!(key in wanted)) {
-				wanted[key] = 1
-				nwanted++
-			}
+		# A key is DEVICE:INODE, or :INODE for a file on any layer of an overlay.
+		function want(key, holder) {
+			if (key !~ /:[0-9]+$/) return
+			wanted[key] = 1
 			if (holder ~ /^[0-9]+$/ && !((key, holder) in seen_holder)) {
 				seen_holder[key, holder] = 1
 				file_holders[key] = file_holders[key] ? file_holders[key] " " holder : holder
 			}
 		}
-		function emit(path, key) {
+		function emit(path, key, layered, who) {
 			gsub(/\/+/, "/", path)
 			sub(/\/$/, "", path)
 			if (path ~ /(^|\/)\.\.?($|\/)/) return
 			if (index(path, "/tmp/") == 1 && length(path) > 5) {
 				printf "%s%c", path, 0
-				if (holders_file != "" && (key in file_holders))
-					printf "%s%c%s%c", path, 0, file_holders[key], 0 > holders_file
+				# The reader of the list drops repeated and missing PIDs.
+				if (holders_file != "" && (who = file_holders[layered] " " file_holders[key]) != " ")
+					printf "%s%c%s%c", path, 0, who, 0 > holders_file
 			}
 		}
 		# Memory-mapped files come from the maps text: listing map_files makes the
-		# kernel build an entry per mapping (tens of MB across all processes).
+		# kernel build an entry per mapping (tens of MB across all processes). The text
+		# names the device of an overlay, never that of the layer.
 		function mapped(task, pid, file, line, saved, readable, got) {
 			file = task "/maps"
 			saved = RS
@@ -2244,7 +2247,7 @@ in_use() {
 				# Cheap pre-check, then the device field itself: a name may hold the text.
 				if (!index(line, " " devhex " ") && !index(line, " " sbhex " ")) continue
 				split(line, fields, " ")
-				if (fields[4] == devhex || fields[4] == sbhex) want(fields[5], pid)
+				if (fields[4] == devhex || fields[4] == sbhex) want((overlay ? "" : tmpdev) ":" fields[5], pid)
 			}
 			if (read_error(got)) maps_error[task] = pid
 			close(file)
@@ -2678,10 +2681,10 @@ in_use() {
 				}
 				seen[path]++
 				seen_total++
-				if (id[1] == tmpdev && id[3] == type) {
+				if ((id[1] == tmpdev || overlay) && id[3] == type) {
 					if (type != "directory" || ((path in path_uid) && id[4] == path_uid[path])) {
-						want(id[2], type == "directory" ? path_holder[path] : "")
-						matched[path] = id[2]
+						matched[path] = id[1] ":" id[2]
+						want(matched[path], type == "directory" ? path_holder[path] : "")
 					}
 				}
 			}
@@ -2772,8 +2775,8 @@ in_use() {
 			split(id[3], parts, "/")
 			pid = parts[3]
 			if (parts[6] == "root" && parts[5] != pid) workers[pid]++
-			if (id[1] == tmpdev) want(id[2], pid)
-			else if ($0 ~ / socket$/ && parts[6] == "fd") {
+			if (id[1] == tmpdev || overlay) want(id[1] ":" id[2], pid)
+			if (id[1] != tmpdev && $0 ~ / socket$/ && parts[6] == "fd") {
 				socket_fd[id[2]] = id[3]
 				task = id[3]
 				sub(/\/fd\/[0-9]+$/, "", task)
@@ -2852,7 +2855,6 @@ in_use() {
 				close(file)
 			}
 			close(cmd)
-			if (!nwanted && !keep_sockets && !length(ambiguous_basename) && !length(mounted)) exit
 			holders_file = ENVIRON["HOLDERS"]
 			cmd = walk_tmp("-printf \"%D:%i %y %p\\0\" 2>\"$WALK_ERRORS\"")
 			do {
@@ -2864,8 +2866,14 @@ in_use() {
 					if (path == "/tmp") walked = 1
 					if (path == "/proc/self") { complete = 1; continue }
 					if (kind == "l") printf "%s%c", path, 0 > link_file
-					if (key in wanted || path in mounted) emit(path, key)
-					else if (kind == "s" && index(key, tmpdev ":") == 1) {
+					# The inode of a file on any layer, as want() keeps it for a mapped file. A
+					# directory is never mapped, and an overlay can number it like a file.
+					layered = overlay && kind != "d" ? substr(key, index(key, ":")) : ""
+					# A directory with another device is a Btrfs subvolume or a new mount. The walk
+					# does not enter it, so keep it whole.
+					if (key in wanted || layered in wanted || path in mounted ||
+						(kind == "d" && index(key, tmpdev ":") != 1)) emit(path, key, layered)
+					else if (kind == "s") {
 						# Inspect fdinfo once, only if a socket pathname needs the fallback.
 						if (keep_sockets < 0) keep_sockets = unlisted_unix_socket()
 						if (keep_sockets || substr(path, match(path, /[^/]+$/)) in ambiguous_basename) emit(path, key)

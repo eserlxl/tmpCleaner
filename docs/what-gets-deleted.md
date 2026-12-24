@@ -79,7 +79,7 @@ Each row holds except for the cases listed under [Limits](#limits) below.
 | Links of Chromium-based browsers and desktop programs | `/tmp/org.chromium.Chromium.*/SingletonCookie` | `x` rules in `tmpcleaner.conf`; a second start needs the link to reach the running program, and older versions kill the running program without it |
 | Package and local `tmpfiles.d` exclusions | Any other `/tmp` exclusion (`x` or `X` rule, except a bare `/tmp`) shipped by installed packages or local overrides in `tmpfiles.d` | Read from `systemd-tmpfiles --cat-config` at every run. An `X` rule without an age keeps only the directory itself; old files in it are removed at the age of `/tmp` |
 | Your exclusions | `x` lines you add to `/etc/tmpcleaner/tmpcleaner.conf` | See [How to keep something](#how-to-keep-something) |
-| Other mounts | Anything on a different mount below `/tmp` | Cleaning stays on the `/tmp` filesystem |
+| Other mounts and Btrfs subvolumes | Anything on a different mount or in a Btrfs subvolume below `/tmp` | Cleaning stays on the `/tmp` filesystem and, on Btrfs, in the subvolume of `/tmp`. `--check` gives a subvolume the same reason as a path in use |
 
 tmpcleaner reads the Unix socket table through a process in each visible network
 namespace. A server can keep its listening descriptor after the last process
@@ -146,12 +146,15 @@ or a relative pathname. For these entries, tmpcleaner keeps sockets under
   as `/tmp` and leaves everything deeper. A run then prints
   `Reached max depth on "DIRECTORY".` and still exits 0.
 - Memory-mapped files are matched by the `/tmp` device that `stat` reports or
-  the one its mount lists. On filesystems where `/proc/PID/maps` shows a
-  backing file's device instead, such as older overlayfs, a file that is only
-  mapped (its descriptor already closed) is not protected. When `/tmp` is on
-  btrfs, all subvolumes of that file system share the listed device. A file
-  mapped from another subvolume then keeps a `/tmp` entry with the same inode
-  number while the mapping lives, and `--check` names that process.
+  the one its mount lists. On filesystems where `/proc/PID/maps` shows a backing
+  file's device instead, such as older overlayfs, a file that is only mapped
+  (its descriptor already closed) is not protected. On every overlay this also
+  holds for a file of a lower layer that has several hard links and was changed
+  after it was mapped. When `/tmp` is on btrfs, all subvolumes of that file
+  system share the listed device. A file mapped from another subvolume then
+  keeps a `/tmp` entry with the same inode number while the mapping lives, and
+  `--check` names that process. When `/tmp` is on an overlay, the same holds for
+  a file mapped from another layer or from elsewhere on that overlay.
 - The source of a mount, a mount point in another mount namespace and an image
   file mounted without a loop device are protected only if the scan finds the
   mount in the mount table of a running process. It misses a mount in a
