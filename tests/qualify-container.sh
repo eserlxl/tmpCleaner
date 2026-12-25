@@ -376,8 +376,8 @@ else
 		fail_check "tmpcleaner.timer" "not listed with a next elapse: $timers"
 	elif ! check_status 'timer: tmpcleaner.timer enabled, active (waiting)'; then
 		fail_check "tmpcleaner.timer" "$status_err_msg"
-	elif ! printf '%s\n' "$status_out" | grep -Eq '^timer next run: [^[:space:]].* after boot$' ||
-		printf '%s\n' "$status_out" | grep -Eq '^timer next run: (n/a|0|infinity) after boot$'; then
+	elif ! printf '%s\n' "$status_out" | grep -Eq '^timer next run: [A-Z][a-z]{2} [0-9-]+ [0-9:]+ [^ ]+ \([^[:space:]].* after boot\)$' ||
+		printf '%s\n' "$status_out" | grep -Eq '\((n/a|0|infinity) after boot\)$'; then
 		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report scheduled timer next run: $status_out"
 	elif ! printf '%s\n' "$status_out" | grep -Eq '^last run: succeeded \(exit status 0\) at .+$'; then
 		fail_check "tmpcleaner.timer" "tmpcleaner --status did not report succeeded last run: $status_out"

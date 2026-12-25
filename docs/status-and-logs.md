@@ -17,7 +17,7 @@ distribution cleaner: systemd-tmpfiles-clean.timer removes /tmp entries older th
 distribution timer: systemd-tmpfiles-clean.timer static, active (waiting)
 timer: tmpcleaner.timer enabled, active (waiting)
 timer last trigger: Tue 2026-12-15 20:45:00 UTC
-timer next run: 5h 15min after boot
+timer next run: Tue 2026-12-15 21:00:00 UTC (5h 15min after boot)
 service: tmpcleaner.service from /etc/systemd/system/tmpcleaner.service
 service command: /usr/local/bin/tmpcleaner
 rehearsal: off
@@ -70,7 +70,10 @@ loaded `tmpcleaner.timer`, the report has no `timer last trigger:` or
 `timer last trigger:` gives a date, or `never`. `timer next run:` has two forms
 for a scheduled timer:
 
-- `5h 15min after boot` is a time since boot. The shipped timer uses this form.
+- `Tue 2026-12-15 21:00:00 UTC (5h 15min after boot)` is a date and the same time
+  counted from boot. The shipped timer uses this form. The date comes from
+  `systemctl list-timers`. If that gives none, the line shows only the time since
+  boot.
 - `Wed 2026-12-16 03:00:00 UTC` is a date. A timer with `OnCalendar=` uses this form.
 
 A timer with no next run shows `not scheduled`. While the timer's own run is in
@@ -314,7 +317,7 @@ An existing nonzero exit status takes precedence.
 uses prose unless `--json` is passed.
 
 ```json
-{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"2.0.0","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"5min after boot","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
+{"tmpcleaner":"status","exit_status":0,"tmpcleaner_version":"2.0.0","backend":{"version":257,"cleanup":true,"preview":true,"with_sources":true},"config":{"path":"/etc/tmpcleaner/tmpcleaner.conf","verdict":"valid","drop_ins":[]},"tmp_usage":{"percent":12,"blocks_percent":12,"inodes_percent":3},"distribution_cleaner":[{"age":"10d","rule":"q /tmp 1777 root root 10d"}],"systemd_available":true,"distribution_timer":{"load_state":"loaded","unit_file_state":"static","active_state":"active","sub_state":"waiting"},"timer":{"load_state":"loaded","unit_file_state":"enabled","active_state":"active","sub_state":"waiting","last_trigger":null,"next_run":"Tue 2026-12-15 20:30:00 UTC","hint":null},"service":{"load_state":"loaded","unit_file_state":"static","active_state":"inactive","sub_state":"dead","fragment_path":"/usr/lib/systemd/system/tmpcleaner.service","drop_in_paths":null,"commands":["/usr/bin/tmpcleaner"],"environment":null,"environment_files":null},"rehearsal":{"state":"off","preview":null,"source":null,"env_file":null},"last_run":{"state":"none","result":null,"exit_code":null,"signal":null,"core_dumped":null,"timestamp":null},"warnings":[]}
 ```
 
 Every top-level key and every key within an object is present. Unavailable
@@ -325,7 +328,7 @@ values are `null`. Lists with no reported entries are `[]`.
 - `backend` gives the numeric `systemd-tmpfiles` `version` and capability booleans. `cleanup` covers cleanup runs. `preview` covers previews, checks, and configuration validation. `with_sources` covers `--with-sources`.
 - `config.path` is the plain path of the main configuration file. `config.verdict` is `valid`, `invalid`, or `unchecked` on a known backend older than 256. `drop_ins` lists active configuration paths in C-locale order.
 - `tmp_usage` contains integer percentages. `percent` is the larger of `blocks_percent` and `inodes_percent`. `distribution_cleaner` is an array of `age` and `rule` pairs, empty when the distribution applies no age limit to `/tmp`, and `null` when the probe failed or was skipped.
-- `systemd_available` is a boolean once queried. The unit objects `distribution_timer`, `timer` and `service` are `null` when systemd is unavailable. Each one gives the systemd states `load_state`, `unit_file_state`, `active_state` and `sub_state`. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's `last_trigger` and `next_run` are systemd timestamp strings or `null` when absent. A relative `next_run` ends in ` after boot`. The service's `fragment_path` is the plain path of its unit file. Its `commands` lists command lines. Its `drop_in_paths`, `environment` and `environment_files` are systemd display strings.
+- `systemd_available` is a boolean once queried. The unit objects `distribution_timer`, `timer` and `service` are `null` when systemd is unavailable. Each one gives the systemd states `load_state`, `unit_file_state`, `active_state` and `sub_state`. A queried unit that is missing has `load_state:"not-found"`. The service's `unit_file_state` and `sub_state` are `null` unless it is loaded. The timer's `last_trigger` and `next_run` are systemd timestamp strings or `null` when absent. If `systemctl list-timers` gives no date for a timer that counts from boot, `next_run` is the time since boot and ends in ` after boot`. The service's `fragment_path` is the plain path of its unit file. Its `commands` lists command lines. Its `drop_in_paths`, `environment` and `environment_files` are systemd display strings.
 - `timer.hint` gives the command that makes `tmpcleaner.timer` ready. It is `null` when the timer is enabled and active, when the timer is not loaded, or when it targets a unit other than `tmpcleaner.service`. A wrong target is reported in `warnings` instead. Unit files in the state `enabled-runtime`, `static`, `generated` or `transient` count as enabled here. Otherwise the hint is one of three strings:
   - `start it with: systemctl start tmpcleaner.timer` when the timer is enabled but not active.
   - `enable it with: systemctl enable tmpcleaner.timer` when the timer is active but not enabled.

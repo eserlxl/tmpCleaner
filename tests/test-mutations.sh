@@ -549,6 +549,9 @@ status-pending-review-conf	if [ "$status_conf" != /etc/tmpcleaner/tmpcleaner.con
 status-pending-review-default	if [ "$status_conf" != /etc/tmpcleaner/tmpcleaner.conf ]; then	if true; then	FAIL: --status must omit TMPCLEANER_CONF from the review command for the built-in configuration path
 status-pending-review-quote	*[![:alnum:]/._-]*)	'')	FAIL: --status must quote the configuration path in the review command for the shell
 status-pending-review-quote-escape	gsub(/\047/, "\047\\\047\047", word)	word = word	FAIL: --status must quote the configuration path in the review command for the shell
+status-next-date	${status_next:-$unit_next_boot}	$unit_next_boot	FAIL: --status must give the date of a run planned as a time since boot (list-timers: Wed 2026-12-16 02:15:00 +03, format: --json)
+status-next-date-prose	[ -z "$status_next" ] || unit_next_boot="$status_next ($unit_next_boot)"	:	FAIL: --status must give the date of a run planned as a time since boot (list-timers: Wed 2026-12-16 02:15:00 +03, format: prose)
+status-next-date-none	s/^([A-Z][a-z]{2} [0-9-]+ [0-9:]+ [^ ]+) .*/\1/p	s/^([^ ]+ +[^ ]+ [^ ]+ [^ ]+) .*tmpcleaner.*/\1/p	FAIL: --status must give the date of a run planned as a time since boot (list-timers: -, format: prose)
 status-timer-start-hint	[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer'	:	FAIL: --status must suggest systemctl start tmpcleaner.timer for an enabled inactive timer
 status-timer-active-no-hint	[ "$unit_active" = active ] || status_hint='; start it with: systemctl start tmpcleaner.timer'	status_hint='; start it with: systemctl start tmpcleaner.timer'	FAIL: --status must omit the timer hint for a non-enableable active timer (static)
 status-timer-static-hint	enabled|enabled-runtime|static|generated|transient)	enabled|enabled-runtime|generated|transient)	FAIL: --status must suggest systemctl start tmpcleaner.timer for a non-enableable inactive timer (static)

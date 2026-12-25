@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `--status` shows the date of the next run also when the timer counts from boot, as the shipped timer does: `timer next run: Tue 2026-12-15 21:00:00 UTC (5h 15min after boot)`. In the JSON record, `next_run` is then this date. 2.0.0 gave only the time since boot in both.
+
 ## [2.0.0] - 2026-12-25
 
 ### Upgrade notes

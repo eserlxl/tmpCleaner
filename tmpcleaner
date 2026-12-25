@@ -16,7 +16,7 @@ set -eu
 true 2> /dev/null 3>&1 || exec 1< /dev/null
 # +dev means development after that release, not the release itself.
 # tests/check-package.sh compares this with CHANGELOG.md.
-VERSION=2.0.0
+VERSION=2.0.0+dev
 failure=config
 
 has_dry_run=
@@ -358,7 +358,7 @@ Options:
                    the --check-config verdict, /tmp usage, the distribution's
                    own /tmp age limit, and the tmpcleaner.timer,
                    tmpcleaner.service and systemd-tmpfiles-clean.timer state
-                   (read-only systemctl show); removes, scans and records
+                   (read-only systemctl calls); removes, scans and records
                    nothing, needs no root; accepts trailing --env-file=FILE
                    and --json (a single JSON status record on stdout).
                    Add --require-ready to require a valid configuration,
@@ -4795,7 +4795,16 @@ EOF
 						# systemd names no next run while the timer's own run is in progress.
 						[ -z "$require_ready" ] || [ "$unit_sub" = running ] || status_exit=1
 						;;
-					*) status_record timer_next "$unit_next_boot after boot"; status_line 'timer next run' "$unit_next_boot after boot" ;;
+					*)
+						unit_next_boot="$unit_next_boot after boot"
+						# systemctl converts this to a date. /proc/uptime could not: it counts the time
+						# spent in suspend, and the timer does not.
+						status_next=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl list-timers -- tmpcleaner.timer 2>/dev/null |
+							LC_ALL=C sed -nE 's/^([A-Z][a-z]{2} [0-9-]+ [0-9:]+ [^ ]+) .*/\1/p')
+						status_record timer_next "${status_next:-$unit_next_boot}"
+						[ -z "$status_next" ] || unit_next_boot="$status_next ($unit_next_boot)"
+						status_line 'timer next run' "$unit_next_boot"
+						;;
 				esac ;;
 			*) status_record timer_next "$unit_next"; status_line 'timer next run' "$unit_next" ;;
 		esac

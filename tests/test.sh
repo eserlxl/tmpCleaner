@@ -14332,6 +14332,10 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_SHIM_LOG"
 [ -z "${SYSTEMCTL_SHIM_FAIL:-}" ] || { echo 'Failed to connect to bus: No such file or directory' >&2; exit 1; }
 # In a chroot, systemctl ignores show with a note on stderr and exits 0.
 [ -z "${SYSTEMCTL_SHIM_CHROOT:-}" ] || { echo "Running in chroot, ignoring command 'show'" >&2; exit 0; }
+if [ "$*" = 'list-timers -- tmpcleaner.timer' ]; then
+	[ ! -f "$SYSTEMCTL_SHIM_UNITS/list-timers" ] || cat "$SYSTEMCTL_SHIM_UNITS/list-timers"
+	exit 0
+fi
 [ "$1" = show ] || exit 64
 if [ "${3:-}" = --timestamp=unix ]; then
 	# The run-age snapshot: the unit state from the unit file, or ActiveState
@@ -14405,7 +14409,7 @@ ExecStart={ path=${6%% *} ; argv[]=$6$st_exec_end"
 		"$cfg" "$st_exec" "${2:-}" > "$cfg/st-units/tmpcleaner.service"
 }
 # Run --status with ARGS and the settings in st_env, st_env2 and st_stdout; a /proc scan, marker
-# walk, cleanup call, metrics write or non-show systemctl call leaves a trace.
+# walk, cleanup call, metrics write or systemctl call other than show and list-timers leaves a trace.
 # st_script names a script to run instead of the fixture copy of the tree's tmpcleaner.
 # Set st_caller_env=0 to omit the default caller TMPCLEANER_* variables so service
 # Environment= values can be tested without caller overrides.
@@ -14436,7 +14440,7 @@ st_run() {
 st_untouched() {
 	[ ! -e "$cfg/st.proc" ] && [ ! -e "$cfg/st.clean" ] && [ ! -e "$cfg/st.prom" ] &&
 		! grep -q '^[{]' "$cfg/st.err" && [ -f "$st_root/old.txt" ] &&
-		{ [ ! -e "$cfg/st.log" ] || ! LC_ALL=C grep -qv '^show --property=' "$cfg/st.log"; }
+		{ [ ! -e "$cfg/st.log" ] || ! LC_ALL=C grep -qvE '^(show --property=|list-timers -- tmpcleaner\.timer$)' "$cfg/st.log"; }
 }
 # Succeed when every argument is a whole line of the report.
 st_has() {
@@ -14780,7 +14784,7 @@ for st_format in prose json; do
 	st_env2=DATE_SHIM_NOW=1800864000
 	st_run ${st_json_arg:+"$st_json_arg"}
 	cp "$cfg/st.out" "$cfg/st.expected"
-	cp "$cfg/st.log" "$cfg/st.age-log"
+	grep '^show ' "$cfg/st.log" > "$cfg/st.age-log"
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 		[ "$st_show_count" -ne 3 ] || grep -Fq -- '--timestamp=' "$cfg/st.log" ||
 		! grep -Fq -- "$st_age_time" "$cfg/st.out"; then
@@ -14791,7 +14795,7 @@ for st_format in prose json; do
 	st_run ${st_json_arg:+"$st_json_arg"} --max-run-age=60s
 	printf '%s\n' "$st_age_query" >> "$cfg/st.age-log"
 	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
-		! cmp -s "$cfg/st.age-log" "$cfg/st.log" || ! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
+		! grep '^show ' "$cfg/st.log" | cmp -s "$cfg/st.age-log" - || ! cmp -s "$cfg/st.expected" "$cfg/st.out"; then
 		echo "FAIL: --status --max-run-age must preserve the fresh report with one extra Unix timestamp query ($st_format)"
 		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 		fail=1
@@ -16924,6 +16928,26 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
+# For a time since boot, list-timers knows the date, except while the timer's own run is in progress.
+st_units "$cfg/st-bin/tmpcleaner" '' \
+	"$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecMonotonic=5h 15min')"
+while IFS='|' read -r st_next st_format st_want; do
+	printf '%s\n' 'NEXT                        LEFT LAST                        PASSED UNIT             ACTIVATES' \
+		"$st_next    - Tue 2026-12-15 20:45:00 +03 5s ago tmpcleaner.timer tmpcleaner.service" '' \
+		'1 timers listed.' > "$cfg/st-units/list-timers"
+	st_run ${st_format:+"$st_format"}
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! grep -Fq -- "$st_want" "$cfg/st.out"; then
+		echo "FAIL: --status must give the date of a run planned as a time since boot (list-timers: $st_next, format: ${st_format:-prose})"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done <<'EOF'
+Wed 2026-12-16 02:15:00 +03||timer next run: Wed 2026-12-16 02:15:00 +03 (5h 15min after boot)
+Wed 2026-12-16 02:15:00 +03|--json|"next_run":"Wed 2026-12-16 02:15:00 +03",
+-||timer next run: 5h 15min after boot
+-|--json|"next_run":"5h 15min after boot",
+EOF
+rm "$cfg/st-units/list-timers"
 # Service drop-ins from DropInPaths= are printed when non-empty.
 st_units "$cfg/st-bin/tmpcleaner" \
 	"DropInPaths=$cfg/st-units/tmpcleaner.service.d/10-a.conf $cfg/st-units/tmpcleaner.service.d/20-b.conf"
