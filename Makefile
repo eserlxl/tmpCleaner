@@ -237,4 +237,7 @@ lint:
 mutate:
 	sh tests/test-mutations.sh$(if $(JOBS), -j $(call shell_quote,$(JOBS)))
 
-.PHONY: install install-conf uninstall test check-package preview lint mutate
+mutate-fast:
+	python3 tests/mutate-fast.py$(if $(JOBS), -j $(call shell_quote,$(JOBS)))
+
+.PHONY: install install-conf uninstall test check-package preview lint mutate mutate-fast

@@ -81,6 +81,21 @@ By estimate, not measurement, a case takes about 5 minutes on average, so 700 ca
 Use fewer jobs on a busy host: checks that wait for a background process give up after about 10 seconds, which shows as an `ERROR` case. Repeat such a case alone, by name.
 The driver judges and counts the cases in the same way for any number of jobs, so apart from these effects of load and a shared `/tmp` the verdicts and the exit status should be the same; the lines appear in the order in which the cases end.
 
+### Fast run
+
+`make mutate-fast`, or `python3 tests/mutate-fast.py [-j N] [NAME...]`, checks the same cases in much less time: 1,009 cases took 76 minutes with 6 jobs on a busy host.
+For each case it runs only the parts of the suite that can print the expected `FAIL:` line, in a sandbox with its own `/tmp`. A verdict counts only when the same short suite passes on the unchanged program.
+It needs Python 3.9 or later, `bwrap`, and a user systemd manager, which limits every run to 10 minutes and 1200 MB of memory. The default is four jobs.
+The first line names the directory with the logs. `--out DIR` chooses it, and `--resume` with the same `DIR` continues an interrupted run of an unchanged tree.
+
+The verdicts of `tests/test-mutations.sh` decide. When the fast run does not report `KILLED`, look again:
+
+- `FULL`: there is no short suite for the case, or it fails on the unchanged program.
+- `SURVIVED`: the suite may skip this check in the sandbox. Repeat the case with `--host`, which runs it without the sandbox.
+- `ERROR`: the short suite failed without the expected line. Its log shows why.
+
+Run `sh tests/test-mutations.sh NAME` for every case that is still not killed. Version 2.0.0 needed this for 10 of the 1,009 cases, and `--host` for 19.
+
 ### Adding a guard mutant
 
 Each case in the `cases()` table of `tests/test-mutations.sh` is one line of four tab-separated, non-empty fields: a case name, the text to replace in `tmpcleaner`, its replacement, and the expected failure text. The text to replace must occur in `tmpcleaner` exactly once; the driver reports an anchor that matches zero or several times as an `ERROR`, and `tests/test.sh` checks every anchor against the current `tmpcleaner` so a refactor cannot silently break a case. The driver first runs the suite once on an unchanged copy, unless no selected case has a matching anchor, then once per mutant. A mutant counts as killed only when the suite exits non-zero and a line that starts with `FAIL: ` contains the expected text, matched as a fixed string (`grep -F`), so copy it from a `FAIL:` line the suite prints for that guard; a failing suite that shows the text on no `FAIL:` line is an `ERROR`, and its line ends with the first `FAIL:` line of that suite, or with the last line of output when there is none. Once that `FAIL:` line appears, the driver gives the suite about two seconds to end by itself, then ends it with `TERM` so that its cleanup still runs. Expected text on any other kind of line does not end the suite early. The suite stops at checkpoints after a failing section, so an earlier check may kill the mutant first and the guard's own test never runs; use a `FAIL:` line that the mutant actually produces. The disposable copy holds only git-tracked files: `git add` any new fixture or test file before running the driver. To run selected cases alone, name them: `sh tests/test-mutations.sh NAME...`.

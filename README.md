@@ -199,6 +199,7 @@ their own ages), and the other service settings are in
 | [tests/test.sh](tests/test.sh) | Test suite run by `make test` |
 | [tests/check-package.sh](tests/check-package.sh) | Hermetic smoke checks run by `make check-package` in the AUR package's check() |
 | [tests/test-mutations.sh](tests/test-mutations.sh) | Guard-mutation driver run by `make mutate`; see [Adding a guard mutant](docs/development.md#adding-a-guard-mutant) |
+| [tests/mutate-fast.py](tests/mutate-fast.py) | The same cases against short suites, run by `make mutate-fast`; see [Fast run](docs/development.md#fast-run) |
 | [tests/qualify-package.sh](tests/qualify-package.sh) | Optional AUR package lifecycle qualification; see [docs/qualification.md](docs/qualification.md) |
 
 ## Development
