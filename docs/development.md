@@ -116,7 +116,7 @@ A change to what is deleted or kept, to which runs stop, or to what users must d
 
 ## AUR package
 
-From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
+The recipe needs `aurgen` 2.0.0 or later. From a checkout of this repository, `aurgen local` builds and installs a local test package. `aurgen aur` writes the release recipe, with the version taken from the git tag `v<version>`.
 
 To release a version and publish the AUR package:
 

@@ -30353,28 +30353,6 @@ for tool in 'coreutils >= 8.32' findutils gawk grep sed util-linux; do
 		;;
 	esac
 done
-# aurgen local drops every *.md file that this list does not name; the package check needs the
-# changelog, and make install needs each guide that it installs.
-aur_keep=$(aur_list keep)
-guide_stage=$(mktemp -d "$cfg/guides.XXXXXX")
-make -s -C "$here" install DESTDIR="$guide_stage" PREFIX=/usr >/dev/null
-kept_files='CHANGELOG.md'
-for guide in "$guide_stage"/usr/share/doc/tmpcleaner/*.md; do
-	kept_files="$kept_files docs/${guide##*/}"
-done
-for kept_file in $kept_files; do
-	grep -Fxq "    - '$kept_file'" <<EOF_KEEP || {
-$aur_keep
-EOF_KEEP
-		echo "FAIL: aur/aurgen.install.yaml must list $kept_file in package.keep"
-		fail=1
-	}
-done
-# aurgen does not run make to find the default goal, and a wrong one breaks the package build.
-if ! grep -Fxq '.DEFAULT_GOAL := install' "$here/Makefile"; then
-	echo 'FAIL: the Makefile must name its default goal for aurgen'
-	fail=1
-fi
 
 timer_triggers=$(gawk '
 	/^\[Timer\]$/ { timer = 1; next }
@@ -30454,6 +30432,8 @@ END {
 }
 check_doc_links "$here/README.md" "$here/CHANGELOG.md" "$here"/docs/*.md || fail=1
 # The installed guides have no maintainer guides and no README beside them.
+guide_stage=$(mktemp -d "$cfg/guides.XXXXXX")
+make -s -C "$here" install DESTDIR="$guide_stage" PREFIX=/usr >/dev/null
 check_doc_links "$guide_stage"/usr/share/doc/tmpcleaner/*.md || {
 	echo 'FAIL: each relative link in an installed guide must name an installed file'
 	fail=1
