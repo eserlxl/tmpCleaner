@@ -16,7 +16,7 @@ set -eu
 true 2> /dev/null 3>&1 || exec 1< /dev/null
 # +dev means development after that release, not the release itself.
 # tests/check-package.sh compares this with CHANGELOG.md.
-VERSION=2.0.0+dev
+VERSION=2.1.0
 failure=config
 
 has_dry_run=
