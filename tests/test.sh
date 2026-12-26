@@ -18517,6 +18517,10 @@ here=$1 dir=$2 cfg=$3
 export FIND_SHIM_TEST_PID=$$
 # These checks need the real walk from /tmp down to the mounts.
 export FIND_SHIM_ROOT=/tmp
+# Such a walk also reports misplaced markers of other programs in the shared /tmp.
+own_messages() {
+	sed -E '/ignored \.tmpcleaner-keep at unsupported depth: /d; /^tmpcleaner: \.\.\. and [0-9]+ more$/d' "$cfg/mount.err"
+}
 root=$dir/mount-roots
 bind_dir="$dir/bind.[ab]"
 mkdir -p "$root/tmpfs" "$root/source" "$bind_dir" "$dir/bind.a"
@@ -18593,20 +18597,20 @@ status=0
 printf '%s\0' "$root/parent" | TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
 printf 'kept\0%s\0' "$root/parent" > "$cfg/mount.expected"
-[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
+[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ -z "$(own_messages)" ] || {
 	cat "$cfg/mount.err"; echo "FAIL: --check0 must stay on /tmp mount instead of descending into nested mountpoint"; exit 1
 }
 status=0
 check_out=$(TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check "$root/parent/submount" 2> "$cfg/mount.err") || status=$?
 [ "$status" -eq 1 ] && [ "$check_out" = "kept: $root/parent/submount" ] &&
-	[ "$(cat "$cfg/mount.err")" = 'tmpcleaner: kept because it is on a nested /tmp mount' ] || {
+	[ "$(own_messages)" = 'tmpcleaner: kept because it is on a nested /tmp mount' ] || {
 	cat "$cfg/mount.err"; echo "FAIL: --check must treat nested mountpoint itself as kept without walking it"; exit 1
 }
 status=0
 printf '%s\0%s\0' "$root/parent" "$root/parent/submount" | TMPCLEANER_CONF=$cfg/mount.conf sh "$here/tmpcleaner" --check0 \
 	> "$cfg/mount.out" 2> "$cfg/mount.err" || status=$?
 printf 'kept\0%s\0kept\0%s\0' "$root/parent" "$root/parent/submount" > "$cfg/mount.expected"
-[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ ! -s "$cfg/mount.err" ] || {
+[ "$status" -eq 1 ] && cmp -s "$cfg/mount.expected" "$cfg/mount.out" && [ -z "$(own_messages)" ] || {
 	cat "$cfg/mount.err"; echo "FAIL: --check0 must keep nested mountpoints without walking their foreign entries"; exit 1
 }
 touch "$root/source/disappears"
@@ -18713,6 +18717,7 @@ if [ "$status" -ne 0 ] || [ "$xdev0_out" != "removed $xdev_dir " ] || [ -s "$cfg
 fi
 rm -rf "$xdev_root" "$cfg/xdev.conf" "$cfg/xdev.err"
 # Simulate a mount on the same filesystem even when mount namespaces are unavailable.
+# The kernel reuses freed mount IDs from the bottom, so no real mount has one this high.
 nested_tree=$(mktemp -d "$dir/nested-check.XXXXXX")
 nested_sim=$nested_tree/parent
 mkdir -p "$nested_sim/submount/priv/deep" "$nested_sim/submount/dir" "$nested_sim/submount/locked"
@@ -18721,10 +18726,10 @@ old "$nested_sim/plain" "$nested_sim/submount/$(printf 'bad\nname')" "$nested_si
 chmod 111 "$nested_sim/submount/priv"
 chmod 000 "$nested_sim/submount/locked"
 printf 'd %s - - - amM:12h\n' "$nested_tree" > "$cfg/nested-check.conf"
-gawk -v p="$nested_sim/submount" -v tmp="$atime_mnt_id" 'NR == 1 { print; print "998 " tmp " 0:98 / " p " rw - tmpfs tmpfs rw"; print "997 998 0:97 / " p "/priv/deep rw - tmpfs tmpfs rw"; next } { print }' \
+gawk -v p="$nested_sim/submount" -v tmp="$atime_mnt_id" 'NR == 1 { print; print "999998 " tmp " 0:98 / " p " rw - tmpfs tmpfs rw"; print "999997 999998 0:97 / " p "/priv/deep rw - tmpfs tmpfs rw"; next } { print }' \
 	/proc/self/mountinfo > "$cfg/mount.nested"
 touch "$nested_tree/.tmpcleaner-keep"
-printf '999 %s 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$nested_tree" >> "$cfg/mount.nested"
+printf '999999 %s 0:98 /file %s/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$nested_tree" >> "$cfg/mount.nested"
 status=0
 check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.nested TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/nested-check.conf \
 	sh "$here/tmpcleaner" --check "$nested_sim/plain" 2> "$cfg/nested.err") || status=$?
@@ -18903,7 +18908,7 @@ touch "$raw_mnt/file"
 old "$raw_mnt/file" "$raw_mnt" "$raw_tree"
 printf 'd %s - - - amM:12h\n' "$raw_tree" > "$cfg/mount.raw.conf"
 cat /proc/self/mountinfo > "$cfg/mount.rawout"
-printf '996 1 0:96 / /media/raw\001label rw,nosuid - fuse.raw\001type raw\001source rw\n' >> "$cfg/mount.rawout"
+printf '999996 1 0:96 / /media/raw\001label rw,nosuid - fuse.raw\001type raw\001source rw\n' >> "$cfg/mount.rawout"
 if ! MOUNTINFO_SHIM_FILE=$cfg/mount.rawout TMPCLEANER_CONF=$cfg/mount.raw.conf \
 	sh "$here/tmpcleaner" --print-rules > "$cfg/mount.out" 2> "$cfg/mount.err" ||
 	! grep -Fq "d $raw_tree - - - amM:12h" "$cfg/mount.out" || [ -s "$cfg/mount.err" ]; then
@@ -18911,7 +18916,7 @@ if ! MOUNTINFO_SHIM_FILE=$cfg/mount.rawout TMPCLEANER_CONF=$cfg/mount.raw.conf \
 	fail=1
 fi
 cp -- "$cfg/mount.rawout" "$cfg/mount.rawnest"
-printf '995 %s 0:95 / %s rw - tmpfs raw\001tmpfs rw\n' "$atime_mnt_id" "$raw_mnt" >> "$cfg/mount.rawnest"
+printf '999995 %s 0:95 / %s rw - tmpfs raw\001tmpfs rw\n' "$atime_mnt_id" "$raw_mnt" >> "$cfg/mount.rawnest"
 status=0
 check_out=$(MOUNTINFO_SHIM_FILE=$cfg/mount.rawnest TMPCLEANER_CONF=$cfg/mount.raw.conf \
 	sh "$here/tmpcleaner" --check "$raw_mnt/file" 2> "$cfg/mount.err") || status=$?
@@ -25434,7 +25439,7 @@ rm -rf "$expiry_root/crossing" "$cfg/marker-walks.log" "$cfg/marker-crossing.pro
 mkdir "$expiry_root/mounted"
 touch -m -d '2 hours ago' "$expiry_root/mounted/.tmpcleaner-keep"
 cat /proc/self/mountinfo > "$cfg/mount.expiry"
-printf '999 %s 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$expiry_root" >> "$cfg/mount.expiry"
+printf '999999 %s 0:98 /file %s/mounted/.tmpcleaner-keep rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "$expiry_root" >> "$cfg/mount.expiry"
 status=0
 env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --dry-run > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
@@ -25449,7 +25454,7 @@ touch -m -d '2 hours ago' "$expiry_root/mounted-dir/.tmpcleaner-keep"
 cp "$cfg/mount.expiry" "$cfg/mount.expiry.export"
 tmp_device=$(gawk 'BEGIN { while ((getline < "/proc/self/fdinfo/0") > 0) if ($1 == "mnt_id:") id = $2 } $1 == id { print $3 }' \
 	/proc/self/mountinfo < /tmp) # find -xdev enters the directory, which is no real mount, if the line names another device
-printf '998 %s %s /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "${tmp_device:-0:97}" "$expiry_root" >> "$cfg/mount.expiry.export"
+printf '999998 %s %s /dir %s/mounted-dir rw - tmpfs tmpfs rw\n' "$atime_mnt_id" "${tmp_device:-0:97}" "$expiry_root" >> "$cfg/mount.expiry.export"
 status=0
 env FIND_SHIM_ROOT="$expiry_root" MOUNTINFO_SHIM_FILE=$cfg/mount.expiry.export TMPCLEANER_MARKER_AGE=1h TMPCLEANER_CONF=$cfg/marker-expiry.conf \
 	sh "$here/tmpcleaner" --print-expired-markers0 > "$cfg/marker-expiry.out" 2> "$cfg/marker-expiry.err" || status=$?
