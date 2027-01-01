@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2027-01-01
+
 ### Upgrade notes
 
 - If the configuration has two `x` or `X` lines with the same wildcard pattern and different settings, as when `tmpcleaner.conf` overrides a line of a drop-in, the first one decides again, as in `systemd-tmpfiles` and in 1.4.0. 2.0.0 and 2.1.0 could also apply the later one. With `x /tmp/job-*/cache` before `x /tmp/job-*/cache - - - 1h` they deleted files in these directories that were older than an hour, although the first line keeps them. A pattern with the wildcard in its last component, such as `/tmp/job-*`, was affected only while a protected path matched it, and any user can create one with a `.tmpcleaner-keep` marker.
