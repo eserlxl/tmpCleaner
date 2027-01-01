@@ -626,11 +626,12 @@ Only the owner may look at such a mount, but what lies there is not on the
 filesystem of `/tmp`. The same holds for the walks if the mount point itself is
 in `/tmp`, as for a running AppImage, if the server of such a mount has died, or
 if a bind mount shows `/tmp` below itself. Cleaning never enters a mount below
-`/tmp`, so nothing is missed there. A mount point still makes the walk partial
-if its path contains a single quote, a backslash, a control character or a
-character outside ASCII, if it was mounted after the run read the list of mounts,
-or if it shows `/tmp` below itself and `find` words its message about the loop
-differently, as older versions may.
+`/tmp`, so nothing is missed there. Only a process that names such a mount as its
+`TMPDIR` still makes the scan partial if `TMPCLEANER_PROTECT_TMPDIR=1` is set.
+A mount point still makes the walk partial if its path contains a single quote, a
+backslash, a control character or a character outside ASCII, if it was mounted
+after the run read the list of mounts, or if it shows `/tmp` below itself and
+`find` words its message about the loop differently, as older versions may.
 
 If the scan of the processes or one of these two walks runs out of file
 descriptors or memory, every run refuses, with this setting or without it.
