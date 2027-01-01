@@ -16,7 +16,7 @@ set -eu
 true 2> /dev/null 3>&1 || exec 1< /dev/null
 # +dev means development after that release, not the release itself.
 # tests/check-package.sh compares this with CHANGELOG.md.
-VERSION=2.1.0
+VERSION=2.1.0+dev
 failure=config
 
 has_dry_run=
@@ -4544,6 +4544,14 @@ EOF
 		'
 	}
 
+	# Print the date of the next run of the timer. systemctl converts a time since boot to it, and
+	# with OnCalendar= as well it takes the earlier of the two. /proc/uptime could not convert it:
+	# it counts the time spent in suspend, and the timer does not.
+	next_run_date() {
+		LC_ALL=C SYSTEMD_COLORS=0 systemctl list-timers -- tmpcleaner.timer 2>/dev/null |
+			LC_ALL=C sed -nE 's/^([A-Z][a-z]{2} [0-9-]+ [0-9:]+ [^ ]+) .*/\1/p'
+	}
+
 	status_systemd=0
 	[ "$tmpfiles_version" -le 0 ] || status_record version "$tmpfiles_version"
 	if command -v systemctl > /dev/null 2>&1 &&
@@ -4797,16 +4805,20 @@ EOF
 						;;
 					*)
 						unit_next_boot="$unit_next_boot after boot"
-						# systemctl converts this to a date. /proc/uptime could not: it counts the time
-						# spent in suspend, and the timer does not.
-						status_next=$(LC_ALL=C SYSTEMD_COLORS=0 systemctl list-timers -- tmpcleaner.timer 2>/dev/null |
-							LC_ALL=C sed -nE 's/^([A-Z][a-z]{2} [0-9-]+ [0-9:]+ [^ ]+) .*/\1/p')
+						status_next=$(next_run_date)
 						status_record timer_next "${status_next:-$unit_next_boot}"
 						[ -z "$status_next" ] || unit_next_boot="$status_next ($unit_next_boot)"
 						status_line 'timer next run' "$unit_next_boot"
 						;;
 				esac ;;
-			*) status_record timer_next "$unit_next"; status_line 'timer next run' "$unit_next" ;;
+			*)
+				case "$unit_next_boot" in
+					''|n/a|0|infinity) ;;
+					*) status_next=$(next_run_date); unit_next=${status_next:-$unit_next} ;;
+				esac
+				status_record timer_next "$unit_next"
+				status_line 'timer next run' "$unit_next"
+				;;
 		esac
 		warn_shadowed_unit tmpcleaner.timer
 		warn_need_reload tmpcleaner.timer

@@ -75,6 +75,8 @@ for a scheduled timer:
   `systemctl list-timers`. If that gives none, the line shows only the time since
   boot.
 - `Wed 2026-12-16 03:00:00 UTC` is a date. A timer with `OnCalendar=` uses this form.
+  If it also has times since boot, as when a drop-in adds `OnCalendar=` to the shipped
+  timer, this is the earlier of the two runs.
 
 A timer with no next run shows `not scheduled`. While the timer's own run is in
 progress, that is normal: systemd sets the next run when this one ends.

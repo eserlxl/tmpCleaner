@@ -16916,7 +16916,7 @@ if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] ||
 	sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
 	fail=1
 fi
-# A realtime NextElapseUSecRealtime takes precedence over monotonic NextElapseUSecMonotonic.
+# With both clocks and no answer from list-timers, the calendar date is the only date there is.
 st_units "$cfg/st-bin/tmpcleaner" '' \
 	"$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecRealtime=Wed 2026-12-16 03:00:00 UTC\nNextElapseUSecMonotonic=5h 15min')"
 st_run
@@ -16947,6 +16947,23 @@ Wed 2026-12-16 02:15:00 +03|--json|"next_run":"Wed 2026-12-16 02:15:00 +03",
 -||timer next run: 5h 15min after boot
 -|--json|"next_run":"5h 15min after boot",
 EOF
+rm "$cfg/st-units/list-timers"
+# With OnCalendar= beside the shipped times since boot, list-timers knows which run comes first.
+st_units "$cfg/st-bin/tmpcleaner" '' \
+	"$(printf 'UnitFileState=enabled\nActiveState=active\nSubState=waiting\nNextElapseUSecRealtime=Wed 2026-12-16 11:43:00 +03\nNextElapseUSecMonotonic=5h 15min')"
+printf '%s\n' 'NEXT                        LEFT LAST PASSED UNIT             ACTIVATES' \
+	'Wed 2026-12-16 02:15:00 +03 5min -         - tmpcleaner.timer tmpcleaner.service' > "$cfg/st-units/list-timers"
+for st_format in '' --json; do
+	st_run ${st_format:+"$st_format"}
+	st_want='timer next run: Wed 2026-12-16 02:15:00 +03'
+	[ -z "$st_format" ] || st_want='"next_run":"Wed 2026-12-16 02:15:00 +03",'
+	if [ "$st_status" -ne 0 ] || ! st_untouched || [ -s "$cfg/st.err" ] || ! grep -Fq -- "$st_want" "$cfg/st.out" ||
+		grep -Fq -e '11:43' -e 'after boot' "$cfg/st.out"; then
+		echo "FAIL: --status must give the earlier run of a timer with a calendar time and a time since boot (${st_format:-prose})"
+		sed 's/^/  /' "$cfg/st.out" "$cfg/st.err"
+		fail=1
+	fi
+done
 rm "$cfg/st-units/list-timers"
 # Service drop-ins from DropInPaths= are printed when non-empty.
 st_units "$cfg/st-bin/tmpcleaner" \

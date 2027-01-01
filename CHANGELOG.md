@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `--status` gives the earlier run when `tmpcleaner.timer` has an `OnCalendar=` time beside the shipped `OnBootSec=` and `OnUnitActiveSec=`, as after a drop-in that only adds one. 2.1.0 and earlier gave the calendar time, also in `next_run` of the JSON record, although the next cleanup could come hours before.
+
 ## [2.1.0] - 2026-12-26
 
 ### Changed
