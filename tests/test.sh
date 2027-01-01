@@ -22344,8 +22344,8 @@ cat > "$metrics_race/mv" <<SHIM
 set -eu
 src= dest=
 for arg do src=\$dest; dest=\$arg; done
-[ "\$dest" = "\$TMPCLEANER_METRICS" ] || exec "$(command -v mv)" "\$@"
-gate=\${dest%/*}
+[ "\${dest##*/}" = "\${TMPCLEANER_METRICS##*/}" ] || exec "$(command -v mv)" "\$@"
+gate=\${TMPCLEANER_METRICS%/*}
 cp -- "\$src" "\$gate/\$METRICS_WRITER.staged"
 cp -- "\$dest" "\$gate/\$METRICS_WRITER.seen"
 if [ "\$METRICS_WRITER" = first ]; then
@@ -27553,7 +27553,7 @@ conf_race_sys_path=$(
 	done
 	printf '%s\n' "$out"
 )
-for conf_race_tool in cat chmod cksum comm cp cut date df dirname env find flock gawk grep head id ln ls mkdir mktemp mv readlink realpath rm rmdir sed sh sleep sort stat systemd-tmpfiles tee timeout touch tr uname unshare wc xargs; do
+for conf_race_tool in cat chmod cksum comm cp cut date dd df dirname env find flock gawk grep head id ln ls mkdir mktemp mv readlink realpath rm rmdir sed sh sleep sort stat systemd-tmpfiles tee timeout touch tr uname unshare wc xargs; do
 	conf_race_tool_path=$(PATH=$conf_race_sys_path command -v "$conf_race_tool" 2>/dev/null) || {
 		echo "FAIL: missing required runtime tool for no-cmp test: $conf_race_tool"
 		fail=1
@@ -28647,13 +28647,7 @@ if [ -n "\${LCK_FLOCK_LOG:-}" ]; then
 		esac
 		prev=\$arg
 	done
-	seen_mtmp=0
-	if [ -n "\${LCK_FLOCK_DIR:-}" ]; then
-		for tmpf in "\$LCK_FLOCK_DIR"/.tmpcleaner.*; do
-			[ ! -f "\$tmpf" ] || seen_mtmp=1
-		done
-	fi
-	printf 'wait=%s mtmp=%s args=%s\n' "\$seen_wait" "\$seen_mtmp" "\$*" >> "\$LCK_FLOCK_LOG"
+	printf 'wait=%s args=%s\n' "\$seen_wait" "\$*" >> "\$LCK_FLOCK_LOG"
 	if [ -n "\${LCK_FLOCK_FAIL:-}" ]; then
 		exit 1
 	fi
@@ -28683,7 +28677,7 @@ for lck_case in symlink regular foreign timeout; do
 		status=0
 		mfail_log=$(umask 000; PATH="$metric_lck_bin:$PATH" \
 			LCK_STAT_TARGET=$metric_lock LCK_STAT_MARKER=$metric_lck_bin/stat.log LCK_STAT_UID=$lck_stat_uid \
-			LCK_FLOCK_LOG=$metric_lck_bin/flock.log LCK_FLOCK_DIR=$metric_lck LCK_FLOCK_FAIL=$lck_flock_fail \
+			LCK_FLOCK_LOG=$metric_lck_bin/flock.log LCK_FLOCK_FAIL=$lck_flock_fail \
 			FIND_SHIM_ROOT=$dir2 CLEAN_SHIM_STATUS=$backend_status \
 			TMPCLEANER_METRICS=$metric_target TMPCLEANER_CONF=$conf2 \
 			sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
@@ -28725,13 +28719,68 @@ for lck_case in symlink regular foreign timeout; do
 					! grep -Fxq -- "-c %u -- $metric_lock" "$metric_lck_bin/stat.log" ||
 					[ ! -f "$metric_lck_bin/flock.log" ] ||
 					[ "$(wc -l < "$metric_lck_bin/flock.log")" -ne 1 ] ||
-					! grep -Eq '^wait=1 mtmp=1 ' "$metric_lck_bin/flock.log"; then
-					echo "FAIL: metrics flock timeout must use mode 0700 .lck, pass -w 10, and clean up the staged temp file (status $backend_status)"
+					! grep -q '^wait=1 ' "$metric_lck_bin/flock.log"; then
+					echo "FAIL: metrics flock timeout must use mode 0700 .lck, and pass -w 10 (status $backend_status)"
 					fail=1
 				fi ;;
 		esac
 	done
 done
+# The directory can belong to another user, who can swap each name in it while the run writes. The
+# stand-ins do so before the file is created and right before it is written.
+for swap_tool in date dd; do
+	cat > "$metric_lck_bin/$swap_tool" <<SHIM
+#!/bin/sh
+if [ "\${LCK_SWAP:-}" = $swap_tool ]; then
+	for swapf in "\$LCK_SWAP_DIR"/.tmpcleaner.*; do
+		[ ! -f "\$swapf" ] || ln -sf ../outside "\$swapf"
+	done
+	for arg do
+		case "\$arg" in of=*) ln -sf ../outside "\$LCK_SWAP_DIR/\${arg##*[=/]}" ;; esac
+	done
+fi
+exec "$(command -v "$swap_tool")" "\$@"
+SHIM
+	chmod +x "$metric_lck_bin/$swap_tool"
+done
+mkdir "$metric_lck/swap"
+printf 'outside\n' > "$metric_lck/outside"
+chmod 0600 "$metric_lck/outside"
+for swap_tool in date dd; do
+	rm -f "$metric_lck/swap/swap.prom"
+	status=0
+	mfail_log=$(PATH="$metric_lck_bin:$PATH" LCK_SWAP=$swap_tool LCK_SWAP_DIR=$metric_lck/swap \
+		FIND_SHIM_ROOT=$dir2 CLEAN_SHIM_STATUS=0 TMPCLEANER_METRICS=$metric_lck/swap/swap.prom \
+		TMPCLEANER_CONF=$conf2 sh "$here/tmpcleaner" 2>&1 >/dev/null) || status=$?
+	swap_want=0
+	[ "$swap_tool" = date ] || swap_want=1
+	if [ "$status" -ne 0 ] || [ "$(stat -c %a "$metric_lck/outside")" != 600 ] ||
+		[ "$(cat "$metric_lck/outside")" != outside ] || [ -L "$metric_lck/swap/swap.prom" ] ||
+		[ "$(printf '%s\n' "$mfail_log" | grep -c 'tmpcleaner: cannot write metrics')" -ne "$swap_want" ] ||
+		[ -n "$(find "$metric_lck/swap" -name '.tmpcleaner.*' -print -quit)" ]; then
+		echo "FAIL: a link put into the metrics directory during a run must not lead it to another file ($swap_tool)"
+		fail=1
+	fi
+done
+# The umask of the caller does not decide the mode of the metrics file.
+for lck_umask in 000 077; do
+	(umask "$lck_umask"; FIND_SHIM_ROOT=$dir2 CLEAN_SHIM_STATUS=0 TMPCLEANER_METRICS=$metric_lck/mode.prom \
+		TMPCLEANER_CONF=$conf2 sh "$here/tmpcleaner" > /dev/null 2>&1) || :
+	if [ "$(stat -c '%F %a' "$metric_lck/mode.prom" 2>/dev/null)" != 'regular file 644' ]; then
+		echo "FAIL: the metrics file must have mode 0644 (umask $lck_umask)"
+		fail=1
+	fi
+	rm -f "$metric_lck/mode.prom"
+done
+# The directory is found as the kernel resolves the path.
+mkdir -p "$metric_lck/real/version" "$metric_lck/real/metrics"
+ln -s real/version "$metric_lck/current"
+FIND_SHIM_ROOT=$dir2 CLEAN_SHIM_STATUS=0 TMPCLEANER_METRICS=$metric_lck/current/../metrics/dots.prom \
+	TMPCLEANER_CONF=$conf2 sh "$here/tmpcleaner" > /dev/null 2>&1 || :
+if [ ! -f "$metric_lck/real/metrics/dots.prom" ]; then
+	echo 'FAIL: metrics must be written to a path with .. after a link'
+	fail=1
+fi
 rm -rf "$metric_lck" "$metric_lck_bin"
 
 # The three-way config upgrade that decides whether a reinstall keeps or replaces

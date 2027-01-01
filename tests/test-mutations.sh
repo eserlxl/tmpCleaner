@@ -293,6 +293,9 @@ age-override-finite-guard	if (finite_timespan(substr(age, RLENGTH + 1))) {	if (1
 age-override-overflow-guard	if (total >= 9e18) return 0	if (0) return 0	FAIL: TMPCLEANER_AGE must leave invalid d/D age untouched for --check-config
 metrics-lock-symlink	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&	{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } &&	FAIL: symlinked .lck must be rejected before stat or flock without altering the link
 metrics-lock-owner	[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] &&	[ -n "$(stat -c %u -- "$mlock" 2>/dev/null)" ] &&	FAIL: foreign-owned .lck must be rejected after stat ownership check without calling flock
+metrics-staged-excl	 conv=excl status=none	 status=none	FAIL: a link put into the metrics directory during a run must not lead it to another file (dd)
+metrics-staged-mode	umask 022	:	FAIL: the metrics file must have mode 0644 (umask 000)
+metrics-dir-physical	cd -P -- "${mdir:-/}"	cd -- "${mdir:-/}"	FAIL: metrics must be written to a path with .. after a link
 metrics-prior-symlink	if [ ! -L "$TMPCLEANER_METRICS" ] && [ -f "$TMPCLEANER_METRICS" ]; then	if [ -f "$TMPCLEANER_METRICS" ]; then	FAIL: metrics symlink must be replaced without inheriting prior counters or modifying target
 metrics-counter-failure-gate	if (ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	if (0 && ENVIRON["EXIT_STATUS"] != "0" && fc != "") fail[fc] += 1	FAIL: failed runs must increment only their failure category and preserve cumulative removal totals
 metrics-dir-target-refusal	if [ ! -d "$TMPCLEANER_METRICS" ] &&	if true &&	FAIL: directory metrics targets must warn once, preserve status/structure and leave no temporary files

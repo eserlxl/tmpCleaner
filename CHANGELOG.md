@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - If the configuration has two `x` or `X` lines with the same wildcard pattern and different settings, as when `tmpcleaner.conf` overrides a line of a drop-in, the first one decides again, as in `systemd-tmpfiles` and in 1.4.0. 2.0.0 and 2.1.0 could also apply the later one. With `x /tmp/job-*/cache` before `x /tmp/job-*/cache - - - 1h` they deleted files in these directories that were older than an hour, although the first line keeps them. A pattern with the wildcard in its last component, such as `/tmp/job-*`, was affected only while a protected path matched it, and any user can create one with a `.tmpcleaner-keep` marker.
 
+### Security
+
+- The metrics file can no longer lead a run to another file. With `TMPCLEANER_METRICS` in a directory that belongs to another user, such as the user of `node_exporter`, that user could swap the unfinished metrics file for a link during the run. The run, as root, then replaced the content of the file behind the link with the metrics and made it readable for everyone. 1.4.0 has the same fault, with less time for the swap. A run now creates and writes the unfinished file in one step that follows no link, and then only renames it.
+
 ### Fixed
 
 - `--status` gives the earlier run when `tmpcleaner.timer` has an `OnCalendar=` time beside the shipped `OnBootSec=` and `OnUnitActiveSec=`, as after a drop-in that only adds one. 2.1.0 and earlier gave the calendar time, also in `next_run` of the JSON record, although the next cleanup could come hours before.

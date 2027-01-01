@@ -1002,17 +1002,16 @@ uptime_elapsed_awk='
 		if (ENVIRON["LIMIT"] != "" && elapsed > ENVIRON["LIMIT"] * 100) exit 1
 	}'
 write_metrics() {
-	mtmp=
 	metric_duration=$(INTERVAL='' START=$metric_started LIMIT='' LC_ALL=C gawk "$uptime_elapsed_awk" /proc/uptime 2>/dev/null) ||
 		metric_duration=NaN
-	mdir=${TMPCLEANER_METRICS%/*}
 	# Keep the lock directory across publications so waiters share one inode.
 	mlock=${TMPCLEANER_METRICS%.prom}.lck
+	mdir=${TMPCLEANER_METRICS%/*}
+	mtmp=.tmpcleaner.$$
 	# A metrics failure is logged, never turned into the run's exit status.
 	if [ ! -d "$TMPCLEANER_METRICS" ] &&
 		{ mkdir -m 0700 -- "$mlock" 2>/dev/null || [ -d "$mlock" ]; } && [ ! -L "$mlock" ] &&
-		[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] &&
-		mtmp=$(mktemp "${mdir:-/}/.tmpcleaner.XXXXXX" 2>/dev/null) && (
+		[ "$(stat -c %u -- "$mlock" 2>/dev/null)" = "$(id -u)" ] && (
 		# Another holder must not stall the run: give up on metrics after 10 s.
 		flock -w 10 -x 9 || exit 1
 		now=$(date +%s) || exit 1
@@ -1121,7 +1120,12 @@ EOF
 					;;
 			esac
 		fi
-		cat > "$mtmp" <<EOF && chmod a+r "$mtmp" && mv -fT -- "$mtmp" "$TMPCLEANER_METRICS"
+		# Another user may own this directory and can swap every name in it. So create the file, with its
+		# final mode, and write it in one open that follows no link, and only rename it, inside the directory.
+		cd -P -- "${mdir:-/}" || exit 1
+		rm -f -- "$mtmp"
+		umask 022
+		dd of="$mtmp" conv=excl status=none <<EOF && mv -fT -- "$mtmp" "${TMPCLEANER_METRICS##*/}" && exit 0
 # HELP tmpcleaner_removed_files Number of files removed in the last run.
 # TYPE tmpcleaner_removed_files gauge
 tmpcleaner_removed_files $metric_files
@@ -1193,10 +1197,11 @@ tmpcleaner_removed_directories_total $removed_directories_total
 # TYPE tmpcleaner_removed_bytes_total counter
 tmpcleaner_removed_bytes_total $removed_bytes_total
 EOF
+		rm -f -- "$mtmp"
+		exit 1
 	) 2>/dev/null 9< "$mlock/"; then
 		:
 	else
-		[ -z "$mtmp" ] || rm -f -- "$mtmp" 2>/dev/null || :
 		printf '%s\n' "${warn_tag}tmpcleaner: cannot write metrics to $(mask_controls "$TMPCLEANER_METRICS")" >&2
 	fi
 }
