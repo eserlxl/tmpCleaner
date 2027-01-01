@@ -3646,6 +3646,16 @@ filter_rules() {
 			}
 			return wildcard
 		}
+		# The pattern of an x or X rule as tmpfiles compares it between lines, or "" without a wildcard.
+		function pattern_key(field, pattern) {
+			pattern = decode_action(field)
+			return pattern ~ /[[*?]/ ? simplify(expand_tmp(pattern, 1)) : ""
+		}
+		# Mode, user, group and age of a rule as they are written.
+		function settings_key(f, i, key) {
+			for (i = 3; i <= 6; i++) key = key SUBSEP ((i in f) ? f[i] : "-")
+			return key
+		}
 		BEGIN {
 			init_controls()
 			if (!load_nul_set(ENVIRON["PROTECTED"], prefixes) || !length(prefixes)) setup_failed("cannot read protected paths")
@@ -3689,6 +3699,14 @@ filter_rules() {
 			boot_only = (action ~ /^[xX][-=~^+$?!]*![-=~^+$?!]*$/)
 			split_rule_fields($0, f)
 			has_age = (6 in f) && rule_age(f[6]) != ""
+			# Of two lines with one pattern and other settings, tmpfiles ignores the later one. Narrowing
+			# would give it other paths and so bring it back. Settings that only look different keep more.
+			shadowed = 0
+			if (type ~ /^[xX]$/ && !boot_only && (pattern = pattern_key(f[2])) != "") {
+				settings = settings_key(f)
+				if (!(pattern in first_settings)) first_settings[pattern] = settings
+				shadowed = first_settings[pattern] != settings
+			}
 			# Exclusions apply whatever --prefix selects.
 			if (boot_only || (type == "x" && !has_age)) { emit($0); next }
 			sub(/^[^[:space:]]+[[:space:]]+/, "", rest)
@@ -3737,6 +3755,7 @@ filter_rules() {
 				# Keep new glob matches out of parent walks until the next scan.
 				# Only the checked targets below can start independent cleanup.
 				emit("x " raw_field)
+				if (shadowed) next
 				if (type == "X" && ntargets) {
 					if (!(path in narrowed) || (!has_age && !narrowed_unaged[path])) narrowed[path] = $0
 					narrowed_unaged[path] = narrowed_unaged[path] || !has_age

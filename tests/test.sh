@@ -12124,6 +12124,32 @@ for glob_parent in "$glob_jobs" "$glob_root/job[s]"; do
 	fi
 done
 rm -rf "$glob_root" "$cfg/glob-locale.conf" "$cfg/glob-locale.out"
+# Of two x or X lines with one pattern and other settings, tmpfiles ignores the later one.
+# Narrowing gives a line new paths, which must not bring an ignored one back.
+same_root=$(mktemp -d "$dir/x-same-pattern.XXXXXX")
+while IFS='|' read -r same_want same_first same_second; do
+	mkdir -p "$same_root/job-1/cache" "$same_root/job-kept"
+	old "$same_root/job-1/cache/old"
+	printf '%s\n%s\n' "$same_first" "$same_second" | sed "s|ROOT|$same_root|g" > "$cfg/x-same.conf"
+	status=0
+	CAT_SHIM_OUT=/dev/null TMPCLEANER_CONF=$cfg/x-same.conf \
+		sh "$here/tmpcleaner" "--exclude-prefix=$same_root/job-kept" > "$cfg/x-same.out" 2>&1 || status=$?
+	same_got=kept
+	[ -e "$same_root/job-1/cache/old" ] || same_got=removed
+	if [ "$status" -ne 0 ] || [ "$same_got" != "$same_want" ]; then
+		echo "FAIL: of two lines with one pattern the first must decide ($same_first, then $same_second): $same_got, not $same_want"
+		fail=1
+	fi
+done <<'EOF'
+kept|x ROOT/job-*/cache|x ROOT/job-*/cache - - - mM:1h
+kept|x ROOT/job-*/cache|X ROOT/job-*/cache - - - mM:1h
+kept|x "ROOT//job-*/cache/"|x ROOT/job-*/cache - - - mM:1h
+kept|x ROOT/job-*/cache - - - mM:9999d|x ROOT/job-*/cache - - - mM:1h
+removed|x ROOT/job-*/cache - - - mM:1h|x ROOT/job-*/cache
+removed|x! ROOT/job-*/cache|x ROOT/job-*/cache - - - mM:1h
+removed|x ROOT/job-*/other|x ROOT/job-*/cache - - - mM:1h
+EOF
+rm -rf "$same_root" "$cfg/x-same.conf" "$cfg/x-same.out"
 # x_targets glob narrowing must honour FNM_PERIOD: wildcards without a leading
 # dot never match dotfiles or dot-directories, while explicit leading-dot globs do.
 dot_glob_root=$(mktemp -d "$dir/x-fnm-period.XXXXXX")
